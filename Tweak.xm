@@ -535,6 +535,7 @@ static void LGShowDockGlass(UIView *background, CALayer *rim, CGFloat level, NSU
 @property (nonatomic, strong) UIImageView *fillView;
 @property (nonatomic, strong) CALayer *opacityMask;
 @property (nonatomic) BOOL reportedSolid;
+@property (nonatomic) BOOL reportedSolidVisible;
 @end
 
 @implementation LGClockGlass
@@ -739,7 +740,7 @@ static UIColor *LGClockFillColor(UILabel *label, NSAttributedString *text) {
         ? [resolved colorWithAlphaComponent:1.0] : UIColor.whiteColor;
 }
 
-static BOOL LGPlaceClockFill(UIImageView *fill, UILabel *label, CGFloat opacity) {
+static BOOL LGPlaceClockFill(UIImageView *fill, UILabel *label, CGFloat opacity, BOOL solid) {
     Class vibrancyClass = NSClassFromString(@"BSUIVibrancyEffectView");
     Class displayClass = NSClassFromString(@"CSProminentDisplayView");
     UIView *vibrancy = nil;
@@ -757,9 +758,11 @@ static BOOL LGPlaceClockFill(UIImageView *fill, UILabel *label, CGFloat opacity)
 
     UIView *host = anchor.superview;
     BOOL hidden = label.hidden;
+    // The portal renders its source even when the source views have zero alpha.
+    BOOL followSourceOpacity = !solid || !vibrancy;
     for (UIView *ancestor = label.superview; ancestor && ancestor != host; ancestor = ancestor.superview) {
         hidden |= ancestor.hidden;
-        if (ancestor != vibrancy) {
+        if (followSourceOpacity && ancestor != vibrancy) {
             opacity *= ancestor.alpha;
         }
     }
@@ -866,13 +869,20 @@ static void LGApplyClockGlass(CSProminentTimeView *clock) {
 
     // SpringBoard composites the native clock through a vibrancy portal on iOS 16.
     fill.tintColor = LGClockFillColor(label, text);
-    BOOL outsideVibrancy = LGPlaceClockFill(fill, label, hasNativeMask && level > 0.0 ? 0.0 : 1.0 - level);
-    if (level <= 0.0 && !clockGlass.reportedSolid) {
-        NSLog(@"[LiquidGlass16] Clock solid: host=%@ outsideVibrancy=%d opacity=%.2f hidden=%d",
-              NSStringFromClass(fill.superview.class), outsideVibrancy, fill.alpha, fill.hidden);
+    BOOL solid = level <= 0.0;
+    BOOL outsideVibrancy = LGPlaceClockFill(fill, label, hasNativeMask && !solid ? 0.0 : 1.0 - level, solid);
+    if (solid) {
+        UIWindow *window = fill.window;
+        BOOL onScreen = window && CGRectIntersectsRect(window.bounds, [fill convertRect:fill.bounds toView:window]);
+        BOOL visible = onScreen && fill.alpha > 0.0 && !fill.hidden;
+        if (!clockGlass.reportedSolid || clockGlass.reportedSolidVisible != visible) {
+            NSLog(@"[LiquidGlass16] Clock solid: host=%@ outsideVibrancy=%d opacity=%.2f hidden=%d onScreen=%d",
+                  NSStringFromClass(fill.superview.class), outsideVibrancy, fill.alpha, fill.hidden, onScreen);
+        }
+        clockGlass.reportedSolidVisible = visible;
     }
-    clockGlass.reportedSolid = level <= 0.0;
-    if (level <= 0.0 || hasNativeMask) {
+    clockGlass.reportedSolid = solid;
+    if (solid || hasNativeMask) {
         LGSetClockGlyphHidden(label.layer, clockGlass.opacityMask, NO);
         LGHideClockBlur(glass);
         return;
