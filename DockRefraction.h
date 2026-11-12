@@ -14,14 +14,15 @@ static CGContextRef LGCreatePixelContext(size_t width, size_t height) {
     return context;
 }
 
-static CGPoint LGRefractedPoint(CGPoint point, CGRect dock, CGFloat cornerRadius, CGFloat level) {
+static CGPoint LGRefractedPoint(CGPoint point, CGRect rect, CGFloat cornerRadius, CGFloat level,
+                                CGFloat *edgeWeight) {
     const CGFloat edgeWidth = 11.0;
     CGFloat strength = 5.0 * level;
-    CGFloat halfWidth = CGRectGetWidth(dock) / 2.0;
-    CGFloat halfHeight = CGRectGetHeight(dock) / 2.0;
+    CGFloat halfWidth = CGRectGetWidth(rect) / 2.0;
+    CGFloat halfHeight = CGRectGetHeight(rect) / 2.0;
     CGFloat radius = fmin(fmax(cornerRadius, 0.0), fmin(halfWidth, halfHeight));
-    CGFloat x = point.x - CGRectGetMidX(dock);
-    CGFloat y = point.y - CGRectGetMidY(dock);
+    CGFloat x = point.x - CGRectGetMidX(rect);
+    CGFloat y = point.y - CGRectGetMidY(rect);
     CGFloat qx = fabs(x) - (halfWidth - radius);
     CGFloat qy = fabs(y) - (halfHeight - radius);
     CGFloat ox = fmax(qx, 0.0);
@@ -29,11 +30,13 @@ static CGPoint LGRefractedPoint(CGPoint point, CGRect dock, CGFloat cornerRadius
     CGFloat outside = hypot(ox, oy);
     CGFloat distance = outside + fmin(fmax(qx, qy), 0.0) - radius;
     if (distance <= -edgeWidth) {
+        *edgeWeight = 0.0;
         return point;
     }
 
     CGFloat t = fmax(-distance / edgeWidth, 0.0);
-    CGFloat displacement = strength * (1.0 - t * t * (3.0 - 2.0 * t));
+    *edgeWeight = 1.0 - t * t * (3.0 - 2.0 * t);
+    CGFloat displacement = strength * *edgeWeight;
     CGFloat nx = outside > 0.0 ? ox / outside : (qx > qy ? 1.0 : 0.0);
     CGFloat ny = outside > 0.0 ? oy / outside : (qx > qy ? 0.0 : 1.0);
     return CGPointMake(point.x + copysign(nx, x) * displacement,
@@ -60,11 +63,12 @@ static void LGSamplePixel(const uint8_t *source, size_t stride, size_t width, si
     }
 }
 
-static CGImageRef LGCreateRefractedDockImage(CGImageRef source, CGRect dock, CGFloat cornerRadius, CGFloat level) {
+static CGImageRef LGCreateRefractedRoundedImage(CGImageRef source, CGRect rect, CGFloat cornerRadius,
+                                                CGFloat level, CGFloat centerOpacity = 1.0) {
     size_t sourceWidth = CGImageGetWidth(source);
     size_t sourceHeight = CGImageGetHeight(source);
-    size_t width = (size_t)CGRectGetWidth(dock);
-    size_t height = (size_t)CGRectGetHeight(dock);
+    size_t width = (size_t)CGRectGetWidth(rect);
+    size_t height = (size_t)CGRectGetHeight(rect);
     CGContextRef input = LGCreatePixelContext(sourceWidth, sourceHeight);
     if (!input) {
         return NULL;
@@ -83,10 +87,18 @@ static CGImageRef LGCreateRefractedDockImage(CGImageRef source, CGRect dock, CGF
 
     for (size_t y = 0; y < height; ++y) {
         for (size_t x = 0; x < width; ++x) {
-            CGPoint point = CGPointMake(dock.origin.x + x + 0.5, dock.origin.y + y + 0.5);
-            CGPoint sample = LGRefractedPoint(point, dock, cornerRadius, level);
-            LGSamplePixel(sourcePixels, inputStride, sourceWidth, sourceHeight, sample,
-                          pixels + y * outputStride + x * 4);
+            CGPoint point = CGPointMake(rect.origin.x + x + 0.5, rect.origin.y + y + 0.5);
+            CGFloat edgeWeight;
+            CGPoint sample = LGRefractedPoint(point, rect, cornerRadius, level, &edgeWeight);
+            uint8_t *pixel = pixels + y * outputStride + x * 4;
+            LGSamplePixel(sourcePixels, inputStride, sourceWidth, sourceHeight, sample, pixel);
+            if (centerOpacity < 1.0) {
+                // Fade the wallpaper into the native blur toward the center.
+                CGFloat opacity = centerOpacity + (1.0 - centerOpacity) * edgeWeight;
+                for (size_t channel = 0; channel < 4; ++channel) {
+                    pixel[channel] = (uint8_t)lround(pixel[channel] * opacity);
+                }
+            }
         }
     }
 
