@@ -25,6 +25,7 @@ static char DockRimKey;
 static char DockGlassKey;
 static char DockGlassLayerKey;
 static char DockSolidLayerKey;
+static char DockTintKey;
 
 static BOOL LGHomeScreenIsVisible(void) {
     UIApplication *application = UIApplication.sharedApplication;
@@ -241,13 +242,45 @@ static CGFloat LGHomeWallpaperScale(UIView *target) {
     return CGSizeEqualToSize(target.window.bounds.size, CGSizeMake(375.0, 812.0)) ? 0.912 : 1.0;
 }
 
-static UIImage *LGWallpaperUnderDock(UIView *background, CGFloat radius, CGFloat level) {
-    return LGRenderWallpaper(background, LGHomeWallpaperScale(background), ^CGImageRef(CGImageRef source, CGRect crop, CGFloat cropScale) {
-        return LGCreateRefractedRoundedImage(source, crop, radius * cropScale, level);
-    });
+static UIColor *LGDockTint(CGImageRef crop) {
+    const size_t width = 8;
+    const size_t height = 3;
+    CGContextRef context = LGCreatePixelContext(width, height);
+    if (!context) {
+        return nil;
+    }
+    CGContextSetInterpolationQuality(context, kCGInterpolationHigh);
+    CGContextDrawImage(context, CGRectMake(0, 0, width, height), crop);
+
+    const uint8_t *pixels = (const uint8_t *)CGBitmapContextGetData(context);
+    size_t stride = CGBitmapContextGetBytesPerRow(context);
+    unsigned int channels[4] = {0};
+    for (size_t y = 0; y < height; ++y) {
+        for (size_t x = 0; x < width; ++x) {
+            const uint8_t *pixel = pixels + y * stride + x * 4;
+            for (size_t channel = 0; channel < 4; ++channel) {
+                channels[channel] += pixel[channel];
+            }
+        }
+    }
+    CGContextRelease(context);
+    if (!channels[3]) {
+        return nil;
+    }
+
+    // Keep dark wallpapers readable while carrying their hue into the solid fill.
+    CGFloat weight = 0.70 / channels[3];
+    return [UIColor colorWithRed:0.15 + channels[0] * weight
+                           green:0.15 + channels[1] * weight
+                            blue:0.15 + channels[2] * weight
+                           alpha:1.0];
 }
 
 static void LGUpdateDockFill(UIView *background, CALayer *rim, CGFloat level) {
+    UIColor *tint = objc_getAssociatedObject(background, &DockTintKey);
+    if (!tint) {
+        return;
+    }
     CALayer *solid = objc_getAssociatedObject(background, &DockSolidLayerKey);
     if (!solid && level >= 1.0) {
         return;
@@ -264,8 +297,7 @@ static void LGUpdateDockFill(UIView *background, CALayer *rim, CGFloat level) {
     solid.frame = rim.frame;
     solid.cornerRadius = rim.cornerRadius;
     solid.cornerCurve = rim.cornerCurve;
-    solid.backgroundColor = [UIColor.secondarySystemBackgroundColor
-        resolvedColorWithTraitCollection:background.traitCollection].CGColor;
+    solid.backgroundColor = tint.CGColor;
     solid.opacity = 1.0 - level;
 }
 
@@ -274,8 +306,10 @@ static void LGShowDockGlass(UIView *background, CALayer *rim, CGFloat level) {
     if (level <= 0.0) {
         [preview removeFromSuperlayer];
         objc_setAssociatedObject(background, &DockGlassLayerKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        objc_setAssociatedObject(background, &DockGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        return;
+        if (objc_getAssociatedObject(background, &DockTintKey)) {
+            objc_setAssociatedObject(background, &DockGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            return;
+        }
     }
 
     preview.opacity = 0.72 * level;
@@ -295,8 +329,30 @@ static void LGShowDockGlass(UIView *background, CALayer *rim, CGFloat level) {
             return;
         }
 
-        UIImage *image = LGWallpaperUnderDock(background, rim.cornerRadius, level);
+        __block UIColor *tint = nil;
+        UIImage *image = LGRenderWallpaper(background, LGHomeWallpaperScale(background),
+            ^CGImageRef(CGImageRef source, CGRect crop, CGFloat cropScale) {
+                CGImageRef sample = CGImageCreateWithImageInRect(source, crop);
+                if (sample) {
+                    tint = LGDockTint(sample);
+                    if (level <= 0.0) {
+                        return sample;
+                    }
+                    CGImageRelease(sample);
+                }
+                return LGCreateRefractedRoundedImage(source, crop, rim.cornerRadius * cropScale, level);
+            });
         if (!image.CGImage) {
+            return;
+        }
+        if (tint) {
+            objc_setAssociatedObject(background, &DockTintKey, tint, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            LGUpdateDockFill(background, rim, level);
+            [CATransaction commit];
+        }
+        if (level <= 0.0) {
             return;
         }
 
@@ -389,6 +445,7 @@ static void LGShowDockGlass(UIView *background, CALayer *rim, CGFloat level) {
 @interface LGClockGlass : NSObject
 @property (nonatomic, weak) UILabel *label;
 @property (nonatomic, strong) UIVisualEffectView *view;
+@property (nonatomic, strong) UIImageView *fillView;
 @property (nonatomic, strong) CALayer *opacityMask;
 @end
 
@@ -544,16 +601,15 @@ static void LGShowClockRefraction(UILabel *label, UIVisualEffectView *glass, CGF
     });
 }
 
-static void LGSetClockGlyphOpacity(CALayer *labelLayer, CALayer *mask, CGFloat level) {
+static void LGSetClockGlyphHidden(CALayer *labelLayer, CALayer *mask, BOOL hidden) {
     if (labelLayer.mask && labelLayer.mask != mask) {
         return;
     }
 
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    if (level > 0.0) {
+    if (hidden) {
         mask.frame = labelLayer.bounds;
-        mask.backgroundColor = [UIColor colorWithWhite:1.0 alpha:1.0 - level].CGColor;
         labelLayer.mask = mask;
     } else if (labelLayer.mask == mask) {
         labelLayer.mask = nil;
@@ -561,18 +617,38 @@ static void LGSetClockGlyphOpacity(CALayer *labelLayer, CALayer *mask, CGFloat l
     [CATransaction commit];
 }
 
-static void LGDetachClockGlass(LGClockGlass *clockGlass) {
-    if (!clockGlass) {
+static void LGHideClockBlur(UIVisualEffectView *glass) {
+    if (!glass.superview) {
         return;
     }
-
-    LGSetClockGlyphOpacity(clockGlass.label.layer, clockGlass.opacityMask, 0.0);
-    [clockGlass.view removeFromSuperview];
-    UIImageView *refraction = objc_getAssociatedObject(clockGlass.view, &ClockRefractionViewKey);
+    [glass removeFromSuperview];
+    UIImageView *refraction = objc_getAssociatedObject(glass, &ClockRefractionViewKey);
     if (refraction) {
         refraction.image = nil;
         objc_setAssociatedObject(refraction, &ClockRefractionMaskKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
+}
+
+static void LGDetachClockGlass(LGClockGlass *clockGlass) {
+    if (clockGlass) {
+        LGSetClockGlyphHidden(clockGlass.label.layer, clockGlass.opacityMask, NO);
+        [clockGlass.fillView removeFromSuperview];
+        LGHideClockBlur(clockGlass.view);
+    }
+}
+
+static UIColor *LGClockFillColor(UILabel *label, NSAttributedString *text) {
+    __block UIColor *color = label.textColor;
+    [text enumerateAttribute:NSForegroundColorAttributeName inRange:NSMakeRange(0, text.length) options:0
+                   usingBlock:^(id value, NSRange range, BOOL *stop) {
+        if ([value isKindOfClass:UIColor.class] && CGColorGetAlpha([value CGColor]) > 0.0) {
+            color = value;
+            *stop = YES;
+        }
+    }];
+    UIColor *resolved = [color resolvedColorWithTraitCollection:label.traitCollection];
+    return resolved && CGColorGetAlpha(resolved.CGColor) > 0.0
+        ? [resolved colorWithAlphaComponent:1.0] : UIColor.whiteColor;
 }
 
 static void LGApplyClockGlass(CSProminentTimeView *clock) {
@@ -589,9 +665,7 @@ static void LGApplyClockGlass(CSProminentTimeView *clock) {
     }
 
     CGFloat level = LGCurrentGlassLevel;
-    if (level <= 0.0 || ![label isKindOfClass:UILabel.class] || !label.superview ||
-        CGRectIsEmpty(label.bounds) || label.maskView ||
-        (label.layer.mask && label.layer.mask != clockGlass.opacityMask)) {
+    if (![label isKindOfClass:UILabel.class] || !label.superview || CGRectIsEmpty(label.bounds)) {
         LGDetachClockGlass(clockGlass);
         return;
     }
@@ -612,6 +686,10 @@ static void LGApplyClockGlass(CSProminentTimeView *clock) {
         clockGlass = [LGClockGlass new];
         clockGlass.label = label;
         clockGlass.opacityMask = [CALayer layer];
+        clockGlass.opacityMask.backgroundColor = UIColor.clearColor.CGColor;
+        clockGlass.fillView = [[UIImageView alloc] init];
+        clockGlass.fillView.userInteractionEnabled = NO;
+        clockGlass.fillView.accessibilityElementsHidden = YES;
         UIBlurEffect *blur = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterial];
         clockGlass.view = [[UIVisualEffectView alloc] initWithEffect:blur];
         clockGlass.view.userInteractionEnabled = NO;
@@ -620,10 +698,15 @@ static void LGApplyClockGlass(CSProminentTimeView *clock) {
     }
 
     UIVisualEffectView *glass = clockGlass.view;
-    glass.bounds = label.bounds;
-    glass.center = label.center;
-    glass.transform = label.transform;
-    glass.hidden = label.hidden;
+    UIImageView *fill = clockGlass.fillView;
+    BOOL hasNativeMask = label.maskView || (label.layer.mask && label.layer.mask != clockGlass.opacityMask);
+    UIView *surfaces[] = {glass, fill};
+    for (UIView *surface : surfaces) {
+        surface.bounds = label.bounds;
+        surface.center = label.center;
+        surface.transform = label.transform;
+        surface.hidden = label.hidden;
+    }
 
     NSAttributedString *previous = objc_getAssociatedObject(glass, &ClockGlassTextKey);
     if (!previous || ![text isEqualToAttributedString:previous] ||
@@ -638,6 +721,7 @@ static void LGApplyClockGlass(CSProminentTimeView *clock) {
         UIImageView *maskView = [[UIImageView alloc] initWithImage:mask];
         maskView.frame = label.bounds;
         glass.maskView = maskView;
+        fill.image = [mask imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
 
         UIImageView *rimView = objc_getAssociatedObject(glass, &ClockRimViewKey);
         if (!rimView) {
@@ -651,12 +735,24 @@ static void LGApplyClockGlass(CSProminentTimeView *clock) {
         objc_setAssociatedObject(glass, &ClockGlassTextKey, text, OBJC_ASSOCIATION_COPY_NONATOMIC);
     }
 
+    // Draw the solid glyphs in the same parent as the glass so wallpaper depth applies to both.
+    fill.tintColor = LGClockFillColor(label, text);
+    fill.alpha = hasNativeMask && level > 0.0 ? 0.0 : 1.0 - level;
+    if (fill.superview != label.superview) {
+        [label.superview insertSubview:fill aboveSubview:label];
+    }
+    if (level <= 0.0 || hasNativeMask) {
+        LGSetClockGlyphHidden(label.layer, clockGlass.opacityMask, NO);
+        LGHideClockBlur(glass);
+        return;
+    }
+
     UIImageView *rimView = objc_getAssociatedObject(glass, &ClockRimViewKey);
     rimView.alpha = level;
     if (glass.superview != label.superview) {
         [label.superview insertSubview:glass belowSubview:label];
     }
-    LGSetClockGlyphOpacity(label.layer, clockGlass.opacityMask, level);
+    LGSetClockGlyphHidden(label.layer, clockGlass.opacityMask, YES);
     LGShowClockRefraction(label, glass, level);
 }
 
