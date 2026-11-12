@@ -2,7 +2,6 @@
 #import <QuartzCore/QuartzCore.h>
 #import <notify.h>
 #import <objc/runtime.h>
-#import <os/log.h>
 #import "DockRefraction.h"
 #import "ClockRefraction.h"
 #import "GlassPreferences.h"
@@ -16,12 +15,19 @@ static NSHashTable<UIView *> *LGGlassViews;
 
 static char DockRimKey;
 
-@protocol LGWallpaperController
+@protocol LGWallpaperController <NSObject>
 + (instancetype)sharedInstance;
+- (UIView *)homeScreenWallpaperView;
+- (UIView *)homescreenWallpaperView;
 @end
 
 @interface UIApplication (LGHomeScreenState)
 - (BOOL)isShowingHomescreen;
+@end
+
+@protocol LGLockScreenManager <NSObject>
++ (instancetype)sharedInstance;
+- (BOOL)isLockScreenVisible;
 @end
 
 static char DockGlassKey;
@@ -29,11 +35,31 @@ static char DockGlassLayerKey;
 static char DockSolidLayerKey;
 static char DockTintKey;
 static char DockReportedSolidKey;
+static NSString *const LGBuildStamp = @(__DATE__ " " __TIME__);
 
-static BOOL LGHomeScreenIsVisible(void) {
+static BOOL LGHomeScreenIsVisible(UIView *dock) {
+    UIWindow *window = dock.window;
+    if (!window || !CGRectIntersectsRect(window.bounds, [dock convertRect:dock.bounds toView:window])) {
+        return NO;
+    }
+    for (UIView *view = dock; view; view = view.superview) {
+        if (view.hidden || view.alpha < 0.01) {
+            return NO;
+        }
+    }
+
     UIApplication *application = UIApplication.sharedApplication;
-    return [application respondsToSelector:@selector(isShowingHomescreen)] &&
-           [application isShowingHomescreen];
+    if ([application respondsToSelector:@selector(isShowingHomescreen)] && [application isShowingHomescreen]) {
+        return YES;
+    }
+
+    if (!window.isKeyWindow || application.applicationState != UIApplicationStateActive) {
+        return NO;
+    }
+    Class<LGLockScreenManager> managerClass = (Class<LGLockScreenManager>)NSClassFromString(@"SBLockScreenManager");
+    id<LGLockScreenManager> manager = class_getClassMethod(managerClass, @selector(sharedInstance))
+        ? [managerClass sharedInstance] : nil;
+    return [manager respondsToSelector:@selector(isLockScreenVisible)] && ![manager isLockScreenVisible];
 }
 
 static BOOL LGWallpaperCropHasCoverage(CGImageRef image) {
@@ -77,6 +103,17 @@ typedef CGImageRef (^LGWallpaperRenderer)(CGImageRef source, CGRect crop, CGFloa
 
 static char WallpaperFramesKey;
 
+static BOOL LGWallpaperCropFits(CGRect bounds, CGRect crop) {
+    const CGFloat edgeTolerance = 8.0;
+    if (CGRectIsEmpty(bounds) || CGRectIsEmpty(crop) || CGRectIsInfinite(crop) ||
+        !CGRectContainsRect(CGRectInset(bounds, -edgeTolerance, -edgeTolerance), crop)) {
+        return NO;
+    }
+    CGRect overlap = CGRectIntersection(bounds, crop);
+    return CGRectGetWidth(overlap) >= 0.85 * CGRectGetWidth(crop) &&
+           CGRectGetHeight(overlap) >= 0.85 * CGRectGetHeight(crop);
+}
+
 static UIImage *LGCaptureWallpaper(UIView *wallpaper, CGRect bounds, BOOL usePresentedFrame, BOOL reuseFrame) {
     // Adjacent folder previews can share the same wallpaper capture during layout.
     NSMutableDictionary<NSNumber *, LGWallpaperFrame *> *frames = nil;
@@ -118,11 +155,16 @@ static UIImage *LGCaptureWallpaper(UIView *wallpaper, CGRect bounds, BOOL usePre
 static UIImage *LGRenderWallpaperView(UIView *wallpaper, UIView *target,
                                       BOOL usePresentedFrame, CGFloat cropScale,
                                       BOOL reuseFrame, LGWallpaperRenderer render, NSString **diagnostic) {
-    UIWindow *wallpaperWindow = wallpaper.window;
+    BOOL sourceIsWindow = [wallpaper isKindOfClass:UIWindow.class];
+    UIWindow *wallpaperWindow = sourceIsWindow ? (UIWindow *)wallpaper : wallpaper.window;
     UIWindow *targetWindow = target.window;
-    if (!wallpaperWindow || !targetWindow || wallpaperWindow == targetWindow ||
-        wallpaperWindow.screen != targetWindow.screen) {
-        *diagnostic = @"Окно обоев недоступно";
+    if (!wallpaperWindow || !targetWindow || wallpaperWindow.screen != targetWindow.screen) {
+        *diagnostic = [NSString stringWithFormat:@"window mismatch (source=%@ target=%@)",
+            NSStringFromClass(wallpaperWindow.class) ?: @"none", NSStringFromClass(targetWindow.class) ?: @"none"];
+        return nil;
+    }
+    if (wallpaper == targetWindow || [target isDescendantOfView:wallpaper]) {
+        *diagnostic = @"source also contains the target";
         return nil;
     }
 
@@ -146,8 +188,9 @@ static UIImage *LGRenderWallpaperView(UIView *wallpaper, UIView *target,
     crop.origin.y = cropCenter.y + (crop.origin.y - cropCenter.y) * cropScale;
     crop.size.width *= cropScale;
     crop.size.height *= cropScale;
-    if (CGRectIsEmpty(crop) || !CGRectContainsRect(bounds, crop)) {
-        *diagnostic = @"Участок за пределами снимка обоев";
+    if (!LGWallpaperCropFits(bounds, crop)) {
+        *diagnostic = [NSString stringWithFormat:@"crop %@ outside bounds %@ (target %@)",
+            NSStringFromCGRect(crop), NSStringFromCGRect(bounds), NSStringFromCGRect(targetRect)];
         return nil;
     }
 
@@ -160,8 +203,9 @@ static UIImage *LGRenderWallpaperView(UIView *wallpaper, UIView *target,
     CGRect pixels = CGRectIntegral(CGRectOffset(crop, -bounds.origin.x, -bounds.origin.y));
     CGRect imageBounds = CGRectMake(0, 0, CGImageGetWidth(snapshot.CGImage),
                                     CGImageGetHeight(snapshot.CGImage));
-    if (!CGRectContainsRect(imageBounds, pixels)) {
-        *diagnostic = @"Участок за пределами снимка обоев";
+    if (!LGWallpaperCropFits(imageBounds, pixels)) {
+        *diagnostic = [NSString stringWithFormat:@"pixel crop %@ outside image %@",
+            NSStringFromCGRect(pixels), NSStringFromCGRect(imageBounds)];
         return nil;
     }
 
@@ -171,7 +215,7 @@ static UIImage *LGRenderWallpaperView(UIView *wallpaper, UIView *target,
         if (source) {
             CGImageRelease(source);
         }
-        sampleRect = pixels;
+        sampleRect = CGRectIntersection(pixels, imageBounds);
         source = CGImageCreateWithImageInRect(snapshot.CGImage, sampleRect);
     }
 
@@ -185,6 +229,7 @@ static UIImage *LGRenderWallpaperView(UIView *wallpaper, UIView *target,
         return nil;
     }
 
+    // Keep the requested origin and dimensions. The renderer extends edge pixels when needed.
     CGRect targetInSource = CGRectOffset(pixels, -sampleRect.origin.x, -sampleRect.origin.y);
     CGImageRef refracted = render(source, targetInSource, cropScale);
     CGImageRelease(source);
@@ -198,8 +243,8 @@ static UIImage *LGRenderWallpaperView(UIView *wallpaper, UIView *target,
     return image;
 }
 
-static UIImage *LGRenderWallpaper(UIView *target, CGFloat layerCropScale, LGWallpaperRenderer render,
-                                  BOOL reuseFrame = NO) {
+static UIImage *LGRenderWallpaper(UIView *target, NSString *surface, CGFloat layerCropScale,
+                                  LGWallpaperRenderer render, BOOL reuseFrame = NO) {
     Class<LGWallpaperController> controllerClass =
         (Class<LGWallpaperController>)NSClassFromString(@"SBWallpaperController");
     if (!class_getClassMethod(controllerClass, @selector(sharedInstance))) {
@@ -207,19 +252,30 @@ static UIImage *LGRenderWallpaper(UIView *target, CGFloat layerCropScale, LGWall
         return nil;
     }
 
-    id controller = [controllerClass sharedInstance];
+    id<LGWallpaperController> controller = [controllerClass sharedInstance];
+    UIView *homeWallpaper = nil;
+    if (![surface isEqualToString:@"Clock"]) {
+        if ([controller respondsToSelector:@selector(homeScreenWallpaperView)]) {
+            homeWallpaper = controller.homeScreenWallpaperView;
+        }
+        if (![homeWallpaper isKindOfClass:UIView.class] &&
+            [controller respondsToSelector:@selector(homescreenWallpaperView)]) {
+            homeWallpaper = controller.homescreenWallpaperView;
+        }
+    }
     UIView *sources[] = {
+        homeWallpaper,
         LGViewFromIvar(controller, "_wallpaperWindow"),
         LGViewFromIvar(controller, "_wallpaperContainerView"),
     };
-    NSString *sourceNames[] = {@"окно", @"слой"};
-    const CGFloat cropScales[] = {1.0, layerCropScale};
+    NSString *sourceNames[] = {@"home view", @"window", @"container"};
+    const CGFloat cropScales[] = {1.0, 1.0, layerCropScale};
     const BOOL captureModes[] = {YES, NO};
 
     for (BOOL usePresentedFrame : captureModes) {
-        for (NSUInteger index = 0; index < 2; ++index) {
+        for (NSUInteger index = 0; index < sizeof(sources) / sizeof(sources[0]); ++index) {
             UIView *wallpaper = sources[index];
-            if (!wallpaper) {
+            if (![wallpaper isKindOfClass:UIView.class]) {
                 continue;
             }
 
@@ -228,13 +284,13 @@ static UIImage *LGRenderWallpaper(UIView *target, CGFloat layerCropScale, LGWall
             UIImage *image = LGRenderWallpaperView(wallpaper, target, usePresentedFrame,
                                                    cropScale, reuseFrame, render, &failure);
             if (image) {
-                NSLog(@"[LiquidGlass16] Wallpaper captured (%@, presented=%d, scale=%.3f)",
-                      sourceNames[index], usePresentedFrame, cropScale);
+                NSLog(@"[LiquidGlass16] %@ wallpaper captured (%@, presented=%d, scale=%.3f)",
+                      surface, sourceNames[index], usePresentedFrame, cropScale);
                 return image;
             }
 
-            NSLog(@"[LiquidGlass16] Wallpaper capture failed (%@, presented=%d): %@",
-                  sourceNames[index], usePresentedFrame, failure);
+            NSLog(@"[LiquidGlass16] %@ wallpaper capture failed (%@, presented=%d): %@",
+                  surface, sourceNames[index], usePresentedFrame, failure);
         }
     }
     return nil;
@@ -301,7 +357,7 @@ static void LGUpdateDockFill(UIView *background, CALayer *rim, CGFloat level) {
     solid.opacity = 1.0 - level;
 }
 
-static void LGShowDockGlass(UIView *background, CALayer *rim, CGFloat level) {
+static void LGShowDockGlass(UIView *background, CALayer *rim, CGFloat level, NSUInteger attempt = 0) {
     CALayer *preview = objc_getAssociatedObject(background, &DockGlassLayerKey);
     if (level <= 0.0) {
         [preview removeFromSuperlayer];
@@ -319,20 +375,31 @@ static void LGShowDockGlass(UIView *background, CALayer *rim, CGFloat level) {
     }
 
     objc_setAssociatedObject(background, &DockGlassKey, requestedLevel, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 4), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, attempt == 0 ? NSEC_PER_SEC / 4 : NSEC_PER_SEC / 2),
+                   dispatch_get_main_queue(), ^{
         if (LGCurrentGlassLevel != level || objc_getAssociatedObject(background, &DockGlassKey) != requestedLevel) {
             return;
         }
-        if (!LGHomeScreenIsVisible() || !background.window || rim.superlayer != background.layer) {
-            NSLog(@"[LiquidGlass16] Capture postponed: home screen not ready");
+        if (!background.window || rim.superlayer != background.layer) {
             objc_setAssociatedObject(background, &DockGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            return;
+        }
+        if (!LGHomeScreenIsVisible(background)) {
+            objc_setAssociatedObject(background, &DockGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            if (attempt < 2) {
+                LGShowDockGlass(background, rim, level, attempt + 1);
+            } else {
+                NSLog(@"[LiquidGlass16] Dock capture deferred (build=%@ level=%.0f keyWindow=%d)",
+                      LGBuildStamp, level * 100.0, background.window.isKeyWindow);
+            }
             return;
         }
 
         __block UIColor *tint = nil;
-        UIImage *image = LGRenderWallpaper(background, LGHomeWallpaperScale(background),
+        UIImage *image = LGRenderWallpaper(background, @"Dock", LGHomeWallpaperScale(background),
             ^CGImageRef(CGImageRef source, CGRect crop, CGFloat cropScale) {
-                CGImageRef sample = CGImageCreateWithImageInRect(source, crop);
+                CGRect bounds = CGRectMake(0, 0, CGImageGetWidth(source), CGImageGetHeight(source));
+                CGImageRef sample = CGImageCreateWithImageInRect(source, CGRectIntersection(crop, bounds));
                 if (sample) {
                     tint = LGDockTint(sample);
                     if (level <= 0.0) {
@@ -342,10 +409,11 @@ static void LGShowDockGlass(UIView *background, CALayer *rim, CGFloat level) {
                 }
                 return LGCreateRefractedRoundedImage(source, crop, rim.cornerRadius * cropScale, level);
             });
-        if (level <= 0.0) {
-            os_log(OS_LOG_DEFAULT, "[LiquidGlass16] Dock solid wallpaper tint: %{public}s", tint ? "sampled" : "fallback");
-        }
         if (!image.CGImage) {
+            objc_setAssociatedObject(background, &DockGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            if (attempt < 2) {
+                LGShowDockGlass(background, rim, level, attempt + 1);
+            }
             return;
         }
         if (tint) {
@@ -356,6 +424,7 @@ static void LGShowDockGlass(UIView *background, CALayer *rim, CGFloat level) {
             [CATransaction commit];
         }
         if (level <= 0.0) {
+            NSLog(@"[LiquidGlass16] Dock solid wallpaper tint: %@", tint ? @"sampled" : @"fallback");
             return;
         }
 
@@ -388,9 +457,9 @@ static void LGShowDockGlass(UIView *background, CALayer *rim, CGFloat level) {
     CGFloat level = LGCurrentGlassLevel;
     BOOL reportedSolid = objc_getAssociatedObject(self, &DockReportedSolidKey) != nil;
     if (level <= 0.0 && !reportedSolid && self.window) {
-        os_log(OS_LOG_DEFAULT, "[LiquidGlass16] Dock solid: host=%{public}s opacity=%.2f hidden=%d home=%d reduceTransparency=%d",
-               background ? class_getName(background.class) : "missing", background.alpha, background.hidden,
-               LGHomeScreenIsVisible(), UIAccessibilityIsReduceTransparencyEnabled());
+        NSLog(@"[LiquidGlass16] Dock solid: host=%@ opacity=%.2f hidden=%d home=%d reduceTransparency=%d",
+              NSStringFromClass(background.class) ?: @"missing", background.alpha, background.hidden,
+              LGHomeScreenIsVisible(background), UIAccessibilityIsReduceTransparencyEnabled());
         objc_setAssociatedObject(self, &DockReportedSolidKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     } else if (level > 0.0 && reportedSolid) {
         objc_setAssociatedObject(self, &DockReportedSolidKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -614,7 +683,7 @@ static void LGShowClockRefraction(UILabel *label, UIVisualEffectView *glass, CGF
             return;
         }
 
-        refraction.image = LGRenderWallpaper(label, 1.0, ^CGImageRef(CGImageRef source, CGRect crop, CGFloat cropScale) {
+        refraction.image = LGRenderWallpaper(label, @"Clock", 1.0, ^CGImageRef(CGImageRef source, CGRect crop, CGFloat cropScale) {
             return LGCreateRefractedClockImage(source, crop, glyphs.CGImage, glyphs.scale, level);
         });
     });
@@ -799,8 +868,8 @@ static void LGApplyClockGlass(CSProminentTimeView *clock) {
     fill.tintColor = LGClockFillColor(label, text);
     BOOL outsideVibrancy = LGPlaceClockFill(fill, label, hasNativeMask && level > 0.0 ? 0.0 : 1.0 - level);
     if (level <= 0.0 && !clockGlass.reportedSolid) {
-        os_log(OS_LOG_DEFAULT, "[LiquidGlass16] Clock solid: host=%{public}s outsideVibrancy=%d opacity=%.2f hidden=%d",
-               class_getName(fill.superview.class), outsideVibrancy, fill.alpha, fill.hidden);
+        NSLog(@"[LiquidGlass16] Clock solid: host=%@ outsideVibrancy=%d opacity=%.2f hidden=%d",
+              NSStringFromClass(fill.superview.class), outsideVibrancy, fill.alpha, fill.hidden);
     }
     clockGlass.reportedSolid = level <= 0.0;
     if (level <= 0.0 || hasNativeMask) {
@@ -997,7 +1066,7 @@ static void LGUpdateFolderRefraction(UIView *owner, UIView *background, LGFolder
         }
 
         glass.attemptedAt = CACurrentMediaTime();
-        UIImage *image = LGRenderWallpaper(target, LGHomeWallpaperScale(target),
+        UIImage *image = LGRenderWallpaper(target, @"Folder", LGHomeWallpaperScale(target),
             ^CGImageRef(CGImageRef source, CGRect crop, CGFloat cropScale) {
                 return LGCreateRefractedRoundedImage(source, crop, radius * cropScale, level, centerOpacity);
             }, YES);
@@ -1132,7 +1201,7 @@ static void LGApplyFolderGlass(UIView *owner, UIView *background, CGFloat radius
             }
 
             LGCurrentGlassLevel = level;
-            os_log(OS_LOG_DEFAULT, "[LiquidGlass16] Glass level: %.0f", level * 100.0);
+            NSLog(@"[LiquidGlass16] Glass level: %.0f", level * 100.0);
             for (UIView *view in LGGlassViews.allObjects) {
                 [view setNeedsLayout];
             }
@@ -1142,7 +1211,17 @@ static void LGApplyFolderGlass(UIView *owner, UIView *background, CGFloat radius
         if (displayClass && class_getInstanceMethod(displayClass, @selector(setDisplayDate:))) {
             %init(ClockDisplayDate);
         }
-        os_log(OS_LOG_DEFAULT, "[LiquidGlass16] Loaded build %{public}s %{public}s level=%.0f notify=%u",
-               __DATE__, __TIME__, LGCurrentGlassLevel * 100.0, status);
+        Class dockClass = NSClassFromString(@"SBDockView");
+        [NSNotificationCenter.defaultCenter addObserverForName:UIWindowDidBecomeKeyNotification
+                                                       object:nil queue:NSOperationQueue.mainQueue
+                                                   usingBlock:^(NSNotification *notification) {
+            for (UIView *view in LGGlassViews.allObjects) {
+                if ([view isKindOfClass:dockClass] && view.window == notification.object) {
+                    [view setNeedsLayout];
+                }
+            }
+        }];
+        NSLog(@"[LiquidGlass16] Loaded build %@ level=%.0f notify=%u",
+              LGBuildStamp, LGCurrentGlassLevel * 100.0, status);
     }
 }
