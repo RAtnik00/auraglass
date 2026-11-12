@@ -957,6 +957,12 @@ static void LGApplyClockGlass(CSProminentTimeView *clock) {
 @interface SBFolderTitleTextField : UITextField
 @end
 
+typedef NS_ENUM(NSUInteger, LGFolderSurface) {
+    LGFolderSurfacePreview,
+    LGFolderSurfacePanel,
+    LGFolderSurfaceRename,
+};
+
 @interface LGFolderGlass : NSObject
 @property (nonatomic, strong) CALayer *surface;
 @property (nonatomic, strong) CALayer *refraction;
@@ -967,6 +973,9 @@ static void LGApplyClockGlass(CSProminentTimeView *clock) {
 @property (nonatomic) CGFloat level;
 @property (nonatomic, strong) NSObject *request;
 @property (nonatomic) CFTimeInterval attemptedAt;
+@property (nonatomic, weak) CALayer *tintLayer;
+@property (nonatomic) float nativeTintOpacity;
+@property (nonatomic) float appliedTintOpacity;
 @end
 
 @implementation LGFolderGlass
@@ -989,12 +998,47 @@ static BOOL LGIsHomeFolderView(UIView *view, BOOL requireOpenFolder) {
     return !requireOpenFolder || insideOpenFolder;
 }
 
+static void LGRestoreFolderTint(LGFolderGlass *glass) {
+    CALayer *tint = glass.tintLayer;
+    if (tint && tint.opacity == glass.appliedTintOpacity) {
+        tint.opacity = glass.nativeTintOpacity;
+    }
+    glass.tintLayer = nil;
+}
+
+static void LGUpdateFolderPanelTint(LGFolderGlass *glass, UIView *panel, CGFloat level) {
+    UIView *tint = LGViewFromIvar(panel, "_tintView");
+    UIView *blur = LGViewFromIvar(panel, "_blurView");
+    if (level <= 0.0 || tint == panel || blur == panel || blur == tint || blur.hidden || blur.alpha <= 0.01 ||
+        ![tint isDescendantOfView:panel] || ![blur isDescendantOfView:panel] ||
+        [blur isDescendantOfView:tint]) {
+        LGRestoreFolderTint(glass);
+        return;
+    }
+
+    CALayer *tintLayer = tint.layer;
+    if (glass.tintLayer != tintLayer) {
+        LGRestoreFolderTint(glass);
+        glass.tintLayer = tintLayer;
+        glass.nativeTintOpacity = tintLayer.opacity;
+    } else if (tintLayer.opacity != glass.appliedTintOpacity) {
+        glass.nativeTintOpacity = tintLayer.opacity;
+    }
+    // Keep the native blur and reduce the separate tint as the glass becomes clearer.
+    glass.appliedTintOpacity = glass.nativeTintOpacity * (1.0 - 0.75 * level);
+    tintLayer.opacity = glass.appliedTintOpacity;
+}
+
 static void LGRemoveFolderGlass(UIView *background) {
     LGFolderGlass *glass = objc_getAssociatedObject(background, &FolderGlassKey);
     if (!glass) {
         return;
     }
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    LGRestoreFolderTint(glass);
     [glass.surface removeFromSuperlayer];
+    [CATransaction commit];
     glass.request = nil;
     objc_setAssociatedObject(background, &FolderGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
@@ -1032,7 +1076,7 @@ static LGFolderGlass *LGCreateFolderGlass(UIView *background, BOOL behindContent
 }
 
 static void LGUpdateFolderRefraction(UIView *owner, UIView *background, LGFolderGlass *glass,
-                                     CGFloat radius, CGFloat level, CGFloat centerOpacity) {
+                                     CGFloat radius, CGFloat level, LGFolderSurface surface) {
     UIWindow *window = background.window;
     CGRect rect = CGRectIntegral([background convertRect:background.bounds toView:window]);
     if (level == 0.0 || !CGRectContainsRect(window.bounds, rect)) {
@@ -1076,7 +1120,10 @@ static void LGUpdateFolderRefraction(UIView *owner, UIView *background, LGFolder
         }
 
         glass.attemptedAt = CACurrentMediaTime();
-        UIImage *image = LGRenderWallpaper(target, @"Folder", LGHomeWallpaperScale(target),
+        NSString *const surfaceNames[] = {@"Folder preview", @"Folder panel", @"Folder rename"};
+        const CGFloat centerOpacities[] = {0.32, 0.10, 0.20};
+        CGFloat centerOpacity = centerOpacities[surface];
+        UIImage *image = LGRenderWallpaper(target, surfaceNames[surface], LGHomeWallpaperScale(target),
             ^CGImageRef(CGImageRef source, CGRect crop, CGFloat cropScale) {
                 return LGCreateRefractedRoundedImage(source, crop, radius * cropScale, level, centerOpacity);
             }, YES);
@@ -1087,8 +1134,7 @@ static void LGUpdateFolderRefraction(UIView *owner, UIView *background, LGFolder
     });
 }
 
-static void LGApplyFolderGlass(UIView *owner, UIView *background, CGFloat radius,
-                              CGFloat centerOpacity, BOOL behindContent) {
+static void LGApplyFolderGlass(UIView *owner, UIView *background, CGFloat radius, LGFolderSurface surface) {
     if (!background.window || background.hidden || CGRectIsEmpty(background.bounds)) {
         LGRemoveFolderGlass(background);
         return;
@@ -1098,6 +1144,7 @@ static void LGApplyFolderGlass(UIView *owner, UIView *background, CGFloat radius
     CGFloat halfSide = MIN(CGRectGetWidth(background.bounds), CGRectGetHeight(background.bounds)) / 2.0;
     radius = MIN(radius, halfSide);
     CGFloat level = LGCurrentGlassLevel;
+    BOOL behindContent = surface == LGFolderSurfaceRename;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     LGFolderGlass *glass = objc_getAssociatedObject(background, &FolderGlassKey);
@@ -1116,7 +1163,10 @@ static void LGApplyFolderGlass(UIView *owner, UIView *background, CGFloat radius
     glass.rim.mask.frame = glass.rim.bounds;
     glass.rim.mask.cornerRadius = radius;
     glass.rim.mask.cornerCurve = glass.surface.cornerCurve;
-    LGUpdateFolderRefraction(owner, background, glass, radius, level, centerOpacity);
+    if (surface == LGFolderSurfacePanel) {
+        LGUpdateFolderPanelTint(glass, background, level);
+    }
+    LGUpdateFolderRefraction(owner, background, glass, radius, level, surface);
     [CATransaction commit];
 }
 
@@ -1134,7 +1184,7 @@ static void LGApplyFolderGlass(UIView *owner, UIView *background, CGFloat radius
     if (radius <= 0.0) {
         radius = MIN(CGRectGetWidth(background.bounds), CGRectGetHeight(background.bounds)) * 0.23;
     }
-    LGApplyFolderGlass(self, background, radius, 0.32, NO);
+    LGApplyFolderGlass(self, background, radius, LGFolderSurfacePreview);
 }
 
 - (void)didMoveToWindow {
@@ -1160,14 +1210,14 @@ static void LGApplyFolderGlass(UIView *owner, UIView *background, CGFloat radius
     if (radius <= 0.0) {
         radius = MIN(CGRectGetWidth(self.bounds), CGRectGetHeight(self.bounds)) * 0.13;
     }
-    LGApplyFolderGlass(self, self, radius, 0.10, NO);
+    LGApplyFolderGlass(self, self, radius, LGFolderSurfacePanel);
 }
 
 - (void)didMoveToWindow {
     %orig;
     if (self.window) {
         [self setNeedsLayout];
-    } else if (LGIsHomeFolderView(self, YES)) {
+    } else {
         LGRemoveFolderGlass(self);
     }
 }
@@ -1179,7 +1229,7 @@ static void LGApplyFolderGlass(UIView *owner, UIView *background, CGFloat radius
 - (void)layoutSubviews {
     %orig;
     if (self.isFirstResponder && LGIsHomeFolderView(self, YES)) {
-        LGApplyFolderGlass(self, self, CGRectGetHeight(self.bounds) / 2.0, 0.20, YES);
+        LGApplyFolderGlass(self, self, CGRectGetHeight(self.bounds) / 2.0, LGFolderSurfaceRename);
     } else {
         LGRemoveFolderGlass(self);
     }
