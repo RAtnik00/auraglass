@@ -2,6 +2,7 @@
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 #import "DockRefraction.h"
+#import "ClockRefraction.h"
 
 @interface SBDockView : UIView
 @end
@@ -52,23 +53,25 @@ static UIView *LGWallpaperView(id controller, const char *name) {
     return [view isKindOfClass:[UIView class]] ? view : nil;
 }
 
-static UIImage *LGRefractWallpaperView(UIView *wallpaper, UIView *background,
-                                      CGFloat radius, BOOL usePresentedFrame, CGFloat cropScale,
-                                      NSString **diagnostic) {
+typedef CGImageRef (^LGWallpaperRenderer)(CGImageRef source, CGRect crop, CGFloat cropScale);
+
+static UIImage *LGRenderWallpaperView(UIView *wallpaper, UIView *target,
+                                      BOOL usePresentedFrame, CGFloat cropScale,
+                                      LGWallpaperRenderer render, NSString **diagnostic) {
     UIWindow *wallpaperWindow = wallpaper.window;
-    UIWindow *dockWindow = background.window;
-    if (!wallpaperWindow || !dockWindow || wallpaperWindow == dockWindow ||
-        wallpaperWindow.screen != dockWindow.screen) {
+    UIWindow *targetWindow = target.window;
+    if (!wallpaperWindow || !targetWindow || wallpaperWindow == targetWindow ||
+        wallpaperWindow.screen != targetWindow.screen) {
         *diagnostic = @"Окно обоев недоступно";
         return nil;
     }
 
     CGRect bounds = wallpaper.bounds;
-    CGRect dockRect = [background convertRect:background.bounds toView:dockWindow];
-    CGRect windowRect = [dockWindow convertRect:dockRect toWindow:wallpaperWindow];
+    CGRect targetRect = [target convertRect:target.bounds toView:targetWindow];
+    CGRect windowRect = [targetWindow convertRect:targetRect toWindow:wallpaperWindow];
     CGRect crop = [wallpaper convertRect:windowRect fromView:wallpaperWindow];
-    CGPoint displayCenter = CGPointMake(CGRectGetMidX(dockWindow.bounds), CGRectGetMidY(dockWindow.bounds));
-    CGPoint centerInWallpaperWindow = [dockWindow convertPoint:displayCenter toWindow:wallpaperWindow];
+    CGPoint displayCenter = CGPointMake(CGRectGetMidX(targetWindow.bounds), CGRectGetMidY(targetWindow.bounds));
+    CGPoint centerInWallpaperWindow = [targetWindow convertPoint:displayCenter toWindow:wallpaperWindow];
     CGPoint cropCenter = [wallpaper convertPoint:centerInWallpaperWindow fromView:wallpaperWindow];
     if (usePresentedFrame) {
         CALayer *displayedWallpaper = wallpaper.layer.presentationLayer;
@@ -84,7 +87,7 @@ static UIImage *LGRefractWallpaperView(UIView *wallpaper, UIView *background,
     crop.size.width *= cropScale;
     crop.size.height *= cropScale;
     if (CGRectIsEmpty(crop) || !CGRectContainsRect(bounds, crop)) {
-        *diagnostic = @"Dock за пределами снимка обоев";
+        *diagnostic = @"Участок за пределами снимка обоев";
         return nil;
     }
 
@@ -109,7 +112,7 @@ static UIImage *LGRefractWallpaperView(UIView *wallpaper, UIView *background,
     CGRect imageBounds = CGRectMake(0, 0, CGImageGetWidth(snapshot.CGImage),
                                     CGImageGetHeight(snapshot.CGImage));
     if (!CGRectContainsRect(imageBounds, pixels)) {
-        *diagnostic = @"Dock за пределами снимка обоев";
+        *diagnostic = @"Участок за пределами снимка обоев";
         return nil;
     }
 
@@ -128,13 +131,13 @@ static UIImage *LGRefractWallpaperView(UIView *wallpaper, UIView *background,
         return nil;
     }
     if (!LGWallpaperCropHasCoverage(source)) {
-        *diagnostic = @"Внутри Dock есть пустоты на снимке";
+        *diagnostic = @"Внутри участка есть пустоты на снимке";
         CGImageRelease(source);
         return nil;
     }
 
-    CGRect dockInSource = CGRectOffset(pixels, -sampleRect.origin.x, -sampleRect.origin.y);
-    CGImageRef refracted = LGCreateRefractedDockImage(source, dockInSource, radius * cropScale);
+    CGRect targetInSource = CGRectOffset(pixels, -sampleRect.origin.x, -sampleRect.origin.y);
+    CGImageRef refracted = render(source, targetInSource, cropScale);
     CGImageRelease(source);
     if (!refracted) {
         *diagnostic = @"Не удалось отрисовать линзу";
@@ -146,7 +149,7 @@ static UIImage *LGRefractWallpaperView(UIView *wallpaper, UIView *background,
     return image;
 }
 
-static UIImage *LGWallpaperUnderDock(UIView *background, CGFloat radius) {
+static UIImage *LGRenderWallpaper(UIView *target, CGFloat layerCropScale, LGWallpaperRenderer render) {
     Class<LGWallpaperController> controllerClass =
         (Class<LGWallpaperController>)NSClassFromString(@"SBWallpaperController");
     if (!class_getClassMethod(controllerClass, @selector(sharedInstance))) {
@@ -160,9 +163,6 @@ static UIImage *LGWallpaperUnderDock(UIView *background, CGFloat radius) {
         LGWallpaperView(controller, "_wallpaperContainerView"),
     };
     NSString *sourceNames[] = {@"окно", @"слой"};
-    // Measured on the 375 × 812 pt portrait Home Screen with the stock wallpaper.
-    CGSize viewport = background.window.bounds.size;
-    const CGFloat layerCropScale = CGSizeEqualToSize(viewport, CGSizeMake(375.0, 812.0)) ? 0.912 : 1.0;
     const CGFloat cropScales[] = {1.0, layerCropScale};
     const BOOL captureModes[] = {YES, NO};
 
@@ -175,8 +175,8 @@ static UIImage *LGWallpaperUnderDock(UIView *background, CGFloat radius) {
 
             NSString *failure = nil;
             CGFloat cropScale = cropScales[index];
-            UIImage *image = LGRefractWallpaperView(wallpaper, background, radius, usePresentedFrame,
-                                                   cropScale, &failure);
+            UIImage *image = LGRenderWallpaperView(wallpaper, target, usePresentedFrame,
+                                                   cropScale, render, &failure);
             if (image) {
                 NSLog(@"[LiquidGlass16] Wallpaper captured (%@, presented=%d, scale=%.3f)",
                       sourceNames[index], usePresentedFrame, cropScale);
@@ -188,6 +188,15 @@ static UIImage *LGWallpaperUnderDock(UIView *background, CGFloat radius) {
         }
     }
     return nil;
+}
+
+static UIImage *LGWallpaperUnderDock(UIView *background, CGFloat radius) {
+    // Measured on the 375 × 812 pt portrait Home Screen with the stock wallpaper.
+    CGSize viewport = background.window.bounds.size;
+    CGFloat scale = CGSizeEqualToSize(viewport, CGSizeMake(375.0, 812.0)) ? 0.912 : 1.0;
+    return LGRenderWallpaper(background, scale, ^CGImageRef(CGImageRef source, CGRect crop, CGFloat cropScale) {
+        return LGCreateRefractedDockImage(source, crop, radius * cropScale);
+    });
 }
 
 static void LGShowDockGlass(UIView *background, CALayer *rim) {
@@ -279,6 +288,254 @@ static void LGShowDockGlass(UIView *background, CALayer *rim) {
 
     [CATransaction commit];
     LGShowDockGlass(background, rim);
+}
+
+%end
+@interface CSProminentTimeView : UIView
+@property (nonatomic, readonly) UILabel *textLabel;
+@end
+
+static char ClockGlassViewKey;
+static char ClockGlassTextKey;
+static char ClockClearTextKey;
+static char ClockRimViewKey;
+static char ClockRefractionViewKey;
+static char ClockRefractionMaskKey;
+
+static UIImage *LGClockMask(UILabel *label, NSAttributedString *text) {
+    NSMutableAttributedString *filled = [text mutableCopy];
+    NSRange characters = NSMakeRange(0, filled.length);
+    [filled removeAttribute:NSStrokeWidthAttributeName range:characters];
+    [filled removeAttribute:NSStrokeColorAttributeName range:characters];
+    [filled removeAttribute:NSShadowAttributeName range:characters];
+    [filled removeAttribute:NSBackgroundColorAttributeName range:characters];
+    [filled addAttribute:NSForegroundColorAttributeName value:UIColor.whiteColor range:characters];
+
+    UILabel *mask = [[UILabel alloc] initWithFrame:(CGRect){CGPointZero, label.bounds.size}];
+    mask.font = label.font;
+    mask.textAlignment = label.textAlignment;
+    mask.numberOfLines = label.numberOfLines;
+    mask.lineBreakMode = label.lineBreakMode;
+    mask.adjustsFontSizeToFitWidth = label.adjustsFontSizeToFitWidth;
+    mask.minimumScaleFactor = label.minimumScaleFactor;
+    mask.baselineAdjustment = label.baselineAdjustment;
+    mask.attributedText = filled;
+
+    UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat defaultFormat];
+    format.opaque = NO;
+    format.scale = label.window.screen.scale ?: UIScreen.mainScreen.scale;
+    format.preferredRange = UIGraphicsImageRendererFormatRangeStandard;
+    UIGraphicsImageRenderer *renderer =
+        [[UIGraphicsImageRenderer alloc] initWithSize:mask.bounds.size format:format];
+    return [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
+        CGRect textRect = [mask textRectForBounds:mask.bounds limitedToNumberOfLines:mask.numberOfLines];
+        [mask drawTextInRect:textRect];
+    }];
+}
+
+static UIImage *LGClockRim(UIImage *mask) {
+    CGImageRef glyphs = mask.CGImage;
+    if (!glyphs) {
+        return nil;
+    }
+
+    size_t width = CGImageGetWidth(glyphs);
+    size_t height = CGImageGetHeight(glyphs);
+    CGContextRef coverage = CGBitmapContextCreate(NULL, width, height, 8, 0, NULL, kCGImageAlphaOnly);
+    if (!coverage) {
+        return nil;
+    }
+
+    CGContextRef rim = LGCreatePixelContext(width, height);
+    if (!rim) {
+        CGContextRelease(coverage);
+        return nil;
+    }
+
+    CGContextDrawImage(coverage, CGRectMake(0, 0, width, height), glyphs);
+    const uint8_t *alpha = (const uint8_t *)CGBitmapContextGetData(coverage);
+    uint8_t *pixels = (uint8_t *)CGBitmapContextGetData(rim);
+    size_t alphaStride = CGBitmapContextGetBytesPerRow(coverage);
+    size_t rimStride = CGBitmapContextGetBytesPerRow(rim);
+    size_t step = (size_t)MAX(1.0, round(mask.scale * 0.75));
+    BOOL drewRim = NO;
+
+    for (size_t y = 0; y < height; ++y) {
+        size_t top = y >= step ? y - step : 0;
+        size_t bottom = MIN(y + step, height - 1);
+        for (size_t x = 0; x < width; ++x) {
+            uint8_t center = alpha[y * alphaStride + x];
+            if (!center) {
+                continue;
+            }
+
+            size_t left = x >= step ? x - step : 0;
+            size_t right = MIN(x + step, width - 1);
+            uint8_t above = alpha[top * alphaStride + x];
+            uint8_t below = alpha[bottom * alphaStride + x];
+            uint8_t west = alpha[y * alphaStride + left];
+            uint8_t east = alpha[y * alphaStride + right];
+            uint8_t interior = MIN(MIN(above, below), MIN(west, east));
+            CGFloat edge = MAX(0, (int)center - (int)interior);
+            CGFloat light = ((CGFloat)below - above + 0.25 * ((CGFloat)east - west)) / 255.0;
+            CGFloat opacity = 0.23 + 0.29 * MAX(0.0, MIN(light, 1.0));
+            uint8_t value = (uint8_t)lround(edge * opacity);
+            drewRim |= value > 0;
+
+            uint8_t *pixel = pixels + y * rimStride + x * 4;
+            pixel[0] = value;
+            pixel[1] = value;
+            pixel[2] = value;
+            pixel[3] = value;
+        }
+    }
+
+    CGImageRef image = drewRim ? CGBitmapContextCreateImage(rim) : NULL;
+    CGContextRelease(rim);
+    CGContextRelease(coverage);
+    if (!image) {
+        return nil;
+    }
+
+    UIImage *result = [UIImage imageWithCGImage:image scale:mask.scale orientation:UIImageOrientationUp];
+    CGImageRelease(image);
+    return result;
+}
+
+static void LGShowClockRefraction(UILabel *label, UIVisualEffectView *glass) {
+    UIImageView *maskView = (UIImageView *)glass.maskView;
+    if (!label.window || glass.hidden || !maskView.image.CGImage) {
+        return;
+    }
+
+    UIImageView *refraction = objc_getAssociatedObject(glass, &ClockRefractionViewKey);
+    if (!refraction) {
+        refraction = [[UIImageView alloc] initWithFrame:(CGRect){CGPointZero, glass.bounds.size}];
+        refraction.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        refraction.alpha = 0.72;
+        [glass.contentView insertSubview:refraction atIndex:0];
+        objc_setAssociatedObject(glass, &ClockRefractionViewKey, refraction, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+
+    UIImage *glyphs = maskView.image;
+    if (objc_getAssociatedObject(refraction, &ClockRefractionMaskKey) == glyphs) {
+        return;
+    }
+
+    refraction.image = nil;
+    objc_setAssociatedObject(refraction, &ClockRefractionMaskKey, glyphs, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 4), dispatch_get_main_queue(), ^{
+        if (((UIImageView *)glass.maskView).image != glyphs ||
+            objc_getAssociatedObject(refraction, &ClockRefractionMaskKey) != glyphs) {
+            return;
+        }
+        if (!label.window || !glass.window || glass.hidden) {
+            objc_setAssociatedObject(refraction, &ClockRefractionMaskKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            return;
+        }
+
+        refraction.image = LGRenderWallpaper(label, 1.0, ^CGImageRef(CGImageRef source, CGRect crop, CGFloat cropScale) {
+            return LGCreateRefractedClockImage(source, crop, glyphs.CGImage, glyphs.scale);
+        });
+    });
+}
+
+static void LGApplyClockGlass(CSProminentTimeView *clock) {
+    if (![clock respondsToSelector:@selector(textLabel)]) {
+        return;
+    }
+
+    UILabel *label = clock.textLabel;
+    UIVisualEffectView *glass = objc_getAssociatedObject(clock, &ClockGlassViewKey);
+    if (![label isKindOfClass:UILabel.class] || !label.superview || CGRectIsEmpty(label.bounds)) {
+        [glass removeFromSuperview];
+        return;
+    }
+
+    NSAttributedString *currentText = label.attributedText;
+    NSAttributedString *clearText = objc_getAssociatedObject(label, &ClockClearTextKey);
+    BOOL alreadyClear = clearText && [currentText isEqualToAttributedString:clearText];
+    NSAttributedString *previous = objc_getAssociatedObject(glass, &ClockGlassTextKey);
+    NSAttributedString *text = alreadyClear ? previous : currentText;
+    if (!text.length && label.text.length) {
+        text = [[NSAttributedString alloc] initWithString:label.text attributes:@{
+            NSFontAttributeName: label.font ?: [UIFont systemFontOfSize:UIFont.labelFontSize],
+            NSForegroundColorAttributeName: label.textColor ?: UIColor.labelColor
+        }];
+    }
+    if (!text.length) {
+        [glass removeFromSuperview];
+        return;
+    }
+
+    if (!glass) {
+        UIBlurEffect *blur = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterial];
+        glass = [[UIVisualEffectView alloc] initWithEffect:blur];
+        glass.userInteractionEnabled = NO;
+        glass.accessibilityElementsHidden = YES;
+        objc_setAssociatedObject(clock, &ClockGlassViewKey, glass, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+
+    glass.bounds = label.bounds;
+    glass.center = label.center;
+    glass.transform = label.transform;
+    glass.hidden = label.hidden;
+    if (glass.superview != label.superview) {
+        [label.superview insertSubview:glass belowSubview:label];
+    }
+
+    if (!previous || ![text isEqualToAttributedString:previous] ||
+        !CGRectEqualToRect(glass.maskView.frame, label.bounds)) {
+        UIImage *mask = LGClockMask(label, text);
+        UIImage *rim = LGClockRim(mask);
+        if (!mask.CGImage || !rim.CGImage) {
+            [glass removeFromSuperview];
+            if (alreadyClear) {
+                objc_setAssociatedObject(label, &ClockClearTextKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
+                label.attributedText = text;
+            }
+            return;
+        }
+
+        UIImageView *maskView = [[UIImageView alloc] initWithImage:mask];
+        maskView.frame = label.bounds;
+        glass.maskView = maskView;
+
+        UIImageView *rimView = objc_getAssociatedObject(glass, &ClockRimViewKey);
+        if (!rimView) {
+            rimView = [[UIImageView alloc] init];
+            rimView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+            [glass.contentView addSubview:rimView];
+            objc_setAssociatedObject(glass, &ClockRimViewKey, rimView, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        rimView.frame = (CGRect){CGPointZero, glass.bounds.size};
+        rimView.image = rim;
+        objc_setAssociatedObject(glass, &ClockGlassTextKey, text, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    }
+
+    if (!alreadyClear) {
+        NSMutableAttributedString *invisible = [text mutableCopy];
+        NSRange characters = NSMakeRange(0, invisible.length);
+        [invisible addAttribute:NSForegroundColorAttributeName value:UIColor.clearColor range:characters];
+        [invisible addAttribute:NSStrokeColorAttributeName value:UIColor.clearColor range:characters];
+        [invisible removeAttribute:NSShadowAttributeName range:characters];
+        [invisible removeAttribute:NSBackgroundColorAttributeName range:characters];
+        label.attributedText = invisible;
+        objc_setAssociatedObject(label, &ClockClearTextKey, label.attributedText, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    }
+    LGShowClockRefraction(label, glass);
+}
+
+%hook CSProminentTimeView
+
+- (void)layoutSubviews {
+    %orig;
+    LGApplyClockGlass(self);
+}
+
+- (void)setDate:(NSDate *)date {
+    %orig;
+    LGApplyClockGlass(self);
 }
 
 %end
