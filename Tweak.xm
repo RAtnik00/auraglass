@@ -386,10 +386,17 @@ static void LGShowDockGlass(UIView *background, CALayer *rim, CGFloat level) {
 @property (nonatomic, readonly) UILabel *textLabel;
 @end
 
-static char ClockGlassViewKey;
+@interface LGClockGlass : NSObject
+@property (nonatomic, weak) UILabel *label;
+@property (nonatomic, strong) UIVisualEffectView *view;
+@property (nonatomic, strong) CALayer *opacityMask;
+@end
+
+@implementation LGClockGlass
+@end
+
+static char ClockGlassKey;
 static char ClockGlassTextKey;
-static char ClockStyledTextKey;
-static char ClockStyledLevelKey;
 static char ClockRimViewKey;
 static char ClockRefractionViewKey;
 static char ClockRefractionMaskKey;
@@ -537,23 +544,35 @@ static void LGShowClockRefraction(UILabel *label, UIVisualEffectView *glass, CGF
     });
 }
 
-static NSAttributedString *LGClockTextAtLevel(NSAttributedString *text, CGFloat level) {
-    NSMutableAttributedString *styled = [text mutableCopy];
-    NSRange characters = NSMakeRange(0, styled.length);
-    [styled removeAttribute:NSShadowAttributeName range:characters];
-    [styled removeAttribute:NSBackgroundColorAttributeName range:characters];
-    for (NSAttributedStringKey attribute in @[NSForegroundColorAttributeName, NSStrokeColorAttributeName]) {
-        [text enumerateAttribute:attribute inRange:characters options:0
-                     usingBlock:^(id value, NSRange range, BOOL *stop) {
-            if (!value && attribute == NSStrokeColorAttributeName) {
-                return;
-            }
-            UIColor *color = [value isKindOfClass:UIColor.class] ? value : UIColor.labelColor;
-            CGFloat alpha = CGColorGetAlpha(color.CGColor) * (1.0 - level);
-            [styled addAttribute:attribute value:[color colorWithAlphaComponent:alpha] range:range];
-        }];
+static void LGSetClockGlyphOpacity(CALayer *labelLayer, CALayer *mask, CGFloat level) {
+    if (labelLayer.mask && labelLayer.mask != mask) {
+        return;
     }
-    return styled;
+
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    if (level > 0.0) {
+        mask.frame = labelLayer.bounds;
+        mask.backgroundColor = [UIColor colorWithWhite:1.0 alpha:1.0 - level].CGColor;
+        labelLayer.mask = mask;
+    } else if (labelLayer.mask == mask) {
+        labelLayer.mask = nil;
+    }
+    [CATransaction commit];
+}
+
+static void LGDetachClockGlass(LGClockGlass *clockGlass) {
+    if (!clockGlass) {
+        return;
+    }
+
+    LGSetClockGlyphOpacity(clockGlass.label.layer, clockGlass.opacityMask, 0.0);
+    [clockGlass.view removeFromSuperview];
+    UIImageView *refraction = objc_getAssociatedObject(clockGlass.view, &ClockRefractionViewKey);
+    if (refraction) {
+        refraction.image = nil;
+        objc_setAssociatedObject(refraction, &ClockRefractionMaskKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
 }
 
 static void LGApplyClockGlass(CSProminentTimeView *clock) {
@@ -562,32 +581,22 @@ static void LGApplyClockGlass(CSProminentTimeView *clock) {
     }
 
     UILabel *label = clock.textLabel;
-    UIVisualEffectView *glass = objc_getAssociatedObject(clock, &ClockGlassViewKey);
-    if (![label isKindOfClass:UILabel.class] || !label.superview || CGRectIsEmpty(label.bounds)) {
-        [glass removeFromSuperview];
-        return;
+    LGClockGlass *clockGlass = objc_getAssociatedObject(clock, &ClockGlassKey);
+    if (clockGlass && clockGlass.label != label) {
+        LGDetachClockGlass(clockGlass);
+        objc_setAssociatedObject(clock, &ClockGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        clockGlass = nil;
     }
 
-    NSAttributedString *currentText = label.attributedText;
-    NSAttributedString *styledText = objc_getAssociatedObject(label, &ClockStyledTextKey);
-    BOOL alreadyStyled = styledText && [currentText isEqualToAttributedString:styledText];
-    NSAttributedString *previous = objc_getAssociatedObject(glass, &ClockGlassTextKey);
     CGFloat level = LGCurrentGlassLevel;
-    if (level <= 0.0) {
-        [glass removeFromSuperview];
-        UIImageView *refraction = objc_getAssociatedObject(glass, &ClockRefractionViewKey);
-        refraction.image = nil;
-        if (refraction) {
-            objc_setAssociatedObject(refraction, &ClockRefractionMaskKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
-        if (alreadyStyled && previous.length) {
-            objc_setAssociatedObject(label, &ClockStyledTextKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
-            label.attributedText = previous;
-        }
+    if (level <= 0.0 || ![label isKindOfClass:UILabel.class] || !label.superview ||
+        CGRectIsEmpty(label.bounds) || label.maskView ||
+        (label.layer.mask && label.layer.mask != clockGlass.opacityMask)) {
+        LGDetachClockGlass(clockGlass);
         return;
     }
 
-    NSAttributedString *text = alreadyStyled ? previous : currentText;
+    NSAttributedString *text = label.attributedText;
     if (!text.length && label.text.length) {
         text = [[NSAttributedString alloc] initWithString:label.text attributes:@{
             NSFontAttributeName: label.font ?: [UIFont systemFontOfSize:UIFont.labelFontSize],
@@ -595,36 +604,34 @@ static void LGApplyClockGlass(CSProminentTimeView *clock) {
         }];
     }
     if (!text.length) {
-        [glass removeFromSuperview];
+        LGDetachClockGlass(clockGlass);
         return;
     }
 
-    if (!glass) {
+    if (!clockGlass) {
+        clockGlass = [LGClockGlass new];
+        clockGlass.label = label;
+        clockGlass.opacityMask = [CALayer layer];
         UIBlurEffect *blur = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterial];
-        glass = [[UIVisualEffectView alloc] initWithEffect:blur];
-        glass.userInteractionEnabled = NO;
-        glass.accessibilityElementsHidden = YES;
-        objc_setAssociatedObject(clock, &ClockGlassViewKey, glass, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        clockGlass.view = [[UIVisualEffectView alloc] initWithEffect:blur];
+        clockGlass.view.userInteractionEnabled = NO;
+        clockGlass.view.accessibilityElementsHidden = YES;
+        objc_setAssociatedObject(clock, &ClockGlassKey, clockGlass, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 
+    UIVisualEffectView *glass = clockGlass.view;
     glass.bounds = label.bounds;
     glass.center = label.center;
     glass.transform = label.transform;
     glass.hidden = label.hidden;
-    if (glass.superview != label.superview) {
-        [label.superview insertSubview:glass belowSubview:label];
-    }
 
+    NSAttributedString *previous = objc_getAssociatedObject(glass, &ClockGlassTextKey);
     if (!previous || ![text isEqualToAttributedString:previous] ||
         !CGRectEqualToRect(glass.maskView.frame, label.bounds)) {
         UIImage *mask = LGClockMask(label, text);
         UIImage *rim = LGClockRim(mask);
         if (!mask.CGImage || !rim.CGImage) {
-            [glass removeFromSuperview];
-            if (alreadyStyled) {
-                objc_setAssociatedObject(label, &ClockStyledTextKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
-                label.attributedText = text;
-            }
+            LGDetachClockGlass(clockGlass);
             return;
         }
 
@@ -646,12 +653,10 @@ static void LGApplyClockGlass(CSProminentTimeView *clock) {
 
     UIImageView *rimView = objc_getAssociatedObject(glass, &ClockRimViewKey);
     rimView.alpha = level;
-    NSNumber *styledLevel = objc_getAssociatedObject(label, &ClockStyledLevelKey);
-    if (!alreadyStyled || styledLevel.doubleValue != level) {
-        label.attributedText = LGClockTextAtLevel(text, level);
-        objc_setAssociatedObject(label, &ClockStyledTextKey, label.attributedText, OBJC_ASSOCIATION_COPY_NONATOMIC);
-        objc_setAssociatedObject(label, &ClockStyledLevelKey, @(level), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (glass.superview != label.superview) {
+        [label.superview insertSubview:glass belowSubview:label];
     }
+    LGSetClockGlyphOpacity(label.layer, clockGlass.opacityMask, level);
     LGShowClockRefraction(label, glass, level);
 }
 
