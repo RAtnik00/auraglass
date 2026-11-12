@@ -11,3 +11,6 @@ LiquidGlass16_CFLAGS = -fobjc-arc
 LiquidGlass16_FRAMEWORKS = UIKit QuartzCore
 
 include $(THEOS_MAKE_PATH)/tweak.mk
+
+SUBPROJECTS += Preferences
+include $(THEOS_MAKE_PATH)/aggregate.mk

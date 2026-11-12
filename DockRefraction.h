@@ -14,9 +14,9 @@ static CGContextRef LGCreatePixelContext(size_t width, size_t height) {
     return context;
 }
 
-static CGPoint LGRefractedPoint(CGPoint point, CGRect dock, CGFloat cornerRadius) {
+static CGPoint LGRefractedPoint(CGPoint point, CGRect dock, CGFloat cornerRadius, CGFloat level) {
     const CGFloat edgeWidth = 11.0;
-    const CGFloat strength = 5.0;
+    CGFloat strength = 5.0 * level;
     CGFloat halfWidth = CGRectGetWidth(dock) / 2.0;
     CGFloat halfHeight = CGRectGetHeight(dock) / 2.0;
     CGFloat radius = fmin(fmax(cornerRadius, 0.0), fmin(halfWidth, halfHeight));
@@ -60,7 +60,7 @@ static void LGSamplePixel(const uint8_t *source, size_t stride, size_t width, si
     }
 }
 
-static CGImageRef LGCreateRefractedDockImage(CGImageRef source, CGRect dock, CGFloat cornerRadius) {
+static CGImageRef LGCreateRefractedDockImage(CGImageRef source, CGRect dock, CGFloat cornerRadius, CGFloat level) {
     size_t sourceWidth = CGImageGetWidth(source);
     size_t sourceHeight = CGImageGetHeight(source);
     size_t width = (size_t)CGRectGetWidth(dock);
@@ -84,7 +84,7 @@ static CGImageRef LGCreateRefractedDockImage(CGImageRef source, CGRect dock, CGF
     for (size_t y = 0; y < height; ++y) {
         for (size_t x = 0; x < width; ++x) {
             CGPoint point = CGPointMake(dock.origin.x + x + 0.5, dock.origin.y + y + 0.5);
-            CGPoint sample = LGRefractedPoint(point, dock, cornerRadius);
+            CGPoint sample = LGRefractedPoint(point, dock, cornerRadius, level);
             LGSamplePixel(sourcePixels, inputStride, sourceWidth, sourceHeight, sample,
                           pixels + y * outputStride + x * 4);
         }

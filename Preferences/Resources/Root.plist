@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>title</key>
+    <string>LiquidGlass16</string>
+    <key>items</key>
+    <array>
+        <dict>
+            <key>cell</key>
+            <string>PSGroupCell</string>
+            <key>label</key>
+            <string>Уровень стекла</string>
+            <key>footerText</key>
+            <string>0 — Монолит. 100 — Стекло. Настройка применяется к Dock и часам.</string>
+        </dict>
+        <dict>
+            <key>cell</key>
+            <string>PSSliderCell</string>
+            <key>label</key>
+            <string>Уровень стекла</string>
+            <key>defaults</key>
+            <string>io.github.ratnik00.liquidglass16</string>
+            <key>key</key>
+            <string>GlassLevel</string>
+            <key>min</key>
+            <real>0</real>
+            <key>max</key>
+            <real>100</real>
+            <key>default</key>
+            <real>100</real>
+            <key>showValue</key>
+            <true/>
+        </dict>
+    </array>
+</dict>
+</plist>

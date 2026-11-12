@@ -1,8 +1,13 @@
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
+#import <notify.h>
 #import <objc/runtime.h>
 #import "DockRefraction.h"
 #import "ClockRefraction.h"
+#import "GlassPreferences.h"
+
+static CGFloat LGCurrentGlassLevel = 1.0;
+static NSHashTable<UIView *> *LGGlassViews;
 
 @interface SBDockView : UIView
 @end
@@ -18,6 +23,8 @@ static char DockRimKey;
 @end
 
 static char DockGlassKey;
+static char DockGlassLayerKey;
+static char DockSolidLayerKey;
 
 static BOOL LGHomeScreenIsVisible(void) {
     UIApplication *application = UIApplication.sharedApplication;
@@ -190,39 +197,78 @@ static UIImage *LGRenderWallpaper(UIView *target, CGFloat layerCropScale, LGWall
     return nil;
 }
 
-static UIImage *LGWallpaperUnderDock(UIView *background, CGFloat radius) {
+static UIImage *LGWallpaperUnderDock(UIView *background, CGFloat radius, CGFloat level) {
     // Measured on the 375 × 812 pt portrait Home Screen with the stock wallpaper.
     CGSize viewport = background.window.bounds.size;
     CGFloat scale = CGSizeEqualToSize(viewport, CGSizeMake(375.0, 812.0)) ? 0.912 : 1.0;
     return LGRenderWallpaper(background, scale, ^CGImageRef(CGImageRef source, CGRect crop, CGFloat cropScale) {
-        return LGCreateRefractedDockImage(source, crop, radius * cropScale);
+        return LGCreateRefractedDockImage(source, crop, radius * cropScale, level);
     });
 }
 
-static void LGShowDockGlass(UIView *background, CALayer *rim) {
-    if (!background.window || objc_getAssociatedObject(background, &DockGlassKey)) {
+static void LGUpdateDockFill(UIView *background, CALayer *rim, CGFloat level) {
+    CALayer *solid = objc_getAssociatedObject(background, &DockSolidLayerKey);
+    if (!solid && level >= 1.0) {
+        return;
+    }
+    if (!solid) {
+        solid = [CALayer layer];
+        objc_setAssociatedObject(background, &DockSolidLayerKey, solid, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+
+    CALayer *preview = objc_getAssociatedObject(background, &DockGlassLayerKey);
+    if (solid.superlayer != background.layer) {
+        [background.layer insertSublayer:solid below:preview.superlayer == background.layer ? preview : rim];
+    }
+    solid.frame = rim.frame;
+    solid.cornerRadius = rim.cornerRadius;
+    solid.cornerCurve = rim.cornerCurve;
+    solid.backgroundColor = [UIColor.secondarySystemBackgroundColor
+        resolvedColorWithTraitCollection:background.traitCollection].CGColor;
+    solid.opacity = 1.0 - level;
+}
+
+static void LGShowDockGlass(UIView *background, CALayer *rim, CGFloat level) {
+    CALayer *preview = objc_getAssociatedObject(background, &DockGlassLayerKey);
+    if (level <= 0.0) {
+        [preview removeFromSuperlayer];
+        objc_setAssociatedObject(background, &DockGlassLayerKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(background, &DockGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         return;
     }
 
-    objc_setAssociatedObject(background, &DockGlassKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    preview.opacity = 0.72 * level;
+    NSNumber *requestedLevel = @(level);
+    if (!background.window || [requestedLevel isEqual:objc_getAssociatedObject(background, &DockGlassKey)]) {
+        return;
+    }
+
+    objc_setAssociatedObject(background, &DockGlassKey, requestedLevel, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 4), dispatch_get_main_queue(), ^{
+        if (LGCurrentGlassLevel != level || objc_getAssociatedObject(background, &DockGlassKey) != requestedLevel) {
+            return;
+        }
         if (!LGHomeScreenIsVisible() || !background.window || rim.superlayer != background.layer) {
             NSLog(@"[LiquidGlass16] Capture postponed: home screen not ready");
             objc_setAssociatedObject(background, &DockGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             return;
         }
 
-        UIImage *image = LGWallpaperUnderDock(background, rim.cornerRadius);
+        UIImage *image = LGWallpaperUnderDock(background, rim.cornerRadius, level);
         if (!image.CGImage) {
             return;
         }
 
-        CALayer *preview = [CALayer layer];
+        CALayer *preview = objc_getAssociatedObject(background, &DockGlassLayerKey);
+        if (!preview) {
+            preview = [CALayer layer];
+            objc_setAssociatedObject(background, &DockGlassLayerKey, preview, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
         preview.frame = rim.frame;
         preview.cornerRadius = rim.cornerRadius;
         preview.cornerCurve = rim.cornerCurve;
         preview.masksToBounds = YES;
-        preview.opacity = 0.72;
+        preview.opacity = 0.72 * level;
         preview.contents = (__bridge id)image.CGImage;
         [background.layer insertSublayer:preview below:rim];
         NSLog(@"[LiquidGlass16] Dock glass installed");
@@ -233,6 +279,7 @@ static void LGShowDockGlass(UIView *background, CALayer *rim) {
 
 - (void)layoutSubviews {
     %orig;
+    [LGGlassViews addObject:self];
 
     Ivar backgroundIvar = class_getInstanceVariable([self class], "_backgroundView");
     if (!backgroundIvar || ivar_getTypeEncoding(backgroundIvar)[0] != '@') {
@@ -285,9 +332,12 @@ static void LGShowDockGlass(UIView *background, CALayer *rim) {
     rim.mask.frame = rim.bounds;
     rim.mask.cornerRadius = rim.cornerRadius;
     rim.mask.cornerCurve = rim.cornerCurve;
+    CGFloat level = LGCurrentGlassLevel;
+    rim.opacity = level;
+    LGUpdateDockFill(background, rim, level);
 
     [CATransaction commit];
-    LGShowDockGlass(background, rim);
+    LGShowDockGlass(background, rim, level);
 }
 
 %end
@@ -297,10 +347,12 @@ static void LGShowDockGlass(UIView *background, CALayer *rim) {
 
 static char ClockGlassViewKey;
 static char ClockGlassTextKey;
-static char ClockClearTextKey;
+static char ClockStyledTextKey;
+static char ClockStyledLevelKey;
 static char ClockRimViewKey;
 static char ClockRefractionViewKey;
 static char ClockRefractionMaskKey;
+static char ClockRefractionLevelKey;
 
 static UIImage *LGClockMask(UILabel *label, NSAttributedString *text) {
     NSMutableAttributedString *filled = [text mutableCopy];
@@ -402,7 +454,7 @@ static UIImage *LGClockRim(UIImage *mask) {
     return result;
 }
 
-static void LGShowClockRefraction(UILabel *label, UIVisualEffectView *glass) {
+static void LGShowClockRefraction(UILabel *label, UIVisualEffectView *glass, CGFloat level) {
     UIImageView *maskView = (UIImageView *)glass.maskView;
     if (!label.window || glass.hidden || !maskView.image.CGImage) {
         return;
@@ -412,21 +464,25 @@ static void LGShowClockRefraction(UILabel *label, UIVisualEffectView *glass) {
     if (!refraction) {
         refraction = [[UIImageView alloc] initWithFrame:(CGRect){CGPointZero, glass.bounds.size}];
         refraction.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        refraction.alpha = 0.72;
         [glass.contentView insertSubview:refraction atIndex:0];
         objc_setAssociatedObject(glass, &ClockRefractionViewKey, refraction, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 
     UIImage *glyphs = maskView.image;
-    if (objc_getAssociatedObject(refraction, &ClockRefractionMaskKey) == glyphs) {
+    NSNumber *requestedLevel = @(level);
+    refraction.alpha = 0.72 * level;
+    if (objc_getAssociatedObject(refraction, &ClockRefractionMaskKey) == glyphs &&
+        [requestedLevel isEqual:objc_getAssociatedObject(refraction, &ClockRefractionLevelKey)]) {
         return;
     }
 
     refraction.image = nil;
     objc_setAssociatedObject(refraction, &ClockRefractionMaskKey, glyphs, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(refraction, &ClockRefractionLevelKey, requestedLevel, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 4), dispatch_get_main_queue(), ^{
-        if (((UIImageView *)glass.maskView).image != glyphs ||
-            objc_getAssociatedObject(refraction, &ClockRefractionMaskKey) != glyphs) {
+        if (LGCurrentGlassLevel != level || ((UIImageView *)glass.maskView).image != glyphs ||
+            objc_getAssociatedObject(refraction, &ClockRefractionMaskKey) != glyphs ||
+            objc_getAssociatedObject(refraction, &ClockRefractionLevelKey) != requestedLevel) {
             return;
         }
         if (!label.window || !glass.window || glass.hidden) {
@@ -435,9 +491,28 @@ static void LGShowClockRefraction(UILabel *label, UIVisualEffectView *glass) {
         }
 
         refraction.image = LGRenderWallpaper(label, 1.0, ^CGImageRef(CGImageRef source, CGRect crop, CGFloat cropScale) {
-            return LGCreateRefractedClockImage(source, crop, glyphs.CGImage, glyphs.scale);
+            return LGCreateRefractedClockImage(source, crop, glyphs.CGImage, glyphs.scale, level);
         });
     });
+}
+
+static NSAttributedString *LGClockTextAtLevel(NSAttributedString *text, CGFloat level) {
+    NSMutableAttributedString *styled = [text mutableCopy];
+    NSRange characters = NSMakeRange(0, styled.length);
+    [styled removeAttribute:NSShadowAttributeName range:characters];
+    [styled removeAttribute:NSBackgroundColorAttributeName range:characters];
+    for (NSAttributedStringKey attribute in @[NSForegroundColorAttributeName, NSStrokeColorAttributeName]) {
+        [text enumerateAttribute:attribute inRange:characters options:0
+                     usingBlock:^(id value, NSRange range, BOOL *stop) {
+            if (!value && attribute == NSStrokeColorAttributeName) {
+                return;
+            }
+            UIColor *color = [value isKindOfClass:UIColor.class] ? value : UIColor.labelColor;
+            CGFloat alpha = CGColorGetAlpha(color.CGColor) * (1.0 - level);
+            [styled addAttribute:attribute value:[color colorWithAlphaComponent:alpha] range:range];
+        }];
+    }
+    return styled;
 }
 
 static void LGApplyClockGlass(CSProminentTimeView *clock) {
@@ -453,10 +528,25 @@ static void LGApplyClockGlass(CSProminentTimeView *clock) {
     }
 
     NSAttributedString *currentText = label.attributedText;
-    NSAttributedString *clearText = objc_getAssociatedObject(label, &ClockClearTextKey);
-    BOOL alreadyClear = clearText && [currentText isEqualToAttributedString:clearText];
+    NSAttributedString *styledText = objc_getAssociatedObject(label, &ClockStyledTextKey);
+    BOOL alreadyStyled = styledText && [currentText isEqualToAttributedString:styledText];
     NSAttributedString *previous = objc_getAssociatedObject(glass, &ClockGlassTextKey);
-    NSAttributedString *text = alreadyClear ? previous : currentText;
+    CGFloat level = LGCurrentGlassLevel;
+    if (level <= 0.0) {
+        [glass removeFromSuperview];
+        UIImageView *refraction = objc_getAssociatedObject(glass, &ClockRefractionViewKey);
+        refraction.image = nil;
+        if (refraction) {
+            objc_setAssociatedObject(refraction, &ClockRefractionMaskKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        if (alreadyStyled && previous.length) {
+            objc_setAssociatedObject(label, &ClockStyledTextKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
+            label.attributedText = previous;
+        }
+        return;
+    }
+
+    NSAttributedString *text = alreadyStyled ? previous : currentText;
     if (!text.length && label.text.length) {
         text = [[NSAttributedString alloc] initWithString:label.text attributes:@{
             NSFontAttributeName: label.font ?: [UIFont systemFontOfSize:UIFont.labelFontSize],
@@ -490,8 +580,8 @@ static void LGApplyClockGlass(CSProminentTimeView *clock) {
         UIImage *rim = LGClockRim(mask);
         if (!mask.CGImage || !rim.CGImage) {
             [glass removeFromSuperview];
-            if (alreadyClear) {
-                objc_setAssociatedObject(label, &ClockClearTextKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
+            if (alreadyStyled) {
+                objc_setAssociatedObject(label, &ClockStyledTextKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
                 label.attributedText = text;
             }
             return;
@@ -513,23 +603,22 @@ static void LGApplyClockGlass(CSProminentTimeView *clock) {
         objc_setAssociatedObject(glass, &ClockGlassTextKey, text, OBJC_ASSOCIATION_COPY_NONATOMIC);
     }
 
-    if (!alreadyClear) {
-        NSMutableAttributedString *invisible = [text mutableCopy];
-        NSRange characters = NSMakeRange(0, invisible.length);
-        [invisible addAttribute:NSForegroundColorAttributeName value:UIColor.clearColor range:characters];
-        [invisible addAttribute:NSStrokeColorAttributeName value:UIColor.clearColor range:characters];
-        [invisible removeAttribute:NSShadowAttributeName range:characters];
-        [invisible removeAttribute:NSBackgroundColorAttributeName range:characters];
-        label.attributedText = invisible;
-        objc_setAssociatedObject(label, &ClockClearTextKey, label.attributedText, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    UIImageView *rimView = objc_getAssociatedObject(glass, &ClockRimViewKey);
+    rimView.alpha = level;
+    NSNumber *styledLevel = objc_getAssociatedObject(label, &ClockStyledLevelKey);
+    if (!alreadyStyled || styledLevel.doubleValue != level) {
+        label.attributedText = LGClockTextAtLevel(text, level);
+        objc_setAssociatedObject(label, &ClockStyledTextKey, label.attributedText, OBJC_ASSOCIATION_COPY_NONATOMIC);
+        objc_setAssociatedObject(label, &ClockStyledLevelKey, @(level), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    LGShowClockRefraction(label, glass);
+    LGShowClockRefraction(label, glass, level);
 }
 
 %hook CSProminentTimeView
 
 - (void)layoutSubviews {
     %orig;
+    [LGGlassViews addObject:self];
     LGApplyClockGlass(self);
 }
 
@@ -539,3 +628,23 @@ static void LGApplyClockGlass(CSProminentTimeView *clock) {
 }
 
 %end
+
+%ctor {
+    @autoreleasepool {
+        LGCurrentGlassLevel = LGReadGlassLevel();
+        LGGlassViews = [NSHashTable weakObjectsHashTable];
+        int token;
+        notify_register_dispatch(LGGlassPreferencesChanged, &token, dispatch_get_main_queue(), ^(int changedToken) {
+            CGFloat level = LGReadGlassLevel();
+            if (level == LGCurrentGlassLevel) {
+                return;
+            }
+
+            LGCurrentGlassLevel = level;
+            for (UIView *view in LGGlassViews.allObjects) {
+                [view setNeedsLayout];
+            }
+        });
+        %init;
+    }
+}

@@ -41,7 +41,7 @@ static void LGClockGlyphDistances(uint8_t *distances, const uint8_t *coverage,
 }
 
 static CGImageRef LGCreateRefractedClockImage(CGImageRef source, CGRect crop,
-                                            CGImageRef glyphs, CGFloat displayScale) {
+                                            CGImageRef glyphs, CGFloat displayScale, CGFloat level) {
     size_t width = CGImageGetWidth(glyphs);
     size_t height = CGImageGetHeight(glyphs);
     size_t sourceWidth = CGImageGetWidth(source);
@@ -72,7 +72,7 @@ static CGImageRef LGCreateRefractedClockImage(CGImageRef source, CGRect crop,
     size_t outputStride = CGBitmapContextGetBytesPerRow(output);
 
     CGFloat edgeWidth = 3.5 * displayScale;
-    CGFloat strength = 3.0 * displayScale;
+    CGFloat strength = 3.0 * displayScale * level;
     unsigned limit = (unsigned)MIN(255.0, ceil(3.0 * edgeWidth) + 3.0);
     LGClockGlyphDistances(distances, coverage, maskStride, width, height, limit);
 

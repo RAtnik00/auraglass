@@ -2,7 +2,7 @@ Package: io.github.ratnik00.liquidglass16
 Name: LiquidGlass16
 Version: 0.1.0
 Architecture: iphoneos-arm64
-Description: Liquid Glass-inspired Dock for iOS 16.
+Description: Adjustable glass effects for the Dock and Lock Screen clock on iOS 16.
 Maintainer: RAtnik00
 Section: Tweaks
-Depends: mobilesubstrate, firmware (>= 16.0), firmware (<< 17.0)
+Depends: mobilesubstrate, preferenceloader (>= 2.2.3), firmware (>= 16.0), firmware (<< 17.0)
