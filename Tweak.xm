@@ -1193,10 +1193,10 @@ static void LGApplyFolderGlass(UIView *owner, UIView *background, CGFloat radius
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     LGFolderGlass *glass = objc_getAssociatedObject(background, &FolderGlassKey);
-    BOOL added = !glass;
     if (!glass) {
         glass = LGCreateFolderGlass(background, behindContent);
     }
+    glass.surface.hidden = NO;
     glass.surface.frame = background.bounds;
     glass.surface.cornerRadius = radius;
     glass.surface.cornerCurve = behindContent ? kCACornerCurveCircular : kCACornerCurveContinuous;
@@ -1214,15 +1214,46 @@ static void LGApplyFolderGlass(UIView *owner, UIView *background, CGFloat radius
     glass.rim.mask.cornerCurve = glass.surface.cornerCurve;
     if (surface == LGFolderSurfacePanel) {
         LGUpdateFolderPanelTint(glass, background, level);
-    } else if (behindContent) {
-        CALayer *nativeBackground = LGFolderRenameBackground((UITextField *)background);
-        LGSetFolderTintOpacity(glass, nativeBackground, 0.0);
-        if (added) {
-            NSLog(@"[LiquidGlass16] Folder rename background: %@",
-                  nativeBackground ? NSStringFromClass([nativeBackground.delegate class]) : @"not found");
-        }
     }
     LGUpdateFolderRefraction(owner, background, glass, radius, level, surface);
+    [CATransaction commit];
+}
+
+static void LGApplyFolderTitleGlass(UITextField *field) {
+    if (!field.window || field.hidden || CGRectIsEmpty(field.bounds) || !LGIsHomeFolderView(field, YES)) {
+        LGRemoveFolderGlass(field);
+        return;
+    }
+    [LGGlassViews addObject:field];
+    if (LGCurrentGlassLevel <= 0.0) {
+        LGRemoveFolderGlass(field);
+        return;
+    }
+
+    if (field.isFirstResponder) {
+        LGApplyFolderGlass(field, field, CGRectGetHeight(field.bounds) / 2.0, LGFolderSurfaceRename);
+    }
+
+    CALayer *nativeBackground = LGFolderRenameBackground(field);
+    LGFolderGlass *glass = objc_getAssociatedObject(field, &FolderGlassKey);
+    if (!glass && !nativeBackground) {
+        return;
+    }
+
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    if (!glass) {
+        glass = LGCreateFolderGlass(field, YES);
+    }
+    BOOL editing = field.isFirstResponder;
+    glass.surface.hidden = !editing;
+    if (!editing) {
+        glass.request = nil;
+    }
+    if (nativeBackground && glass.tintLayer != nativeBackground) {
+        NSLog(@"[LiquidGlass16] Folder rename background: %@", NSStringFromClass([nativeBackground.delegate class]));
+    }
+    LGSetFolderTintOpacity(glass, nativeBackground, 0.0);
     [CATransaction commit];
 }
 
@@ -1284,14 +1315,7 @@ static void LGApplyFolderGlass(UIView *owner, UIView *background, CGFloat radius
 
 - (void)layoutSubviews {
     %orig;
-    if (self.isFirstResponder && LGIsHomeFolderView(self, YES)) {
-        [LGGlassViews addObject:self];
-        if (LGCurrentGlassLevel > 0.0) {
-            LGApplyFolderGlass(self, self, CGRectGetHeight(self.bounds) / 2.0, LGFolderSurfaceRename);
-            return;
-        }
-    }
-    LGRemoveFolderGlass(self);
+    LGApplyFolderTitleGlass(self);
 }
 
 - (BOOL)becomeFirstResponder {
