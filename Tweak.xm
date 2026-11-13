@@ -6,6 +6,7 @@
 #import "DockRefraction.h"
 #import "ClockRefraction.h"
 #import "GlassPreferences.h"
+#import "GlassMaterial.h"
 
 static CGFloat LGCurrentGlassLevel = 1.0;
 static NSHashTable<UIView *> *LGGlassViews;
@@ -1200,6 +1201,8 @@ static void LGApplyFolderGlass(UIView *owner, UIView *background, CGFloat radius
     glass.surface.frame = background.bounds;
     glass.surface.cornerRadius = radius;
     glass.surface.cornerCurve = behindContent ? kCACornerCurveCircular : kCACornerCurveContinuous;
+    glass.surface.borderWidth = 1.0;
+    glass.surface.borderColor = [UIColor colorWithWhite:0.0 alpha:0.24 * level].CGColor;
     const CGFloat glassFillOpacities[] = {0.0, 0.04, 0.16};
     const CGFloat refractionOpacities[] = {0.60, 0.48, 0.74};
     const CGFloat rimOpacities[] = {0.65, 1.0, 1.0};
@@ -1339,6 +1342,126 @@ static void LGApplyFolderTitleGlass(UITextField *field) {
 
 %end
 
+@interface SBHSearchPillView : UIView @end
+@interface SBHSearchTextField : UIView @end
+@interface SBHLibraryCategoryPodBackgroundView : UIView @end
+@interface SPUITextField : UIView @end
+@interface CSQuickActionsButton : UIView @end
+@interface NCNotificationShortLookView : UIView @end
+@interface NCExpandedPlatterView : UIView @end
+@interface CCUIContentModuleBackgroundView : UIView @end
+@interface CCUIContinuousSliderView : UIView @end
+@interface SBElasticSliderMaterialWrapperView : UIView @end
+
+static void LGStyleSpringBoardMaterial(UIView *owner, UIView *background, CGFloat fallbackRadius) {
+    if (owner.window) {
+        [LGGlassViews addObject:owner];
+    }
+    CGFloat radius = background.layer.cornerRadius;
+    LGApplyMaterial(owner, background, radius > 0.0 ? radius : fallbackRadius, LGCurrentGlassLevel);
+}
+
+%hook SBHSearchPillView
+
+- (void)layoutSubviews {
+    %orig;
+    UIView *background = LGViewFromIvar(self, "_backgroundView");
+    LGStyleSpringBoardMaterial(self, background, CGRectGetHeight(background.bounds) * 0.5);
+}
+
+%end
+
+%hook SBHSearchTextField
+
+- (void)layoutSubviews {
+    %orig;
+    UIView *background = LGViewFromIvar(self, "_backgroundView");
+    LGStyleSpringBoardMaterial(self, background, CGRectGetHeight(background.bounds) * 0.5);
+}
+
+%end
+
+%hook SBHLibraryCategoryPodBackgroundView
+
+- (void)layoutSubviews {
+    %orig;
+    LGStyleSpringBoardMaterial(self, self, 20.0);
+}
+
+%end
+
+%hook SPUITextField
+
+- (void)layoutSubviews {
+    %orig;
+    UIView *background = LGViewFromIvar(self, "_materialView") ?: LGViewFromIvar(self, "_blurView");
+    LGStyleSpringBoardMaterial(self, background, CGRectGetHeight(background.bounds) * 0.5);
+}
+
+%end
+
+%hook CSQuickActionsButton
+
+- (void)layoutSubviews {
+    %orig;
+    UIView *background = LGMaterialBackground(self, self.bounds.size, 2);
+    LGStyleSpringBoardMaterial(self, background, CGRectGetHeight(background.bounds) * 0.5);
+}
+
+%end
+
+%hook NCNotificationShortLookView
+
+- (void)layoutSubviews {
+    %orig;
+    UIView *platter = LGViewFromIvar(self, "_platterView");
+    UIView *background = LGViewFromIvar(platter, "_backgroundView");
+    LGStyleSpringBoardMaterial(self, background, platter.layer.cornerRadius ?: 24.0);
+}
+
+%end
+
+%hook CCUIContentModuleBackgroundView
+
+- (void)layoutSubviews {
+    %orig;
+    UIView *background = LGMaterialBackground(self, self.bounds.size, 2);
+    LGStyleSpringBoardMaterial(self, background ?: self, 22.0);
+}
+
+%end
+
+%hook NCExpandedPlatterView
+
+- (void)layoutSubviews {
+    %orig;
+    LGStyleSpringBoardMaterial(self, LGMaterialBackground(self, self.bounds.size, 2), 24.0);
+}
+
+%end
+
+%hook CCUIContinuousSliderView
+
+- (void)layoutSubviews {
+    %orig;
+    UIView *background = LGViewFromIvar(self, "_backgroundView");
+    CGFloat radius = MIN(CGRectGetWidth(background.bounds), CGRectGetHeight(background.bounds)) * 0.5;
+    LGStyleSpringBoardMaterial(self, background, radius);
+}
+
+%end
+
+%hook SBElasticSliderMaterialWrapperView
+
+- (void)layoutSubviews {
+    %orig;
+    UIView *background = LGViewFromIvar(self, "_baseMaterialView");
+    CGFloat radius = MIN(CGRectGetWidth(background.bounds), CGRectGetHeight(background.bounds)) * 0.5;
+    LGStyleSpringBoardMaterial(self, background, radius);
+}
+
+%end
+
 %ctor {
     @autoreleasepool {
         LGCurrentGlassLevel = LGReadGlassLevel();
@@ -1356,6 +1479,9 @@ static void LGApplyFolderTitleGlass(UITextField *field) {
                 [view setNeedsLayout];
             }
         });
+        if (status == NOTIFY_STATUS_OK) {
+            LGPublishGlassLevel(token, LGCurrentGlassLevel);
+        }
         %init;
         Class displayClass = NSClassFromString(@"CSProminentDisplayView");
         if (displayClass && class_getInstanceMethod(displayClass, @selector(setDisplayDate:))) {
