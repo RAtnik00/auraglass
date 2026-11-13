@@ -1003,6 +1003,24 @@ typedef NS_ENUM(NSUInteger, LGFolderSurface) {
 
 static char FolderGlassKey;
 
+static void LGAnimateFolderOpacity(CALayer *layer, float opacity, CFTimeInterval duration) {
+    if (layer.opacity == opacity) {
+        return;
+    }
+    float fromOpacity = layer.presentationLayer ? layer.presentationLayer.opacity : layer.opacity;
+    layer.opacity = opacity;
+    [layer removeAnimationForKey:@"LGFolderOpacity"];
+    if (duration <= 0.0 || fromOpacity == opacity) {
+        return;
+    }
+    CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
+    fade.fromValue = @(fromOpacity);
+    fade.toValue = @(opacity);
+    fade.duration = duration;
+    fade.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+    [layer addAnimation:fade forKey:@"LGFolderOpacity"];
+}
+
 static BOOL LGIsHomeFolderView(UIView *view, BOOL requireOpenFolder) {
     Class openFolder = NSClassFromString(@"SBFloatyFolderView");
     Class folderClip = NSClassFromString(@"SBFloatyFolderBackgroundClipView");
@@ -1092,7 +1110,9 @@ static LGFolderGlass *LGCreateFolderGlass(UIView *background, BOOL behindContent
     LGFolderGlass *glass = [LGFolderGlass new];
     glass.surface = [CALayer layer];
     glass.surface.masksToBounds = YES;
+    glass.surface.opacity = behindContent ? 0.0 : 1.0;
     glass.refraction = [CALayer layer];
+    glass.refraction.opacity = 0.0;
     [glass.surface addSublayer:glass.refraction];
 
     CAGradientLayer *rim = [CAGradientLayer layer];
@@ -1120,6 +1140,11 @@ static LGFolderGlass *LGCreateFolderGlass(UIView *background, BOOL behindContent
     return glass;
 }
 
+static float LGFolderRefractionOpacity(LGFolderSurface surface, CGFloat level) {
+    const float opacities[] = {0.60, 0.48, 0.74};
+    return opacities[surface] * level;
+}
+
 static void LGUpdateFolderRefraction(UIView *owner, UIView *background, LGFolderGlass *glass,
                                      CGFloat radius, CGFloat level, LGFolderSurface surface) {
     UIWindow *window = background.window;
@@ -1127,6 +1152,7 @@ static void LGUpdateFolderRefraction(UIView *owner, UIView *background, LGFolder
     if (level == 0.0 || !CGRectContainsRect(window.bounds, rect)) {
         glass.request = nil;
         glass.refraction.contents = nil;
+        LGAnimateFolderOpacity(glass.refraction, 0.0, 0.0);
         glass.window = nil;
         return;
     }
@@ -1136,8 +1162,10 @@ static void LGUpdateFolderRefraction(UIView *owner, UIView *background, LGFolder
         (glass.request || glass.refraction.contents || CACurrentMediaTime() - glass.attemptedAt < 1.0)) {
         return;
     }
-    if (!sameGeometry) {
+    // Let a visible panel carry its existing texture through its native zoom or page movement.
+    if (glass.window != window || (!sameGeometry && surface == LGFolderSurfacePreview)) {
         glass.refraction.contents = nil;
+        LGAnimateFolderOpacity(glass.refraction, 0.0, 0.0);
     }
     glass.window = window;
     glass.screenRect = rect;
@@ -1154,12 +1182,13 @@ static void LGUpdateFolderRefraction(UIView *owner, UIView *background, LGFolder
         if (glass.request != request) {
             return;
         }
-        glass.request = nil;
         if (glass.level != LGCurrentGlassLevel || !targetWindow || target.hidden) {
+            glass.request = nil;
             return;
         }
         CGRect currentRect = CGRectIntegral([target convertRect:target.bounds toView:targetWindow]);
         if (targetWindow != glass.window || !CGRectEqualToRect(currentRect, glass.screenRect)) {
+            glass.request = nil;
             [weakOwner setNeedsLayout];
             return;
         }
@@ -1174,9 +1203,21 @@ static void LGUpdateFolderRefraction(UIView *owner, UIView *background, LGFolder
                 }
                 return LGCreateRefractedRoundedImage(source, crop, scaledRadius, level, 0.20);
             }, YES);
+        if (glass.request != request) {
+            return;
+        }
+        glass.request = nil;
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
-        glass.refraction.contents = (__bridge id)image.CGImage;
+        if (image.CGImage) {
+            BOOL firstFrame = glass.refraction.contents == nil;
+            glass.refraction.contents = (__bridge id)image.CGImage;
+            CFTimeInterval duration = firstFrame && !UIAccessibilityIsReduceMotionEnabled() ? 0.16 : 0.0;
+            LGAnimateFolderOpacity(glass.refraction, LGFolderRefractionOpacity(surface, level), duration);
+        } else {
+            glass.refraction.contents = nil;
+            LGAnimateFolderOpacity(glass.refraction, 0.0, 0.0);
+        }
         [CATransaction commit];
     });
 }
@@ -1205,12 +1246,13 @@ static void LGApplyFolderGlass(UIView *owner, UIView *background, CGFloat radius
     glass.surface.borderWidth = 1.0;
     glass.surface.borderColor = [UIColor colorWithWhite:0.0 alpha:0.24 * level].CGColor;
     const CGFloat glassFillOpacities[] = {0.0, 0.04, 0.16};
-    const CGFloat refractionOpacities[] = {0.60, 0.48, 0.74};
     const CGFloat rimOpacities[] = {0.65, 1.0, 1.0};
     CGFloat fillOpacity = 1.0 - level + glassFillOpacities[surface] * level;
     glass.surface.backgroundColor = [UIColor colorWithWhite:0.19 alpha:fillOpacity].CGColor;
     glass.refraction.frame = glass.surface.bounds;
-    glass.refraction.opacity = refractionOpacities[surface] * level;
+    if (glass.refraction.contents) {
+        LGAnimateFolderOpacity(glass.refraction, LGFolderRefractionOpacity(surface, level), 0.0);
+    }
     glass.rim.frame = glass.surface.bounds;
     glass.rim.opacity = rimOpacities[surface] * level;
     glass.rim.mask.frame = glass.rim.bounds;
@@ -1250,7 +1292,8 @@ static void LGApplyFolderTitleGlass(UITextField *field) {
         glass = LGCreateFolderGlass(field, YES);
     }
     BOOL editing = field.isFirstResponder;
-    glass.surface.hidden = !editing;
+    CFTimeInterval duration = UIAccessibilityIsReduceMotionEnabled() ? 0.0 : 0.16;
+    LGAnimateFolderOpacity(glass.surface, editing ? 1.0 : 0.0, duration);
     if (!editing) {
         glass.request = nil;
     }
