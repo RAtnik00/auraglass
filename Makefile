@@ -8,7 +8,7 @@ TWEAK_NAME = LiquidGlass16
 
 LiquidGlass16_FILES = Tweak.xm
 LiquidGlass16_CFLAGS = -fobjc-arc
-LiquidGlass16_FRAMEWORKS = UIKit QuartzCore
+LiquidGlass16_FRAMEWORKS = UIKit QuartzCore CoreImage
 
 include $(THEOS_MAKE_PATH)/tweak.mk
 

@@ -1,5 +1,6 @@
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
+#import <CoreImage/CoreImage.h>
 #import <notify.h>
 #import <objc/runtime.h>
 #import "DockRefraction.h"
@@ -963,6 +964,23 @@ typedef NS_ENUM(NSUInteger, LGFolderSurface) {
     LGFolderSurfaceRename,
 };
 
+static CGImageRef LGCreateFolderPanelRefraction(CGImageRef source, CGRect crop, CGFloat radius, CGFloat level) {
+    static CIContext *context;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        context = [CIContext contextWithOptions:@{kCIContextCacheIntermediates: @NO}];
+    });
+    CIImage *original = [CIImage imageWithCGImage:source];
+    CIImage *softened = [original.imageByClampingToExtent imageByApplyingGaussianBlurWithSigma:6.0];
+    CGImageRef blurred = [context createCGImage:softened fromRect:original.extent];
+    if (!blurred) {
+        return NULL;
+    }
+    CGImageRef result = LGCreateRefractedRoundedImage(blurred, crop, radius, level, 0.0);
+    CGImageRelease(blurred);
+    return result;
+}
+
 @interface LGFolderGlass : NSObject
 @property (nonatomic, strong) CALayer *surface;
 @property (nonatomic, strong) CALayer *refraction;
@@ -1121,11 +1139,13 @@ static void LGUpdateFolderRefraction(UIView *owner, UIView *background, LGFolder
 
         glass.attemptedAt = CACurrentMediaTime();
         NSString *const surfaceNames[] = {@"Folder preview", @"Folder panel", @"Folder rename"};
-        const CGFloat centerOpacities[] = {0.32, 0.10, 0.20};
-        CGFloat centerOpacity = centerOpacities[surface];
         UIImage *image = LGRenderWallpaper(target, surfaceNames[surface], LGHomeWallpaperScale(target),
             ^CGImageRef(CGImageRef source, CGRect crop, CGFloat cropScale) {
-                return LGCreateRefractedRoundedImage(source, crop, radius * cropScale, level, centerOpacity);
+                CGFloat scaledRadius = radius * cropScale;
+                if (surface == LGFolderSurfacePanel) {
+                    return LGCreateFolderPanelRefraction(source, crop, scaledRadius, level);
+                }
+                return LGCreateRefractedRoundedImage(source, crop, scaledRadius, level, 0.20);
             }, YES);
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
@@ -1154,12 +1174,15 @@ static void LGApplyFolderGlass(UIView *owner, UIView *background, CGFloat radius
     glass.surface.frame = background.bounds;
     glass.surface.cornerRadius = radius;
     glass.surface.cornerCurve = behindContent ? kCACornerCurveCircular : kCACornerCurveContinuous;
-    CGFloat fillOpacity = 1.0 - level + (behindContent ? 0.16 * level : 0.0);
+    const CGFloat glassFillOpacities[] = {0.0, 0.12, 0.16};
+    const CGFloat refractionOpacities[] = {0.60, 0.48, 0.74};
+    const CGFloat rimOpacities[] = {0.65, 1.0, 1.0};
+    CGFloat fillOpacity = 1.0 - level + glassFillOpacities[surface] * level;
     glass.surface.backgroundColor = [UIColor colorWithWhite:0.19 alpha:fillOpacity].CGColor;
     glass.refraction.frame = glass.surface.bounds;
-    glass.refraction.opacity = 0.74 * level;
+    glass.refraction.opacity = refractionOpacities[surface] * level;
     glass.rim.frame = glass.surface.bounds;
-    glass.rim.opacity = level;
+    glass.rim.opacity = rimOpacities[surface] * level;
     glass.rim.mask.frame = glass.rim.bounds;
     glass.rim.mask.cornerRadius = radius;
     glass.rim.mask.cornerCurve = glass.surface.cornerCurve;
