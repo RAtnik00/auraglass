@@ -980,6 +980,10 @@ static void LGApplyClockGlass(CSProminentTimeView *clock) {
 @end
 
 @interface SBFloatyFolderView : UIView
+- (CGRect)_frameForScalingView;
+- (UIView *)borrowScalingView;
+- (void)returnScalingView;
+@property (nonatomic, readonly, getter=isScalingViewBorrowed) BOOL scalingViewBorrowed;
 @end
 
 typedef NS_ENUM(NSUInteger, LGFolderSurface) {
@@ -999,6 +1003,7 @@ typedef NS_ENUM(NSUInteger, LGFolderSurface) {
 @property (nonatomic, strong) NSObject *request;
 @property (nonatomic) CFTimeInterval attemptedAt;
 @property (nonatomic, weak) CALayer *tintLayer;
+@property (nonatomic, weak) SBFloatyFolderView *folder;
 @property (nonatomic) float nativeTintOpacity;
 @property (nonatomic) float appliedTintOpacity;
 @end
@@ -1039,6 +1044,16 @@ static void LGAnimateFolderOpacity(CALayer *layer, float opacity, CFTimeInterval
     fade.duration = duration;
     fade.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
     [layer addAnimation:fade forKey:@"LGFolderOpacity"];
+}
+
+static SBFloatyFolderView *LGFloatyFolderContainingView(UIView *view) {
+    Class folderClass = NSClassFromString(@"SBFloatyFolderView");
+    for (UIView *ancestor = view.superview; ancestor; ancestor = ancestor.superview) {
+        if ([ancestor isKindOfClass:folderClass]) {
+            return (SBFloatyFolderView *)ancestor;
+        }
+    }
+    return nil;
 }
 
 static BOOL LGIsHomeFolderView(UIView *view, BOOL requireOpenFolder) {
@@ -1167,6 +1182,11 @@ static float LGFolderRefractionOpacity(LGFolderSurface surface, CGFloat level) {
 
 static void LGUpdateFolderRefraction(UIView *owner, UIView *background, LGFolderGlass *glass,
                                      CGFloat radius, CGFloat level, LGFolderSurface surface) {
+    if (surface == LGFolderSurfacePanel && level > 0.0 &&
+        [glass.folder respondsToSelector:@selector(isScalingViewBorrowed)] && glass.folder.isScalingViewBorrowed) {
+        glass.request = nil;
+        return;
+    }
     UIWindow *window = background.window;
     CGRect rect = CGRectIntegral([background convertRect:background.bounds toView:window]);
     if (level == 0.0 || !CGRectContainsRect(window.bounds, rect)) {
@@ -1234,10 +1254,12 @@ static void LGUpdateFolderRefraction(UIView *owner, UIView *background, LGFolder
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
         if (image.CGImage) {
-            BOOL firstFrame = glass.refraction.contents == nil;
+            BOOL wasHidden = glass.refraction.opacity == 0.0;
             glass.refraction.contents = (__bridge id)image.CGImage;
-            CFTimeInterval duration = firstFrame && surface == LGFolderSurfacePreview &&
-                !UIAccessibilityIsReduceMotionEnabled() ? 0.16 : 0.0;
+            CFTimeInterval duration = 0.0;
+            if (wasHidden && !UIAccessibilityIsReduceMotionEnabled()) {
+                duration = surface == LGFolderSurfacePreview ? 0.16 : surface == LGFolderSurfacePanel ? 0.10 : 0.0;
+            }
             LGAnimateFolderOpacity(glass.refraction, LGFolderRefractionOpacity(surface, level), duration);
         } else {
             glass.refraction.contents = nil;
@@ -1275,7 +1297,7 @@ static void LGApplyFolderGlass(UIView *owner, UIView *background, CGFloat radius
     CGFloat fillOpacity = 1.0 - level + glassFillOpacities[surface] * level;
     glass.surface.backgroundColor = [UIColor colorWithWhite:0.19 alpha:fillOpacity].CGColor;
     glass.refraction.frame = glass.surface.bounds;
-    if (glass.refraction.contents) {
+    if (glass.refraction.contents && surface != LGFolderSurfacePanel) {
         LGAnimateFolderOpacity(glass.refraction, LGFolderRefractionOpacity(surface, level), 0.0);
     }
     glass.rim.frame = glass.surface.bounds;
@@ -1284,6 +1306,10 @@ static void LGApplyFolderGlass(UIView *owner, UIView *background, CGFloat radius
     glass.rim.mask.cornerRadius = radius;
     glass.rim.mask.cornerCurve = glass.surface.cornerCurve;
     if (surface == LGFolderSurfacePanel) {
+        SBFloatyFolderView *folder = LGFloatyFolderContainingView(background);
+        if (folder) {
+            glass.folder = folder;
+        }
         LGUpdateFolderPanelTint(glass, background, level);
     }
     LGUpdateFolderRefraction(owner, background, glass, radius, level, surface);
@@ -1350,6 +1376,35 @@ static void LGRestoreFloatyFolderTitle(UITextField *title) {
     }
 }
 
+static BOOL LGIsExpandedFolderFrame(CGRect frame, CGRect bounds) {
+    return CGRectGetWidth(frame) >= 140.0 && CGRectGetHeight(frame) >= 140.0 &&
+        CGRectGetWidth(frame) <= 0.94 * CGRectGetWidth(bounds) && CGRectIntersectsRect(frame, bounds);
+}
+
+static CGRect LGExpandedFolderFrame(SBFloatyFolderView *folder, UIView *titleContainer) {
+    // SpringBoard temporarily moves the scaling view outside the folder during its zoom.
+    if ([folder respondsToSelector:@selector(_frameForScalingView)]) {
+        CGRect frame = [folder _frameForScalingView];
+        if (LGIsExpandedFolderFrame(frame, folder.bounds)) {
+            return [folder convertRect:frame toView:titleContainer];
+        }
+    }
+
+    UIView *clip = LGViewFromIvar(folder, "_scrollClipView");
+    UIView *candidates[] = {LGViewFromIvar(clip, "_backgroundView"),
+                           LGViewFromIvar(folder, "_scalingView"), clip};
+    for (UIView *candidate : candidates) {
+        if (![candidate isDescendantOfView:folder]) {
+            continue;
+        }
+        CGRect frame = [candidate convertRect:candidate.bounds toView:folder];
+        if (LGIsExpandedFolderFrame(frame, folder.bounds)) {
+            return [folder convertRect:frame toView:titleContainer];
+        }
+    }
+    return CGRectNull;
+}
+
 static void LGLayoutFloatyFolderTitle(SBFloatyFolderView *folder) {
     UITextField *title = (UITextField *)LGViewFromIvar(folder, "_titleTextField");
     if (![title isKindOfClass:UITextField.class] || ![title isDescendantOfView:folder]) {
@@ -1360,31 +1415,14 @@ static void LGLayoutFloatyFolderTitle(SBFloatyFolderView *folder) {
         return;
     }
 
-    UIView *clip = LGViewFromIvar(folder, "_scrollClipView");
-    UIView *background = LGViewFromIvar(clip, "_backgroundView");
-    UIView *grid = LGViewFromIvar(folder, "_scalingView");
-    CGRect panelFrame = CGRectNull;
-    UIView *candidates[] = {background, grid, clip};
-    for (UIView *candidate : candidates) {
-        if (![candidate isDescendantOfView:folder]) {
-            continue;
-        }
-        CGRect frame = [candidate convertRect:candidate.bounds toView:title.superview];
-        CGRect windowFrame = [candidate convertRect:candidate.bounds toView:folder.window];
-        if (CGRectGetWidth(windowFrame) >= 140.0 && CGRectGetHeight(windowFrame) >= 140.0 &&
-            CGRectGetWidth(windowFrame) <= 0.94 * CGRectGetWidth(folder.window.bounds)) {
-            panelFrame = frame;
-            break;
-        }
-    }
-    if (CGRectIsNull(panelFrame)) {
-        LGRestoreFloatyFolderTitle(title);
+    CGRect panelFrame = LGExpandedFolderFrame(folder, title.superview);
+    LGFolderTitleLayout *layout = objc_getAssociatedObject(title, &FolderTitleLayoutKey);
+    if (CGRectIsNull(panelFrame) && !layout) {
         return;
     }
     UIFont *font = [UIFont systemFontOfSize:28.0 weight:UIFontWeightBold];
     NSTextAlignment alignment = title.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft
         ? NSTextAlignmentRight : NSTextAlignmentLeft;
-    LGFolderTitleLayout *layout = objc_getAssociatedObject(title, &FolderTitleLayoutKey);
     if (!layout) {
         layout = [LGFolderTitleLayout new];
         objc_setAssociatedObject(title, &FolderTitleLayoutKey, layout, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -1402,24 +1440,23 @@ static void LGLayoutFloatyFolderTitle(SBFloatyFolderView *folder) {
         layout.nativeCenter = title.center;
     }
 
-    CGRect bounds = title.bounds;
-    bounds.size = CGSizeMake(CGRectGetWidth(panelFrame) + 12.0, 54.0);
-    CGPoint center = CGPointMake(CGRectGetMidX(panelFrame), CGRectGetMinY(panelFrame) - 46.0);
+    if (!CGRectIsNull(panelFrame)) {
+        layout.bounds = (CGRect){title.bounds.origin, CGSizeMake(CGRectGetWidth(panelFrame) + 12.0, 54.0)};
+        layout.center = CGPointMake(CGRectGetMidX(panelFrame), CGRectGetMinY(panelFrame) - 46.0);
+    }
     layout.font = font;
     layout.alignment = alignment;
-    layout.bounds = bounds;
-    layout.center = center;
     if (![title.font isEqual:font]) {
         title.font = font;
     }
     if (title.textAlignment != alignment) {
         title.textAlignment = alignment;
     }
-    if (!CGRectEqualToRect(title.bounds, bounds)) {
-        title.bounds = bounds;
+    if (!CGRectEqualToRect(title.bounds, layout.bounds)) {
+        title.bounds = layout.bounds;
     }
-    if (!CGPointEqualToPoint(title.center, center)) {
-        title.center = center;
+    if (!CGPointEqualToPoint(title.center, layout.center)) {
+        title.center = layout.center;
     }
 }
 
@@ -1517,6 +1554,7 @@ static CGRect LGInsetFloatyFolderTitle(UITextField *title, CGRect bounds, CGRect
 }
 
 - (void)layoutSubviews {
+    LGLayoutFloatyFolderTitle(LGFloatyFolderContainingView(self));
     %orig;
     LGApplyFolderTitleGlass(self);
 }
@@ -1535,7 +1573,9 @@ static CGRect LGInsetFloatyFolderTitle(UITextField *title, CGRect bounds, CGRect
 
 - (void)didMoveToWindow {
     %orig;
-    if (!self.window) {
+    if (self.window) {
+        LGLayoutFloatyFolderTitle(LGFloatyFolderContainingView(self));
+    } else {
         LGRestoreFloatyFolderTitle(self);
         LGRemoveFolderGlass(self);
     }
@@ -1549,7 +1589,47 @@ static CGRect LGInsetFloatyFolderTitle(UITextField *title, CGRect bounds, CGRect
 
 - (void)setShowsEditUI:(BOOL)shows animated:(BOOL)animated {
     %orig;
+    LGLayoutFloatyFolderTitle(LGFloatyFolderContainingView(self));
     [self setNeedsLayout];
+}
+
+%end
+
+%end
+
+static void LGUpdateFolderPanelsForZoom(SBFloatyFolderView *folder, BOOL zooming) {
+    for (UIView *view in LGGlassViews.allObjects) {
+        LGFolderGlass *glass = objc_getAssociatedObject(view, &FolderGlassKey);
+        if (glass.folder != folder) {
+            continue;
+        }
+        glass.request = nil;
+        if (zooming) {
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            LGAnimateFolderOpacity(glass.refraction, 0.0, UIAccessibilityIsReduceMotionEnabled() ? 0.0 : 0.10);
+            [CATransaction commit];
+        } else {
+            glass.screenRect = CGRectNull;
+            [view setNeedsLayout];
+        }
+    }
+}
+
+%group FolderZoom
+
+%hook SBFloatyFolderView
+
+- (UIView *)borrowScalingView {
+    LGLayoutFloatyFolderTitle(self);
+    LGUpdateFolderPanelsForZoom(self, YES);
+    return %orig;
+}
+
+- (void)returnScalingView {
+    %orig;
+    LGLayoutFloatyFolderTitle(self);
+    LGUpdateFolderPanelsForZoom(self, NO);
 }
 
 %end
@@ -1821,6 +1901,12 @@ static BOOL LGMaterialIsOnCoverSheet(UIView *view) {
         Class folderTitleClass = NSClassFromString(@"SBFolderTitleTextField");
         if (class_getInstanceMethod(folderTitleClass, @selector(setShowsEditUI:animated:))) {
             %init(FolderTitleEditing);
+        }
+        Class folderClass = NSClassFromString(@"SBFloatyFolderView");
+        if (class_getInstanceMethod(folderClass, @selector(borrowScalingView)) &&
+            class_getInstanceMethod(folderClass, @selector(returnScalingView)) &&
+            class_getInstanceMethod(folderClass, @selector(isScalingViewBorrowed))) {
+            %init(FolderZoom);
         }
         Class dockClass = NSClassFromString(@"SBDockView");
         [NSNotificationCenter.defaultCenter addObserverForName:UIWindowDidBecomeKeyNotification
