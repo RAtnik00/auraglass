@@ -246,7 +246,7 @@ static UIImage *LGRenderWallpaperView(UIView *wallpaper, UIView *target,
 }
 
 static UIImage *LGRenderWallpaper(UIView *target, NSString *surface, CGFloat layerCropScale,
-                                  LGWallpaperRenderer render, BOOL reuseFrame = NO) {
+                                  LGWallpaperRenderer render, BOOL reuseFrame = NO, BOOL preferHomeWallpaper = YES) {
     Class<LGWallpaperController> controllerClass =
         (Class<LGWallpaperController>)NSClassFromString(@"SBWallpaperController");
     if (!class_getClassMethod(controllerClass, @selector(sharedInstance))) {
@@ -256,7 +256,7 @@ static UIImage *LGRenderWallpaper(UIView *target, NSString *surface, CGFloat lay
 
     id<LGWallpaperController> controller = [controllerClass sharedInstance];
     UIView *homeWallpaper = nil;
-    if (![surface isEqualToString:@"Clock"]) {
+    if (preferHomeWallpaper) {
         if ([controller respondsToSelector:@selector(homeScreenWallpaperView)]) {
             homeWallpaper = controller.homeScreenWallpaperView;
         }
@@ -301,6 +301,24 @@ static UIImage *LGRenderWallpaper(UIView *target, NSString *surface, CGFloat lay
 static CGFloat LGHomeWallpaperScale(UIView *target) {
     // Measured on the 375 × 812 pt portrait Home Screen with the stock wallpaper.
     return CGSizeEqualToSize(target.window.bounds.size, CGSizeMake(375.0, 812.0)) ? 0.912 : 1.0;
+}
+
+static CGImageRef LGCreateDiffusedRefraction(CGImageRef source, CGRect crop, CGFloat radius,
+                                             CGFloat level, CGFloat sigma, CGFloat centerOpacity) {
+    static CIContext *context;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        context = [CIContext contextWithOptions:@{kCIContextCacheIntermediates: @NO}];
+    });
+    CIImage *original = [CIImage imageWithCGImage:source];
+    CIImage *softened = [original.imageByClampingToExtent imageByApplyingGaussianBlurWithSigma:sigma];
+    CGImageRef blurred = [context createCGImage:softened fromRect:original.extent];
+    if (!blurred) {
+        return NULL;
+    }
+    CGImageRef result = LGCreateRefractedRoundedImage(blurred, crop, radius, level, centerOpacity);
+    CGImageRelease(blurred);
+    return result;
 }
 
 static UIColor *LGDockTint(CGImageRef crop) {
@@ -688,7 +706,7 @@ static void LGShowClockRefraction(UILabel *label, UIVisualEffectView *glass, CGF
 
         refraction.image = LGRenderWallpaper(label, @"Clock", 1.0, ^CGImageRef(CGImageRef source, CGRect crop, CGFloat cropScale) {
             return LGCreateRefractedClockImage(source, crop, glyphs.CGImage, glyphs.scale, level);
-        });
+        }, NO, NO);
     });
 }
 
@@ -965,23 +983,6 @@ typedef NS_ENUM(NSUInteger, LGFolderSurface) {
     LGFolderSurfaceRename,
 };
 
-static CGImageRef LGCreateFolderPanelRefraction(CGImageRef source, CGRect crop, CGFloat radius, CGFloat level) {
-    static CIContext *context;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        context = [CIContext contextWithOptions:@{kCIContextCacheIntermediates: @NO}];
-    });
-    CIImage *original = [CIImage imageWithCGImage:source];
-    CIImage *softened = [original.imageByClampingToExtent imageByApplyingGaussianBlurWithSigma:6.0];
-    CGImageRef blurred = [context createCGImage:softened fromRect:original.extent];
-    if (!blurred) {
-        return NULL;
-    }
-    CGImageRef result = LGCreateRefractedRoundedImage(blurred, crop, radius, level, 0.06);
-    CGImageRelease(blurred);
-    return result;
-}
-
 @interface LGFolderGlass : NSObject
 @property (nonatomic, strong) CALayer *surface;
 @property (nonatomic, strong) CALayer *refraction;
@@ -1169,7 +1170,7 @@ static void LGUpdateFolderRefraction(UIView *owner, UIView *background, LGFolder
             ^CGImageRef(CGImageRef source, CGRect crop, CGFloat cropScale) {
                 CGFloat scaledRadius = radius * cropScale;
                 if (surface == LGFolderSurfacePanel) {
-                    return LGCreateFolderPanelRefraction(source, crop, scaledRadius, level);
+                    return LGCreateDiffusedRefraction(source, crop, scaledRadius, level, 6.0, 0.06);
                 }
                 return LGCreateRefractedRoundedImage(source, crop, scaledRadius, level, 0.20);
             }, YES);
@@ -1353,6 +1354,94 @@ static void LGApplyFolderTitleGlass(UITextField *field) {
 @interface CCUIContinuousSliderView : UIView @end
 @interface SBElasticSliderMaterialWrapperView : UIView @end
 
+@interface LGMaterialWallpaperRequest : NSObject
+@property (nonatomic, weak) UIView *background;
+@property (nonatomic, weak) UIWindow *window;
+@property (nonatomic) CGRect rect;
+@property (nonatomic) CGFloat radius;
+@property (nonatomic) CGFloat level;
+@property (nonatomic) BOOL rendered;
+@property (nonatomic) CFTimeInterval failedAt;
+@end
+
+@implementation LGMaterialWallpaperRequest
+@end
+
+static char LGMaterialWallpaperKey;
+
+static CGRect LGVisibleMaterialRect(UIView *view) {
+    UIWindow *window = view.window;
+    if (!window) {
+        return CGRectNull;
+    }
+    for (UIView *ancestor = view; ancestor; ancestor = ancestor.superview) {
+        if (ancestor.hidden || ancestor.alpha < 0.01) {
+            return CGRectNull;
+        }
+    }
+    CGRect rect = CGRectIntegral([view convertRect:view.bounds toView:window]);
+    return CGRectContainsRect(window.bounds, rect) && !CGRectIsEmpty(rect) ? rect : CGRectNull;
+}
+
+static void LGUpdateMaterialWallpaper(UIView *owner, UIView *background, CGFloat radius,
+                                      BOOL homeWallpaper, CGFloat level) {
+    CGRect rect = LGVisibleMaterialRect(background);
+    if (level <= 0.0 || CGRectIsNull(rect)) {
+        objc_setAssociatedObject(owner, &LGMaterialWallpaperKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        LGSetMaterialRefraction(owner, NULL);
+        return;
+    }
+
+    LGMaterialWallpaperRequest *previous = objc_getAssociatedObject(owner, &LGMaterialWallpaperKey);
+    BOOL sameGeometry = previous.background == background && previous.window == background.window &&
+        CGRectEqualToRect(previous.rect, rect) && previous.radius == radius;
+    if (sameGeometry && previous.level == level &&
+        (previous.rendered || previous.failedAt == 0.0 || CACurrentMediaTime() - previous.failedAt < 1.0)) {
+        return;
+    }
+    if (!sameGeometry) {
+        LGSetMaterialRefraction(owner, NULL);
+    }
+
+    LGMaterialWallpaperRequest *request = [LGMaterialWallpaperRequest new];
+    request.background = background;
+    request.window = background.window;
+    request.rect = rect;
+    request.radius = radius;
+    request.level = level;
+    objc_setAssociatedObject(owner, &LGMaterialWallpaperKey, request, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    __weak UIView *weakOwner = owner;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 5), dispatch_get_main_queue(), ^{
+        UIView *targetOwner = weakOwner;
+        UIView *target = request.background;
+        if (!targetOwner || objc_getAssociatedObject(targetOwner, &LGMaterialWallpaperKey) != request ||
+            LGCurrentGlassLevel != request.level) {
+            return;
+        }
+        if (!target || target.window != request.window || !CGRectEqualToRect(LGVisibleMaterialRect(target), request.rect)) {
+            objc_setAssociatedObject(targetOwner, &LGMaterialWallpaperKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            [targetOwner setNeedsLayout];
+            return;
+        }
+
+        CGFloat scale = homeWallpaper ? LGHomeWallpaperScale(target) : 1.0;
+        NSString *surfaceName = NSStringFromClass(targetOwner.class);
+        UIImage *image = LGRenderWallpaper(target, surfaceName, scale,
+            ^CGImageRef(CGImageRef source, CGRect crop, CGFloat cropScale) {
+                return LGCreateDiffusedRefraction(source, crop, request.radius * cropScale,
+                                                   request.level, 3.5, 0.10);
+            }, YES, homeWallpaper);
+        if (objc_getAssociatedObject(targetOwner, &LGMaterialWallpaperKey) != request) {
+            return;
+        }
+        LGSetMaterialRefraction(targetOwner, image.CGImage);
+        request.rendered = image.CGImage != NULL;
+        if (!request.rendered) {
+            request.failedAt = CACurrentMediaTime();
+        }
+    });
+}
+
 static void LGStyleSpringBoardMaterial(UIView *owner, UIView *background, CGFloat fallbackRadius) {
     if (owner.window) {
         [LGGlassViews addObject:owner];
@@ -1361,12 +1450,28 @@ static void LGStyleSpringBoardMaterial(UIView *owner, UIView *background, CGFloa
     LGApplyMaterial(owner, background, radius > 0.0 ? radius : fallbackRadius, LGCurrentGlassLevel);
 }
 
+static void LGStyleWallpaperMaterial(UIView *owner, UIView *background, CGFloat fallbackRadius, BOOL homeWallpaper) {
+    LGStyleSpringBoardMaterial(owner, background, fallbackRadius);
+    CALayer *surface = objc_getAssociatedObject(owner, &LGMaterialLayerKey);
+    LGUpdateMaterialWallpaper(owner, surface ? background : nil, surface.cornerRadius, homeWallpaper, LGCurrentGlassLevel);
+}
+
+static BOOL LGMaterialIsOnCoverSheet(UIView *view) {
+    Class coverSheet = NSClassFromString(@"CSCoverSheetView");
+    for (UIView *ancestor = view.superview; ancestor; ancestor = ancestor.superview) {
+        if ([ancestor isKindOfClass:coverSheet]) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
 %hook SBHSearchPillView
 
 - (void)layoutSubviews {
     %orig;
     UIView *background = LGViewFromIvar(self, "_backgroundView");
-    LGStyleSpringBoardMaterial(self, background, CGRectGetHeight(background.bounds) * 0.5);
+    LGStyleWallpaperMaterial(self, background, CGRectGetHeight(background.bounds) * 0.5, YES);
 }
 
 %end
@@ -1376,7 +1481,7 @@ static void LGStyleSpringBoardMaterial(UIView *owner, UIView *background, CGFloa
 - (void)layoutSubviews {
     %orig;
     UIView *background = LGViewFromIvar(self, "_backgroundView");
-    LGStyleSpringBoardMaterial(self, background, CGRectGetHeight(background.bounds) * 0.5);
+    LGStyleWallpaperMaterial(self, background, CGRectGetHeight(background.bounds) * 0.5, YES);
 }
 
 %end
@@ -1385,7 +1490,7 @@ static void LGStyleSpringBoardMaterial(UIView *owner, UIView *background, CGFloa
 
 - (void)layoutSubviews {
     %orig;
-    LGStyleSpringBoardMaterial(self, self, 20.0);
+    LGStyleWallpaperMaterial(self, self, 20.0, YES);
 }
 
 %end
@@ -1395,7 +1500,7 @@ static void LGStyleSpringBoardMaterial(UIView *owner, UIView *background, CGFloa
 - (void)layoutSubviews {
     %orig;
     UIView *background = LGViewFromIvar(self, "_materialView") ?: LGViewFromIvar(self, "_blurView");
-    LGStyleSpringBoardMaterial(self, background, CGRectGetHeight(background.bounds) * 0.5);
+    LGStyleWallpaperMaterial(self, background, CGRectGetHeight(background.bounds) * 0.5, YES);
 }
 
 %end
@@ -1405,7 +1510,7 @@ static void LGStyleSpringBoardMaterial(UIView *owner, UIView *background, CGFloa
 - (void)layoutSubviews {
     %orig;
     UIView *background = LGMaterialBackground(self, self.bounds.size, 2);
-    LGStyleSpringBoardMaterial(self, background, CGRectGetHeight(background.bounds) * 0.5);
+    LGStyleWallpaperMaterial(self, background, CGRectGetHeight(background.bounds) * 0.5, NO);
 }
 
 %end
@@ -1416,7 +1521,13 @@ static void LGStyleSpringBoardMaterial(UIView *owner, UIView *background, CGFloa
     %orig;
     UIView *platter = LGViewFromIvar(self, "_platterView");
     UIView *background = LGViewFromIvar(platter, "_backgroundView");
-    LGStyleSpringBoardMaterial(self, background, platter.layer.cornerRadius ?: 24.0);
+    CGFloat radius = platter.layer.cornerRadius ?: 24.0;
+    if (LGMaterialIsOnCoverSheet(self)) {
+        LGStyleWallpaperMaterial(self, background, radius, NO);
+    } else {
+        LGStyleSpringBoardMaterial(self, background, radius);
+        LGUpdateMaterialWallpaper(self, nil, 0.0, NO, 0.0);
+    }
 }
 
 %end

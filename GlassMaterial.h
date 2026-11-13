@@ -52,6 +52,7 @@ static void LGApplyMaterial(UIView *owner, UIView *background, CGFloat radius, C
         surface = [CALayer layer];
         surface.masksToBounds = YES;
         surface.borderColor = [UIColor colorWithWhite:0.0 alpha:0.34].CGColor;
+        [surface addSublayer:[CALayer layer]];
 
         CAGradientLayer *highlight = [CAGradientLayer layer];
         highlight.startPoint = CGPointMake(0.16, 0.0);
@@ -78,11 +79,23 @@ static void LGApplyMaterial(UIView *owner, UIView *background, CGFloat radius, C
     surface.backgroundColor = LGMaterialTint(owner, level).CGColor;
     surface.borderWidth = radius > 0.0 ? 1.5 : 0.5;
 
-    CAGradientLayer *highlight = (CAGradientLayer *)surface.sublayers.firstObject;
+    CALayer *refraction = surface.sublayers.firstObject;
+    refraction.frame = surface.bounds;
+    refraction.opacity = 0.72 * level;
+
+    CAGradientLayer *highlight = (CAGradientLayer *)surface.sublayers.lastObject;
     highlight.frame = CGRectInset(surface.bounds, 0.5, 0.5);
     highlight.opacity = (radius > 0.0 ? 1.0 : 0.45) * (0.25 + 0.75 * level);
     highlight.mask.frame = highlight.bounds;
     highlight.mask.cornerRadius = MAX(0.0, surface.cornerRadius - 0.5);
     highlight.mask.cornerCurve = surface.cornerCurve;
+    [CATransaction commit];
+}
+
+static inline void LGSetMaterialRefraction(UIView *owner, CGImageRef image) {
+    CALayer *surface = objc_getAssociatedObject(owner, &LGMaterialLayerKey);
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    surface.sublayers.firstObject.contents = (__bridge id)image;
     [CATransaction commit];
 }
