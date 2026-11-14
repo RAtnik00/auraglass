@@ -28,11 +28,6 @@
     CFStringRef domain = CFSTR("io.github.ratnik00.liquidglass16");
     CFPreferencesSetAppValue(CFSTR("GlassLevel"), (__bridge CFNumberRef)percent, domain);
     if (CFPreferencesAppSynchronize(domain)) {
-        int token;
-        if (notify_register_check(LGGlassPreferencesChanged, &token) == NOTIFY_STATUS_OK) {
-            LGPublishGlassLevel(token, percent.doubleValue / 100.0);
-            notify_cancel(token);
-        }
         notify_post(LGGlassPreferencesChanged);
     }
 }

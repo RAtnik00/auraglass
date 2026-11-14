@@ -2047,9 +2047,6 @@ static BOOL LGMaterialIsOnCoverSheet(UIView *view) {
                 [view setNeedsLayout];
             }
         });
-        if (status == NOTIFY_STATUS_OK) {
-            LGPublishGlassLevel(token, LGCurrentGlassLevel);
-        }
         %init;
         Class displayClass = NSClassFromString(@"CSProminentDisplayView");
         if (displayClass && class_getInstanceMethod(displayClass, @selector(setDisplayDate:))) {
