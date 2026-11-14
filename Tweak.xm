@@ -246,8 +246,7 @@ static UIImage *LGRenderWallpaperView(UIView *wallpaper, UIView *target,
 }
 
 static UIImage *LGRenderWallpaper(UIView *target, NSString *surface, CGFloat layerCropScale,
-                                  LGWallpaperRenderer render, BOOL reuseFrame = NO, BOOL preferHomeWallpaper = YES,
-                                  BOOL reportCapture = YES) {
+                                  LGWallpaperRenderer render, BOOL reuseFrame = NO, BOOL preferHomeWallpaper = YES) {
     Class<LGWallpaperController> controllerClass =
         (Class<LGWallpaperController>)NSClassFromString(@"SBWallpaperController");
     if (!class_getClassMethod(controllerClass, @selector(sharedInstance))) {
@@ -287,17 +286,13 @@ static UIImage *LGRenderWallpaper(UIView *target, NSString *surface, CGFloat lay
             UIImage *image = LGRenderWallpaperView(wallpaper, target, usePresentedFrame,
                                                    cropScale, reuseFrame, render, &failure);
             if (image) {
-                if (reportCapture) {
-                    NSLog(@"[LiquidGlass16] %@ wallpaper captured (%@, presented=%d, scale=%.3f)",
-                          surface, sourceNames[index], usePresentedFrame, cropScale);
-                }
+                NSLog(@"[LiquidGlass16] %@ wallpaper captured (%@, presented=%d, scale=%.3f)",
+                      surface, sourceNames[index], usePresentedFrame, cropScale);
                 return image;
             }
 
-            if (reportCapture) {
-                NSLog(@"[LiquidGlass16] %@ wallpaper capture failed (%@, presented=%d): %@",
-                      surface, sourceNames[index], usePresentedFrame, failure);
-            }
+            NSLog(@"[LiquidGlass16] %@ wallpaper capture failed (%@, presented=%d): %@",
+                  surface, sourceNames[index], usePresentedFrame, failure);
         }
     }
     return nil;
@@ -308,7 +303,8 @@ static CGFloat LGHomeWallpaperScale(UIView *target) {
     return CGSizeEqualToSize(target.window.bounds.size, CGSizeMake(375.0, 812.0)) ? 0.912 : 1.0;
 }
 
-static CGImageRef LGCreateBlurredWallpaper(CGImageRef source, CGRect crop, CGFloat sigma) {
+static CGImageRef LGCreateDiffusedRefraction(CGImageRef source, CGRect crop, CGFloat radius,
+                                             CGFloat level, CGFloat sigma, CGFloat centerOpacity) {
     static CIContext *context;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -316,15 +312,7 @@ static CGImageRef LGCreateBlurredWallpaper(CGImageRef source, CGRect crop, CGFlo
     });
     CIImage *original = [CIImage imageWithCGImage:source];
     CIImage *softened = [original.imageByClampingToExtent imageByApplyingGaussianBlurWithSigma:sigma];
-    // Convert the top-left crop used by Core Graphics to Core Image coordinates.
-    crop.origin.y = CGRectGetHeight(original.extent) - CGRectGetMaxY(crop);
-    return [context createCGImage:softened fromRect:crop];
-}
-
-static CGImageRef LGCreateDiffusedRefraction(CGImageRef source, CGRect crop, CGFloat radius,
-                                             CGFloat level, CGFloat sigma, CGFloat centerOpacity) {
-    CGRect bounds = CGRectMake(0, 0, CGImageGetWidth(source), CGImageGetHeight(source));
-    CGImageRef blurred = LGCreateBlurredWallpaper(source, bounds, sigma);
+    CGImageRef blurred = [context createCGImage:softened fromRect:original.extent];
     if (!blurred) {
         return NULL;
     }
@@ -995,8 +983,6 @@ static void LGApplyClockGlass(CSProminentTimeView *clock) {
 - (CGRect)_frameForScalingView;
 - (UIView *)borrowScalingView;
 - (void)returnScalingView;
-- (void)willTransitionAnimated:(BOOL)animated withSettings:(id)settings;
-- (void)didTransitionAnimated:(BOOL)animated;
 @end
 
 typedef NS_ENUM(NSUInteger, LGFolderSurface) {
@@ -1008,7 +994,6 @@ typedef NS_ENUM(NSUInteger, LGFolderSurface) {
 @interface LGFolderGlass : NSObject
 @property (nonatomic, strong) CALayer *surface;
 @property (nonatomic, strong) CALayer *refraction;
-@property (nonatomic, strong) CALayer *zoomBackdrop;
 @property (nonatomic, strong) CAGradientLayer *rim;
 @property (nonatomic, weak) UIWindow *window;
 @property (nonatomic) CGRect screenRect;
@@ -1017,7 +1002,6 @@ typedef NS_ENUM(NSUInteger, LGFolderSurface) {
 @property (nonatomic, strong) NSObject *request;
 @property (nonatomic) CFTimeInterval attemptedAt;
 @property (nonatomic, weak) CALayer *tintLayer;
-@property (nonatomic, weak) SBFloatyFolderView *folder;
 @property (nonatomic) float nativeTintOpacity;
 @property (nonatomic) float appliedTintOpacity;
 @end
@@ -1027,22 +1011,6 @@ typedef NS_ENUM(NSUInteger, LGFolderSurface) {
 
 static char FolderGlassKey;
 static char FolderTitleLayoutKey;
-static char FolderZoomKey;
-
-@interface LGFolderZoom : NSObject
-@property (nonatomic, weak) SBFloatyFolderView *folder;
-@property (nonatomic, weak) UIWindow *window;
-@property (nonatomic, strong) UIImage *wallpaper;
-@property (nonatomic, strong) CADisplayLink *displayLink;
-@property (nonatomic) CGRect viewport;
-@property (nonatomic) CFTimeInterval deadline;
-@property (nonatomic) CFTimeInterval settleAfter;
-@property (nonatomic) BOOL transitionEnded;
-@property (nonatomic) BOOL attemptedCapture;
-@property (nonatomic) CGFloat level;
-- (void)updateBackdrop:(CADisplayLink *)link;
-- (void)finish;
-@end
 
 @interface LGFolderTitleLayout : NSObject
 @property (nonatomic, strong) UIFont *nativeFont;
@@ -1171,26 +1139,30 @@ static void LGRemoveFolderGlass(UIView *background) {
     objc_setAssociatedObject(background, &FolderGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
-static LGFolderGlass *LGCreateFolderGlass(UIView *background, BOOL behindContent) {
+static LGFolderGlass *LGCreateFolderGlass(UIView *background, LGFolderSurface surface) {
+    BOOL behindContent = surface == LGFolderSurfaceRename;
+    BOOL hasLiveBlur = surface == LGFolderSurfacePanel;
     LGFolderGlass *glass = [LGFolderGlass new];
     glass.surface = [CALayer layer];
     glass.surface.masksToBounds = YES;
     glass.surface.opacity = behindContent ? 0.0 : 1.0;
-    glass.refraction = [CALayer layer];
-    glass.refraction.opacity = 0.0;
-    [glass.surface addSublayer:glass.refraction];
+    if (!hasLiveBlur) {
+        glass.refraction = [CALayer layer];
+        glass.refraction.opacity = 0.0;
+        [glass.surface addSublayer:glass.refraction];
+    }
 
     CAGradientLayer *rim = [CAGradientLayer layer];
     rim.startPoint = CGPointMake(0.22, 0.0);
     rim.endPoint = CGPointMake(0.78, 1.0);
     rim.colors = @[
-        (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.56].CGColor,
+        (__bridge id)[UIColor colorWithWhite:1.0 alpha:hasLiveBlur ? 0.68 : 0.56].CGColor,
         (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.12].CGColor,
-        (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.39].CGColor
+        (__bridge id)[UIColor colorWithWhite:1.0 alpha:hasLiveBlur ? 0.48 : 0.39].CGColor
     ];
     rim.locations = @[@0.0, @0.50, @1.0];
     CALayer *outline = [CALayer layer];
-    outline.borderWidth = 0.75;
+    outline.borderWidth = hasLiveBlur ? 1.0 : 0.75;
     outline.borderColor = UIColor.whiteColor.CGColor;
     rim.mask = outline;
     glass.rim = rim;
@@ -1206,23 +1178,15 @@ static LGFolderGlass *LGCreateFolderGlass(UIView *background, BOOL behindContent
 }
 
 static float LGFolderRefractionOpacity(LGFolderSurface surface, CGFloat level) {
-    const float opacities[] = {0.60, 0.76, 0.74};
-    return opacities[surface] * level;
+    return (surface == LGFolderSurfacePreview ? 0.60 : 0.74) * level;
 }
 
 static void LGUpdateFolderRefraction(UIView *owner, UIView *background, LGFolderGlass *glass,
                                      CGFloat radius, CGFloat level, LGFolderSurface surface) {
-    if (surface == LGFolderSurfacePanel && level > 0.0 &&
-        objc_getAssociatedObject(glass.folder, &FolderZoomKey)) {
-        glass.request = nil;
-        return;
-    }
     UIWindow *window = background.window;
     CGRect rect = CGRectIntegral([background convertRect:background.bounds toView:window]);
     if (level == 0.0 || !CGRectContainsRect(window.bounds, rect)) {
         glass.request = nil;
-        [glass.zoomBackdrop removeFromSuperlayer];
-        glass.zoomBackdrop = nil;
         glass.refraction.contents = nil;
         LGAnimateFolderOpacity(glass.refraction, 0.0, 0.0);
         glass.window = nil;
@@ -1254,8 +1218,7 @@ static void LGUpdateFolderRefraction(UIView *owner, UIView *background, LGFolder
         if (glass.request != request) {
             return;
         }
-        if (glass.level != LGCurrentGlassLevel || !targetWindow || target.hidden ||
-            (surface == LGFolderSurfacePanel && objc_getAssociatedObject(glass.folder, &FolderZoomKey))) {
+        if (glass.level != LGCurrentGlassLevel || !targetWindow || target.hidden) {
             glass.request = nil;
             return;
         }
@@ -1267,13 +1230,10 @@ static void LGUpdateFolderRefraction(UIView *owner, UIView *background, LGFolder
         }
 
         glass.attemptedAt = CACurrentMediaTime();
-        NSString *const surfaceNames[] = {@"Folder preview", @"Folder panel", @"Folder rename"};
-        UIImage *image = LGRenderWallpaper(target, surfaceNames[surface], LGHomeWallpaperScale(target),
+        NSString *surfaceName = surface == LGFolderSurfacePreview ? @"Folder preview" : @"Folder rename";
+        UIImage *image = LGRenderWallpaper(target, surfaceName, LGHomeWallpaperScale(target),
             ^CGImageRef(CGImageRef source, CGRect crop, CGFloat cropScale) {
                 CGFloat scaledRadius = radius * cropScale;
-                if (surface == LGFolderSurfacePanel) {
-                    return LGCreateDiffusedRefraction(source, crop, scaledRadius, level, 8.0, 0.72);
-                }
                 if (surface == LGFolderSurfaceRename) {
                     return LGCreateDiffusedRefraction(source, crop, scaledRadius, level, 10.0, 0.56);
                 }
@@ -1285,16 +1245,11 @@ static void LGUpdateFolderRefraction(UIView *owner, UIView *background, LGFolder
         glass.request = nil;
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
-        BOOL replacingZoomBackdrop = glass.zoomBackdrop != nil;
-        [glass.zoomBackdrop removeFromSuperlayer];
-        glass.zoomBackdrop = nil;
         if (image.CGImage) {
             BOOL wasHidden = glass.refraction.opacity == 0.0;
             glass.refraction.contents = (__bridge id)image.CGImage;
-            CFTimeInterval duration = 0.0;
-            if (wasHidden && !replacingZoomBackdrop && !UIAccessibilityIsReduceMotionEnabled()) {
-                duration = surface == LGFolderSurfacePreview ? 0.16 : surface == LGFolderSurfacePanel ? 0.10 : 0.0;
-            }
+            CFTimeInterval duration = wasHidden && surface == LGFolderSurfacePreview &&
+                !UIAccessibilityIsReduceMotionEnabled() ? 0.16 : 0.0;
             LGAnimateFolderOpacity(glass.refraction, LGFolderRefractionOpacity(surface, level), duration);
         } else {
             glass.refraction.contents = nil;
@@ -1319,7 +1274,7 @@ static void LGApplyFolderGlass(UIView *owner, UIView *background, CGFloat radius
     [CATransaction setDisableActions:YES];
     LGFolderGlass *glass = objc_getAssociatedObject(background, &FolderGlassKey);
     if (!glass) {
-        glass = LGCreateFolderGlass(background, behindContent);
+        glass = LGCreateFolderGlass(background, surface);
     }
     glass.surface.hidden = NO;
     glass.surface.frame = background.bounds;
@@ -1332,8 +1287,7 @@ static void LGApplyFolderGlass(UIView *owner, UIView *background, CGFloat radius
     CGFloat fillOpacity = 1.0 - level + glassFillOpacities[surface] * level;
     glass.surface.backgroundColor = [UIColor colorWithWhite:0.19 alpha:fillOpacity].CGColor;
     glass.refraction.frame = glass.surface.bounds;
-    glass.zoomBackdrop.frame = glass.surface.bounds;
-    if (glass.refraction.contents && surface != LGFolderSurfacePanel) {
+    if (glass.refraction.contents) {
         LGAnimateFolderOpacity(glass.refraction, LGFolderRefractionOpacity(surface, level), 0.0);
     }
     glass.rim.frame = glass.surface.bounds;
@@ -1342,13 +1296,11 @@ static void LGApplyFolderGlass(UIView *owner, UIView *background, CGFloat radius
     glass.rim.mask.cornerRadius = radius;
     glass.rim.mask.cornerCurve = glass.surface.cornerCurve;
     if (surface == LGFolderSurfacePanel) {
-        SBFloatyFolderView *folder = LGFloatyFolderContainingView(background);
-        if (folder) {
-            glass.folder = folder;
-        }
+        // SpringBoard's backdrop stays aligned with the screen as the panel scales.
         LGUpdateFolderPanelTint(glass, background, level);
+    } else {
+        LGUpdateFolderRefraction(owner, background, glass, radius, level, surface);
     }
-    LGUpdateFolderRefraction(owner, background, glass, radius, level, surface);
     [CATransaction commit];
 }
 
@@ -1378,7 +1330,7 @@ static void LGApplyFolderTitleGlass(SBFolderTitleTextField *field) {
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     if (!glass) {
-        glass = LGCreateFolderGlass(field, YES);
+        glass = LGCreateFolderGlass(field, LGFolderSurfaceRename);
     }
     CFTimeInterval duration = UIAccessibilityIsReduceMotionEnabled() ? 0.0 : 0.16;
     LGAnimateFolderOpacity(glass.surface, editing ? 1.0 : 0.0, duration);
@@ -1633,130 +1585,11 @@ static CGRect LGInsetFloatyFolderTitle(UITextField *title, CGRect bounds, CGRect
 
 %end
 
-static CGRect LGFolderBackdropCrop(CGRect viewport, CGRect panel) {
-    if (CGRectIsEmpty(panel) || CGRectIsEmpty(viewport) || !CGRectIntersectsRect(viewport, panel)) {
-        return CGRectNull;
-    }
-    CGFloat inverseWidth = 1.0 / CGRectGetWidth(viewport);
-    CGFloat inverseHeight = 1.0 / CGRectGetHeight(viewport);
-    return CGRectMake((CGRectGetMinX(panel) - CGRectGetMinX(viewport)) * inverseWidth,
-                      (CGRectGetMinY(panel) - CGRectGetMinY(viewport)) * inverseHeight,
-                      CGRectGetWidth(panel) * inverseWidth, CGRectGetHeight(panel) * inverseHeight);
-}
-
-@implementation LGFolderZoom
-
-- (void)updateBackdrop:(CADisplayLink *)link {
-    SBFloatyFolderView *folder = self.folder;
-    CFTimeInterval now = CACurrentMediaTime();
-    if (!folder || LGCurrentGlassLevel != self.level || now >= self.deadline) {
-        [self finish];
-        return;
-    }
-
-    UIWindow *window = folder.window ?: self.window;
-    if (!window) {
-        return;
-    }
-    if (window != self.window || !CGRectEqualToRect(window.bounds, self.viewport)) {
-        self.window = window;
-        self.viewport = window.bounds;
-        self.wallpaper = nil;
-        self.attemptedCapture = NO;
-    }
-    if (!self.attemptedCapture) {
-        self.attemptedCapture = YES;
-        self.wallpaper = LGRenderWallpaper(window, @"Folder zoom", LGHomeWallpaperScale(window),
-            ^CGImageRef(CGImageRef source, CGRect crop, CGFloat cropScale) {
-                return LGCreateBlurredWallpaper(source, crop, 8.0 * cropScale);
-            }, YES, YES, NO);
-        NSLog(@"[LiquidGlass16] Folder zoom backdrop: %@", self.wallpaper ? @"wallpaper" : @"native blur");
-    }
-
-    CALayer *windowLayer = window.layer.presentationLayer;
-    BOOL moving = NO;
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    for (UIView *view in LGGlassViews.allObjects) {
-        LGFolderGlass *glass = objc_getAssociatedObject(view, &FolderGlassKey);
-        if (glass.folder != folder || view.window != window) {
-            continue;
-        }
-
-        CALayer *panelLayer = windowLayer ? view.layer.presentationLayer : nil;
-        CGRect layoutFrame = [view convertRect:view.bounds toView:window];
-        CGRect frame = panelLayer ? [panelLayer convertRect:panelLayer.bounds toLayer:windowLayer]
-                                  : layoutFrame;
-        if (!CGRectEqualToRect(CGRectIntegral(frame), CGRectIntegral(layoutFrame))) {
-            moving = YES;
-        }
-        LGAnimateFolderOpacity(glass.refraction, 0.0, 0.0);
-        CGRect crop = LGFolderBackdropCrop(self.viewport, frame);
-        if (!self.wallpaper || CGRectIsNull(crop)) {
-            glass.zoomBackdrop.hidden = YES;
-            continue;
-        }
-        if (!glass.zoomBackdrop) {
-            glass.zoomBackdrop = [CALayer layer];
-            glass.zoomBackdrop.opacity = 0.72 * LGFolderRefractionOpacity(LGFolderSurfacePanel, self.level);
-            [glass.surface insertSublayer:glass.zoomBackdrop above:glass.refraction];
-        }
-        glass.zoomBackdrop.contents = (__bridge id)self.wallpaper.CGImage;
-        glass.zoomBackdrop.hidden = NO;
-        glass.zoomBackdrop.frame = glass.surface.bounds;
-        glass.zoomBackdrop.contentsRect = crop;
-    }
-    [CATransaction commit];
-    if (self.transitionEnded && now >= self.settleAfter && !moving) {
-        [self finish];
-    }
-}
-
-- (void)finish {
-    [self.displayLink invalidate];
-    self.displayLink = nil;
-    SBFloatyFolderView *folder = self.folder;
-    if (!folder || objc_getAssociatedObject(folder, &FolderZoomKey) != self) {
-        return;
-    }
-    objc_setAssociatedObject(folder, &FolderZoomKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    for (UIView *view in LGGlassViews.allObjects) {
-        LGFolderGlass *glass = objc_getAssociatedObject(view, &FolderGlassKey);
-        if (glass.folder == folder) {
-            // The next panel layout exchanges the backdrop for the refracted crop in one transaction.
-            glass.screenRect = CGRectNull;
-            [view setNeedsLayout];
-        }
-    }
-}
-
-@end
-
-static void LGBeginFolderZoom(SBFloatyFolderView *folder) {
-    if (LGCurrentGlassLevel <= 0.0 || UIAccessibilityIsReduceMotionEnabled()) {
-        return;
-    }
-    CFTimeInterval now = CACurrentMediaTime();
-    LGFolderZoom *zoom = objc_getAssociatedObject(folder, &FolderZoomKey);
-    if (!zoom) {
-        zoom = [LGFolderZoom new];
-        zoom.folder = folder;
-        zoom.level = LGCurrentGlassLevel;
-        objc_setAssociatedObject(folder, &FolderZoomKey, zoom, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        zoom.displayLink = [CADisplayLink displayLinkWithTarget:zoom selector:@selector(updateBackdrop:)];
-        [zoom.displayLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
-    }
-    zoom.transitionEnded = NO;
-    zoom.settleAfter = now + 0.42;
-    zoom.deadline = now + 1.2;
-}
-
-%group FolderZoom
+%group FolderTitleTransition
 
 %hook SBFloatyFolderView
 
 - (UIView *)borrowScalingView {
-    LGBeginFolderZoom(self);
     LGLayoutFloatyFolderTitle(self);
     return %orig;
 }
@@ -1764,29 +1597,6 @@ static void LGBeginFolderZoom(SBFloatyFolderView *folder) {
 - (void)returnScalingView {
     %orig;
     LGLayoutFloatyFolderTitle(self);
-    LGFolderZoom *zoom = objc_getAssociatedObject(self, &FolderZoomKey);
-    zoom.transitionEnded = YES;
-}
-
-%end
-
-%end
-
-%group FolderTransition
-
-%hook SBFloatyFolderView
-
-- (void)willTransitionAnimated:(BOOL)animated withSettings:(id)settings {
-    if (animated) {
-        LGBeginFolderZoom(self);
-    }
-    %orig;
-}
-
-- (void)didTransitionAnimated:(BOOL)animated {
-    %orig;
-    LGFolderZoom *zoom = objc_getAssociatedObject(self, &FolderZoomKey);
-    zoom.transitionEnded = YES;
 }
 
 %end
@@ -2059,11 +1869,7 @@ static BOOL LGMaterialIsOnCoverSheet(UIView *view) {
         Class folderClass = NSClassFromString(@"SBFloatyFolderView");
         if (class_getInstanceMethod(folderClass, @selector(borrowScalingView)) &&
             class_getInstanceMethod(folderClass, @selector(returnScalingView))) {
-            %init(FolderZoom);
-        }
-        if (class_getInstanceMethod(folderClass, @selector(willTransitionAnimated:withSettings:)) &&
-            class_getInstanceMethod(folderClass, @selector(didTransitionAnimated:))) {
-            %init(FolderTransition);
+            %init(FolderTitleTransition);
         }
         Class dockClass = NSClassFromString(@"SBDockView");
         [NSNotificationCenter.defaultCenter addObserverForName:UIWindowDidBecomeKeyNotification
