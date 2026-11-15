@@ -993,7 +993,7 @@ typedef NS_ENUM(NSUInteger, LGFolderSurface) {
 
 @interface LGFolderGlass : NSObject
 @property (nonatomic, strong) CALayer *surface;
-@property (nonatomic, strong) CAGradientLayer *rim;
+@property (nonatomic, strong) LGGlassEdge *edge;
 @property (nonatomic, weak) CALayer *tintLayer;
 @property (nonatomic) float nativeTintOpacity;
 @property (nonatomic) float appliedTintOpacity;
@@ -1097,7 +1097,7 @@ static void LGUpdateFolderTint(LGFolderGlass *glass, UIView *panel, CGFloat leve
         return;
     }
     // Keep the native blur and reduce the separate tint as the glass becomes clearer.
-    LGSetFolderTintOpacity(glass, tint.layer, 1.0 - 0.75 * level);
+    LGSetFolderTintOpacity(glass, tint.layer, 1.0 - 0.85 * level);
 }
 
 static CALayer *LGFolderRenameBackground(UITextField *field) {
@@ -1133,27 +1133,13 @@ static void LGRemoveFolderGlass(UIView *background) {
 
 static LGFolderGlass *LGCreateFolderGlass(UIView *background, LGFolderSurface surface) {
     BOOL behindContent = surface == LGFolderSurfaceRename;
-    BOOL expanded = surface == LGFolderSurfacePanel;
     LGFolderGlass *glass = [LGFolderGlass new];
     glass.surface = [CALayer layer];
     glass.surface.masksToBounds = YES;
     glass.surface.opacity = behindContent ? 0.0 : 1.0;
 
-    CAGradientLayer *rim = [CAGradientLayer layer];
-    rim.startPoint = CGPointMake(0.22, 0.0);
-    rim.endPoint = CGPointMake(0.78, 1.0);
-    rim.colors = @[
-        (__bridge id)[UIColor colorWithWhite:1.0 alpha:expanded ? 0.68 : 0.56].CGColor,
-        (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.12].CGColor,
-        (__bridge id)[UIColor colorWithWhite:1.0 alpha:expanded ? 0.48 : 0.39].CGColor
-    ];
-    rim.locations = @[@0.0, @0.50, @1.0];
-    CALayer *outline = [CALayer layer];
-    outline.borderWidth = expanded ? 1.0 : 0.75;
-    outline.borderColor = UIColor.whiteColor.CGColor;
-    rim.mask = outline;
-    glass.rim = rim;
-    [glass.surface addSublayer:rim];
+    glass.edge = [LGGlassEdge layer];
+    [glass.surface addSublayer:glass.edge];
 
     if (behindContent) {
         [background.layer insertSublayer:glass.surface atIndex:0];
@@ -1191,15 +1177,9 @@ static void LGApplyFolderGlass(UIView *owner, UIView *background, CGFloat radius
     glass.surface.frame = background.bounds;
     glass.surface.cornerRadius = radius;
     glass.surface.cornerCurve = behindContent ? kCACornerCurveCircular : kCACornerCurveContinuous;
-    glass.surface.borderWidth = 1.0;
-    glass.surface.borderColor = [UIColor colorWithWhite:0.0 alpha:0.24 * level].CGColor;
-    const CGFloat rimOpacities[] = {0.65, 1.0, 1.0};
     glass.surface.backgroundColor = LGFolderFill(surface, level).CGColor;
-    glass.rim.frame = glass.surface.bounds;
-    glass.rim.opacity = rimOpacities[surface] * level;
-    glass.rim.mask.frame = glass.rim.bounds;
-    glass.rim.mask.cornerRadius = radius;
-    glass.rim.mask.cornerCurve = glass.surface.cornerCurve;
+    [glass.edge updateForBounds:glass.surface.bounds radius:radius cornerCurve:glass.surface.cornerCurve
+                         level:(surface == LGFolderSurfacePreview ? 0.72 : 1.0) * level];
     if (!behindContent) {
         // Use the native folder background through the crossfade from preview to panel.
         LGUpdateFolderTint(glass, background, level);
