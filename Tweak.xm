@@ -993,14 +993,7 @@ typedef NS_ENUM(NSUInteger, LGFolderSurface) {
 
 @interface LGFolderGlass : NSObject
 @property (nonatomic, strong) CALayer *surface;
-@property (nonatomic, strong) CALayer *refraction;
 @property (nonatomic, strong) CAGradientLayer *rim;
-@property (nonatomic, weak) UIWindow *window;
-@property (nonatomic) CGRect screenRect;
-@property (nonatomic) CGFloat radius;
-@property (nonatomic) CGFloat level;
-@property (nonatomic, strong) NSObject *request;
-@property (nonatomic) CFTimeInterval attemptedAt;
 @property (nonatomic, weak) CALayer *tintLayer;
 @property (nonatomic) float nativeTintOpacity;
 @property (nonatomic) float appliedTintOpacity;
@@ -1094,7 +1087,7 @@ static void LGSetFolderTintOpacity(LGFolderGlass *glass, CALayer *tintLayer, CGF
     tintLayer.opacity = glass.appliedTintOpacity;
 }
 
-static void LGUpdateFolderPanelTint(LGFolderGlass *glass, UIView *panel, CGFloat level) {
+static void LGUpdateFolderTint(LGFolderGlass *glass, UIView *panel, CGFloat level) {
     UIView *tint = LGViewFromIvar(panel, "_tintView");
     UIView *blur = LGViewFromIvar(panel, "_blurView");
     if (tint == panel || blur == panel || blur == tint || blur.hidden || blur.alpha <= 0.01 ||
@@ -1135,34 +1128,28 @@ static void LGRemoveFolderGlass(UIView *background) {
     LGRestoreFolderTint(glass);
     [glass.surface removeFromSuperlayer];
     [CATransaction commit];
-    glass.request = nil;
     objc_setAssociatedObject(background, &FolderGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
 static LGFolderGlass *LGCreateFolderGlass(UIView *background, LGFolderSurface surface) {
     BOOL behindContent = surface == LGFolderSurfaceRename;
-    BOOL hasLiveBlur = surface == LGFolderSurfacePanel;
+    BOOL expanded = surface == LGFolderSurfacePanel;
     LGFolderGlass *glass = [LGFolderGlass new];
     glass.surface = [CALayer layer];
     glass.surface.masksToBounds = YES;
     glass.surface.opacity = behindContent ? 0.0 : 1.0;
-    if (!hasLiveBlur) {
-        glass.refraction = [CALayer layer];
-        glass.refraction.opacity = 0.0;
-        [glass.surface addSublayer:glass.refraction];
-    }
 
     CAGradientLayer *rim = [CAGradientLayer layer];
     rim.startPoint = CGPointMake(0.22, 0.0);
     rim.endPoint = CGPointMake(0.78, 1.0);
     rim.colors = @[
-        (__bridge id)[UIColor colorWithWhite:1.0 alpha:hasLiveBlur ? 0.68 : 0.56].CGColor,
+        (__bridge id)[UIColor colorWithWhite:1.0 alpha:expanded ? 0.68 : 0.56].CGColor,
         (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.12].CGColor,
-        (__bridge id)[UIColor colorWithWhite:1.0 alpha:hasLiveBlur ? 0.48 : 0.39].CGColor
+        (__bridge id)[UIColor colorWithWhite:1.0 alpha:expanded ? 0.48 : 0.39].CGColor
     ];
     rim.locations = @[@0.0, @0.50, @1.0];
     CALayer *outline = [CALayer layer];
-    outline.borderWidth = hasLiveBlur ? 1.0 : 0.75;
+    outline.borderWidth = expanded ? 1.0 : 0.75;
     outline.borderColor = UIColor.whiteColor.CGColor;
     rim.mask = outline;
     glass.rim = rim;
@@ -1177,86 +1164,10 @@ static LGFolderGlass *LGCreateFolderGlass(UIView *background, LGFolderSurface su
     return glass;
 }
 
-static float LGFolderRefractionOpacity(LGFolderSurface surface, CGFloat level) {
-    return (surface == LGFolderSurfacePreview ? 0.60 : 0.74) * level;
-}
-
-static void LGUpdateFolderRefraction(UIView *owner, UIView *background, LGFolderGlass *glass,
-                                     CGFloat radius, CGFloat level, LGFolderSurface surface) {
-    UIWindow *window = background.window;
-    CGRect rect = CGRectIntegral([background convertRect:background.bounds toView:window]);
-    if (level == 0.0 || !CGRectContainsRect(window.bounds, rect)) {
-        glass.request = nil;
-        glass.refraction.contents = nil;
-        LGAnimateFolderOpacity(glass.refraction, 0.0, 0.0);
-        glass.window = nil;
-        return;
-    }
-
-    BOOL sameGeometry = glass.window == window && CGRectEqualToRect(glass.screenRect, rect) && glass.radius == radius;
-    if (sameGeometry && glass.level == level &&
-        (glass.request || glass.refraction.contents || CACurrentMediaTime() - glass.attemptedAt < 1.0)) {
-        return;
-    }
-    if (glass.window != window || (!sameGeometry && surface == LGFolderSurfacePreview)) {
-        glass.refraction.contents = nil;
-        LGAnimateFolderOpacity(glass.refraction, 0.0, 0.0);
-    }
-    glass.window = window;
-    glass.screenRect = rect;
-    glass.radius = radius;
-    glass.level = level;
-
-    NSObject *request = [NSObject new];
-    glass.request = request;
-    __weak UIView *weakOwner = owner;
-    __weak UIView *weakBackground = background;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, surface == LGFolderSurfacePreview ? NSEC_PER_SEC / 5 : 0),
-                   dispatch_get_main_queue(), ^{
-        UIView *target = weakBackground;
-        UIWindow *targetWindow = target.window;
-        if (glass.request != request) {
-            return;
-        }
-        if (glass.level != LGCurrentGlassLevel || !targetWindow || target.hidden) {
-            glass.request = nil;
-            return;
-        }
-        CGRect currentRect = CGRectIntegral([target convertRect:target.bounds toView:targetWindow]);
-        if (targetWindow != glass.window || !CGRectEqualToRect(currentRect, glass.screenRect)) {
-            glass.request = nil;
-            [weakOwner setNeedsLayout];
-            return;
-        }
-
-        glass.attemptedAt = CACurrentMediaTime();
-        NSString *surfaceName = surface == LGFolderSurfacePreview ? @"Folder preview" : @"Folder rename";
-        UIImage *image = LGRenderWallpaper(target, surfaceName, LGHomeWallpaperScale(target),
-            ^CGImageRef(CGImageRef source, CGRect crop, CGFloat cropScale) {
-                CGFloat scaledRadius = radius * cropScale;
-                if (surface == LGFolderSurfaceRename) {
-                    return LGCreateDiffusedRefraction(source, crop, scaledRadius, level, 10.0, 0.56);
-                }
-                return LGCreateRefractedRoundedImage(source, crop, scaledRadius, level, 0.20);
-            }, YES);
-        if (glass.request != request) {
-            return;
-        }
-        glass.request = nil;
-        [CATransaction begin];
-        [CATransaction setDisableActions:YES];
-        if (image.CGImage) {
-            BOOL wasHidden = glass.refraction.opacity == 0.0;
-            glass.refraction.contents = (__bridge id)image.CGImage;
-            CFTimeInterval duration = wasHidden && surface == LGFolderSurfacePreview &&
-                !UIAccessibilityIsReduceMotionEnabled() ? 0.16 : 0.0;
-            LGAnimateFolderOpacity(glass.refraction, LGFolderRefractionOpacity(surface, level), duration);
-        } else {
-            glass.refraction.contents = nil;
-            LGAnimateFolderOpacity(glass.refraction, 0.0, 0.0);
-        }
-        [CATransaction commit];
-    });
+static UIColor *LGFolderFill(LGFolderSurface surface, CGFloat level) {
+    const CGFloat minimumOpacity[] = {0.05, 0.04, 0.24};
+    CGFloat opacity = 1.0 - level + minimumOpacity[surface] * level;
+    return [UIColor colorWithRed:0.31 green:0.35 blue:0.42 alpha:opacity];
 }
 
 static void LGApplyFolderGlass(UIView *owner, UIView *background, CGFloat radius, LGFolderSurface surface) {
@@ -1282,24 +1193,16 @@ static void LGApplyFolderGlass(UIView *owner, UIView *background, CGFloat radius
     glass.surface.cornerCurve = behindContent ? kCACornerCurveCircular : kCACornerCurveContinuous;
     glass.surface.borderWidth = 1.0;
     glass.surface.borderColor = [UIColor colorWithWhite:0.0 alpha:0.24 * level].CGColor;
-    const CGFloat glassFillOpacities[] = {0.0, 0.04, 0.16};
     const CGFloat rimOpacities[] = {0.65, 1.0, 1.0};
-    CGFloat fillOpacity = 1.0 - level + glassFillOpacities[surface] * level;
-    glass.surface.backgroundColor = [UIColor colorWithWhite:0.19 alpha:fillOpacity].CGColor;
-    glass.refraction.frame = glass.surface.bounds;
-    if (glass.refraction.contents) {
-        LGAnimateFolderOpacity(glass.refraction, LGFolderRefractionOpacity(surface, level), 0.0);
-    }
+    glass.surface.backgroundColor = LGFolderFill(surface, level).CGColor;
     glass.rim.frame = glass.surface.bounds;
     glass.rim.opacity = rimOpacities[surface] * level;
     glass.rim.mask.frame = glass.rim.bounds;
     glass.rim.mask.cornerRadius = radius;
     glass.rim.mask.cornerCurve = glass.surface.cornerCurve;
-    if (surface == LGFolderSurfacePanel) {
-        // SpringBoard's backdrop stays aligned with the screen as the panel scales.
-        LGUpdateFolderPanelTint(glass, background, level);
-    } else {
-        LGUpdateFolderRefraction(owner, background, glass, radius, level, surface);
+    if (!behindContent) {
+        // Use the native folder background through the crossfade from preview to panel.
+        LGUpdateFolderTint(glass, background, level);
     }
     [CATransaction commit];
 }
@@ -1334,9 +1237,6 @@ static void LGApplyFolderTitleGlass(SBFolderTitleTextField *field) {
     }
     CFTimeInterval duration = UIAccessibilityIsReduceMotionEnabled() ? 0.0 : 0.16;
     LGAnimateFolderOpacity(glass.surface, editing ? 1.0 : 0.0, duration);
-    if (!editing) {
-        glass.request = nil;
-    }
     if (nativeBackground && glass.tintLayer != nativeBackground) {
         NSLog(@"[LiquidGlass16] Folder rename background: %@", NSStringFromClass([nativeBackground.delegate class]));
     }
