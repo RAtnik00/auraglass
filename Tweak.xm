@@ -1,4 +1,5 @@
 #import <UIKit/UIKit.h>
+#import <UIKit/UIGestureRecognizerSubclass.h>
 #import <QuartzCore/QuartzCore.h>
 #import <CoreImage/CoreImage.h>
 #import <notify.h>
@@ -1496,6 +1497,151 @@ static CGRect LGInsetFloatyFolderTitle(UITextField *title, CGRect bounds, CGRect
 @interface CCUIContinuousSliderView : UIView @end
 @interface SBElasticSliderMaterialWrapperView : UIView @end
 
+@interface LGPressGlassView : UIView
+@property (nonatomic) CGFloat glassLevel;
+- (void)setPressed:(BOOL)pressed;
+@end
+
+@implementation LGPressGlassView {
+    UIView *_body;
+    UIVisualEffectView *_material;
+    LGGlassEdge *_edge;
+    UIViewPropertyAnimator *_pressAnimator;
+    BOOL _pressed;
+}
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (!self) {
+        return nil;
+    }
+
+    self.userInteractionEnabled = NO;
+    self.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    _body = [UIView new];
+    _body.layer.shadowColor = [UIColor colorWithRed:0.68 green:0.82 blue:1.0 alpha:1.0].CGColor;
+    _body.layer.shadowRadius = 8.0;
+    _body.layer.shadowOffset = CGSizeMake(0.0, 1.5);
+    [self addSubview:_body];
+
+    _material = [[UIVisualEffectView alloc] initWithEffect:
+        [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterial]];
+    _material.clipsToBounds = YES;
+    _material.layer.cornerCurve = kCACornerCurveContinuous;
+    [_body addSubview:_material];
+
+    _edge = [LGGlassEdge layer];
+    [_material.contentView.layer addSublayer:_edge];
+    return self;
+}
+
+- (void)setGlassLevel:(CGFloat)glassLevel {
+    if (_glassLevel != glassLevel) {
+        _glassLevel = glassLevel;
+        [self setNeedsLayout];
+    }
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    _body.bounds = (CGRect){CGPointZero, self.bounds.size};
+    _body.center = CGPointMake(CGRectGetMidX(self.bounds), CGRectGetMidY(self.bounds));
+    _material.frame = _body.bounds;
+    CGRect bounds = _material.contentView.bounds;
+    CGFloat shortSide = MIN(CGRectGetWidth(bounds), CGRectGetHeight(bounds));
+    CGFloat radius = shortSide * 0.5;
+
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    _body.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:_body.bounds
+                                                       cornerRadius:radius].CGPath;
+    _body.layer.shadowOpacity = 0.20 * _glassLevel;
+    _material.layer.cornerRadius = radius;
+    _material.contentView.backgroundColor = [UIColor colorWithWhite:0.21
+        alpha:0.55 * (1.0 - _glassLevel)];
+    [_edge updateForBounds:bounds radius:radius cornerCurve:kCACornerCurveContinuous level:_glassLevel];
+    _edge.highlight.mask.borderWidth = MIN(1.5, shortSide * 0.10);
+    [CATransaction commit];
+}
+
+- (void)setPressed:(BOOL)pressed {
+    if (_pressed == pressed) {
+        return;
+    }
+    _pressed = pressed;
+    if (_pressAnimator.state == UIViewAnimatingStateActive) {
+        CALayer *visible = _body.layer.presentationLayer;
+        CGAffineTransform transform = visible ? visible.affineTransform : _body.transform;
+        [_pressAnimator stopAnimation:YES];
+        _body.transform = transform;
+    }
+
+    if (UIAccessibilityIsReduceMotionEnabled() || !self.window) {
+        _body.transform = CGAffineTransformIdentity;
+        return;
+    }
+    CGAffineTransform transform = pressed ? CGAffineTransformMakeScale(0.96, 0.96) : CGAffineTransformIdentity;
+    UISpringTimingParameters *spring = [[UISpringTimingParameters alloc]
+        initWithDampingRatio:pressed ? 0.82 : 0.58];
+    _pressAnimator = [[UIViewPropertyAnimator alloc] initWithDuration:pressed ? 0.24 : 0.38
+                                                     timingParameters:spring];
+    UIView *body = _body;
+    [_pressAnimator addAnimations:^{ body.transform = transform; }];
+    [_pressAnimator startAnimation];
+}
+
+@end
+
+// Observe the existing search gesture without recognizing a competing gesture.
+@interface LGSearchPressObserver : UIGestureRecognizer
+@property (nonatomic, weak) LGPressGlassView *glass;
+@end
+
+@implementation LGSearchPressObserver {
+    __weak UITouch *_touch;
+}
+
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    [super touchesBegan:touches withEvent:event];
+    LGPressGlassView *glass = self.glass;
+    UITouch *touch = touches.anyObject;
+    if (!glass.window || !CGRectContainsPoint(glass.bounds, [touch locationInView:glass])) {
+        self.state = UIGestureRecognizerStateFailed;
+        return;
+    }
+    _touch = touch;
+    [glass setPressed:YES];
+}
+
+- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    [super touchesMoved:touches withEvent:event];
+    UITouch *touch = _touch;
+    LGPressGlassView *glass = self.glass;
+    if (touch && [touches containsObject:touch]) {
+        [glass setPressed:CGRectContainsPoint(glass.bounds, [touch locationInView:glass])];
+    }
+}
+
+- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    [super touchesEnded:touches withEvent:event];
+    [self.glass setPressed:NO];
+    self.state = UIGestureRecognizerStateFailed;
+}
+
+- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    [super touchesCancelled:touches withEvent:event];
+    [self.glass setPressed:NO];
+    self.state = UIGestureRecognizerStateFailed;
+}
+
+- (void)reset {
+    [self.glass setPressed:NO];
+    _touch = nil;
+    [super reset];
+}
+
+@end
+
 @interface LGMaterialWallpaperRequest : NSObject
 @property (nonatomic, weak) UIView *background;
 @property (nonatomic, weak) UIWindow *window;
@@ -1610,12 +1756,71 @@ static BOOL LGMaterialIsOnCoverSheet(UIView *view) {
     return NO;
 }
 
+static char LGSearchPressObserverKey;
+
+static void LGRemoveSearchPressGlass(UIView *pill) {
+    LGSearchPressObserver *observer = objc_getAssociatedObject(pill, &LGSearchPressObserverKey);
+    if (!observer) {
+        return;
+    }
+    [observer.glass removeFromSuperview];
+    [pill removeGestureRecognizer:observer];
+    objc_setAssociatedObject(pill, &LGSearchPressObserverKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+static BOOL LGUpdateSearchPressGlass(UIView *pill, UIView *background) {
+    if (LGCurrentGlassLevel <= 0.0 || UIAccessibilityIsReduceTransparencyEnabled() || !pill.window ||
+        background == pill || ![background isDescendantOfView:pill] || background.hidden ||
+        CGRectIsEmpty(background.bounds)) {
+        LGRemoveSearchPressGlass(pill);
+        return NO;
+    }
+
+    UIView *host = [background isKindOfClass:UIVisualEffectView.class]
+        ? ((UIVisualEffectView *)background).contentView : background;
+    LGSearchPressObserver *observer = objc_getAssociatedObject(pill, &LGSearchPressObserverKey);
+    LGPressGlassView *glass = observer.glass;
+    if (!glass || glass.superview != host) {
+        LGRemoveSearchPressGlass(pill);
+        LGRemoveMaterial(pill);
+        LGUpdateMaterialWallpaper(pill, nil, 0.0, YES, 0.0);
+        glass = [[LGPressGlassView alloc] initWithFrame:host.bounds];
+        [host insertSubview:glass atIndex:0];
+        observer = [[LGSearchPressObserver alloc] initWithTarget:nil action:NULL];
+        observer.glass = glass;
+        observer.cancelsTouchesInView = NO;
+        observer.delaysTouchesBegan = NO;
+        observer.delaysTouchesEnded = NO;
+        [pill addGestureRecognizer:observer];
+        objc_setAssociatedObject(pill, &LGSearchPressObserverKey, observer, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    glass.frame = host.bounds;
+    glass.glassLevel = LGCurrentGlassLevel;
+    return YES;
+}
+
 %hook SBHSearchPillView
 
 - (void)layoutSubviews {
     %orig;
     UIView *background = LGViewFromIvar(self, "_backgroundView");
-    LGStyleWallpaperMaterial(self, background, CGRectGetHeight(background.bounds) * 0.5, YES);
+    if (self.window) {
+        [LGGlassViews addObject:self];
+    }
+    if (!LGUpdateSearchPressGlass(self, background)) {
+        LGStyleWallpaperMaterial(self, background, CGRectGetHeight(background.bounds) * 0.5, YES);
+    }
+}
+
+- (void)didMoveToWindow {
+    %orig;
+    if (self.window) {
+        [self setNeedsLayout];
+    } else {
+        LGRemoveSearchPressGlass(self);
+        LGRemoveMaterial(self);
+        LGUpdateMaterialWallpaper(self, nil, 0.0, YES, 0.0);
+    }
 }
 
 %end
