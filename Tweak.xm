@@ -249,7 +249,8 @@ static UIImage *LGRenderWallpaperView(UIView *wallpaper, UIView *target,
 }
 
 static UIImage *LGRenderWallpaper(UIView *target, NSString *surface, CGFloat layerCropScale,
-                                  LGWallpaperRenderer render, BOOL reuseFrame = NO, BOOL preferHomeWallpaper = YES) {
+                                  LGWallpaperRenderer render, BOOL reuseFrame = NO, BOOL preferHomeWallpaper = YES,
+                                  BOOL preferPresentedFrame = YES) {
     Class<LGWallpaperController> controllerClass =
         (Class<LGWallpaperController>)NSClassFromString(@"SBWallpaperController");
     if (!class_getClassMethod(controllerClass, @selector(sharedInstance))) {
@@ -275,7 +276,7 @@ static UIImage *LGRenderWallpaper(UIView *target, NSString *surface, CGFloat lay
     };
     NSString *sourceNames[] = {@"home view", @"window", @"container"};
     const CGFloat cropScales[] = {1.0, 1.0, layerCropScale};
-    const BOOL captureModes[] = {YES, NO};
+    const BOOL captureModes[] = {preferPresentedFrame, !preferPresentedFrame};
 
     for (BOOL usePresentedFrame : captureModes) {
         for (NSUInteger index = 0; index < sizeof(sources) / sizeof(sources[0]); ++index) {
@@ -568,8 +569,18 @@ static char ClockGlassKey;
 static char ClockGlassTextKey;
 static char ClockRimViewKey;
 static char ClockRefractionViewKey;
-static char ClockRefractionMaskKey;
-static char ClockRefractionLevelKey;
+static char ClockRefractionRequestKey;
+
+@interface LGClockRefractionRequest : NSObject
+@property (nonatomic, strong) UIImage *glyphs;
+@property (nonatomic, weak) UIWindow *window;
+@property (nonatomic) CGRect rect;
+@property (nonatomic) CGFloat level;
+@property (nonatomic) CFTimeInterval failedAt;
+@end
+
+@implementation LGClockRefractionRequest
+@end
 
 static UIImage *LGClockMask(UILabel *label, NSAttributedString *text) {
     NSMutableAttributedString *filled = [text mutableCopy];
@@ -671,13 +682,69 @@ static UIImage *LGClockRim(UIImage *mask) {
     return result;
 }
 
+static CGRect LGClockCaptureRect(UILabel *label, UIVisualEffectView *glass) {
+    UIWindow *window = label.window;
+    if (!window || glass.window != window || glass.hidden) {
+        return CGRectNull;
+    }
+    CGRect rect = CGRectIntegral([label convertRect:label.bounds toView:window]);
+    // Cover Sheet keeps the clock in its window even when it slides off screen.
+    return LGWallpaperCropFits(window.bounds, rect) ? rect : CGRectNull;
+}
+
+static void LGQueueClockRefraction(UILabel *label, UIVisualEffectView *glass, UIImageView *refraction,
+                                   LGClockRefractionRequest *request, BOOL canRetry) {
+    __weak UILabel *weakLabel = label;
+    __weak UIVisualEffectView *weakGlass = glass;
+    __weak UIImageView *weakRefraction = refraction;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 4), dispatch_get_main_queue(), ^{
+        UILabel *target = weakLabel;
+        UIVisualEffectView *material = weakGlass;
+        UIImageView *imageView = weakRefraction;
+        if (objc_getAssociatedObject(imageView, &ClockRefractionRequestKey) != request) {
+            return;
+        }
+        if (!request.window || target.window != request.window || LGCurrentGlassLevel != request.level ||
+            ((UIImageView *)material.maskView).image != request.glyphs ||
+            !CGRectEqualToRect(LGClockCaptureRect(target, material), request.rect)) {
+            objc_setAssociatedObject(imageView, &ClockRefractionRequestKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            return;
+        }
+
+        // After a respring the presented wallpaper can still be incomplete on Cover Sheet.
+        UIImage *image = LGRenderWallpaper(target, @"Clock", 1.0,
+            ^CGImageRef(CGImageRef source, CGRect crop, CGFloat cropScale) {
+                return LGCreateRefractedClockImage(source, crop, request.glyphs.CGImage, request.glyphs.scale, request.level);
+            }, NO, NO, NO);
+        if (objc_getAssociatedObject(imageView, &ClockRefractionRequestKey) != request) {
+            return;
+        }
+        if (image) {
+            imageView.image = image;
+        } else if (canRetry) {
+            LGQueueClockRefraction(target, material, imageView, request, NO);
+        } else {
+            request.failedAt = CACurrentMediaTime();
+        }
+    });
+}
+
+static void LGClearClockRefraction(UIImageView *refraction) {
+    refraction.image = nil;
+    if (refraction) {
+        objc_setAssociatedObject(refraction, &ClockRefractionRequestKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+}
+
 static void LGShowClockRefraction(UILabel *label, UIVisualEffectView *glass, CGFloat level) {
-    UIImageView *maskView = (UIImageView *)glass.maskView;
-    if (!label.window || glass.hidden || !maskView.image.CGImage) {
+    UIImageView *refraction = objc_getAssociatedObject(glass, &ClockRefractionViewKey);
+    CGRect rect = LGClockCaptureRect(label, glass);
+    UIImage *glyphs = ((UIImageView *)glass.maskView).image;
+    if (CGRectIsNull(rect) || !glyphs.CGImage) {
+        LGClearClockRefraction(refraction);
         return;
     }
 
-    UIImageView *refraction = objc_getAssociatedObject(glass, &ClockRefractionViewKey);
     if (!refraction) {
         refraction = [[UIImageView alloc] initWithFrame:(CGRect){CGPointZero, glass.bounds.size}];
         refraction.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
@@ -685,32 +752,22 @@ static void LGShowClockRefraction(UILabel *label, UIVisualEffectView *glass, CGF
         objc_setAssociatedObject(glass, &ClockRefractionViewKey, refraction, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 
-    UIImage *glyphs = maskView.image;
-    NSNumber *requestedLevel = @(level);
     refraction.alpha = 0.72 * level;
-    if (objc_getAssociatedObject(refraction, &ClockRefractionMaskKey) == glyphs &&
-        [requestedLevel isEqual:objc_getAssociatedObject(refraction, &ClockRefractionLevelKey)]) {
+    LGClockRefractionRequest *previous = objc_getAssociatedObject(refraction, &ClockRefractionRequestKey);
+    if (previous.glyphs == glyphs && previous.window == label.window && previous.level == level &&
+        CGRectEqualToRect(previous.rect, rect) &&
+        (previous.failedAt == 0.0 || CACurrentMediaTime() - previous.failedAt < 1.0)) {
         return;
     }
 
     refraction.image = nil;
-    objc_setAssociatedObject(refraction, &ClockRefractionMaskKey, glyphs, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    objc_setAssociatedObject(refraction, &ClockRefractionLevelKey, requestedLevel, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 4), dispatch_get_main_queue(), ^{
-        if (LGCurrentGlassLevel != level || ((UIImageView *)glass.maskView).image != glyphs ||
-            objc_getAssociatedObject(refraction, &ClockRefractionMaskKey) != glyphs ||
-            objc_getAssociatedObject(refraction, &ClockRefractionLevelKey) != requestedLevel) {
-            return;
-        }
-        if (!label.window || !glass.window || glass.hidden) {
-            objc_setAssociatedObject(refraction, &ClockRefractionMaskKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            return;
-        }
-
-        refraction.image = LGRenderWallpaper(label, @"Clock", 1.0, ^CGImageRef(CGImageRef source, CGRect crop, CGFloat cropScale) {
-            return LGCreateRefractedClockImage(source, crop, glyphs.CGImage, glyphs.scale, level);
-        }, NO, NO);
-    });
+    LGClockRefractionRequest *request = [LGClockRefractionRequest new];
+    request.glyphs = glyphs;
+    request.window = label.window;
+    request.rect = rect;
+    request.level = level;
+    objc_setAssociatedObject(refraction, &ClockRefractionRequestKey, request, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    LGQueueClockRefraction(label, glass, refraction, request, YES);
 }
 
 static void LGSetClockGlyphHidden(CALayer *labelLayer, CALayer *mask, BOOL hidden) {
@@ -734,11 +791,7 @@ static void LGHideClockBlur(UIVisualEffectView *glass) {
         return;
     }
     [glass removeFromSuperview];
-    UIImageView *refraction = objc_getAssociatedObject(glass, &ClockRefractionViewKey);
-    if (refraction) {
-        refraction.image = nil;
-        objc_setAssociatedObject(refraction, &ClockRefractionMaskKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
+    LGClearClockRefraction(objc_getAssociatedObject(glass, &ClockRefractionViewKey));
 }
 
 static void LGDetachClockGlass(LGClockGlass *clockGlass) {
