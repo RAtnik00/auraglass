@@ -117,7 +117,7 @@ static BOOL LGWallpaperCropFits(CGRect bounds, CGRect crop) {
 }
 
 static UIImage *LGCaptureWallpaper(UIView *wallpaper, CGRect bounds, BOOL usePresentedFrame, BOOL reuseFrame) {
-    // Adjacent folder previews can share the same wallpaper capture during layout.
+    // Adjacent SpringBoard surfaces can share the same wallpaper capture during layout.
     NSMutableDictionary<NSNumber *, LGWallpaperFrame *> *frames = nil;
     if (reuseFrame) {
         frames = objc_getAssociatedObject(wallpaper, &WallpaperFramesKey);
@@ -211,7 +211,9 @@ static UIImage *LGRenderWallpaperView(UIView *wallpaper, UIView *target,
         return nil;
     }
 
-    CGRect sampleRect = CGRectIntersection(CGRectInset(pixels, -7.0, -7.0), imageBounds);
+    // Include pixels beyond the edge for the lens displacement and the Gaussian blur.
+    const CGFloat padding = LGMaximumRefractionShift + 12.0;
+    CGRect sampleRect = CGRectIntersection(CGRectInset(pixels, -padding, -padding), imageBounds);
     CGImageRef source = CGImageCreateWithImageInRect(snapshot.CGImage, sampleRect);
     if (!source || !LGWallpaperCropHasCoverage(source)) {
         if (source) {
@@ -1568,8 +1570,10 @@ static void LGUpdateMaterialWallpaper(UIView *owner, UIView *background, CGFloat
         NSString *surfaceName = NSStringFromClass(targetOwner.class);
         UIImage *image = LGRenderWallpaper(target, surfaceName, scale,
             ^CGImageRef(CGImageRef source, CGRect crop, CGFloat cropScale) {
+                CGFloat shortSide = MIN(CGRectGetWidth(crop), CGRectGetHeight(crop));
+                CGFloat sigma = MIN(3.5, 0.066 * shortSide);
                 return LGCreateDiffusedRefraction(source, crop, request.radius * cropScale,
-                                                   request.level, 3.5, centerOpacity);
+                                                   request.level, sigma, centerOpacity);
             }, YES, homeWallpaper);
         if (objc_getAssociatedObject(targetOwner, &LGMaterialWallpaperKey) != request) {
             return;

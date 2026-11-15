@@ -2,6 +2,8 @@
 #include <math.h>
 #include <stdint.h>
 
+static const CGFloat LGMaximumRefractionShift = 9.0;
+
 static CGContextRef LGCreatePixelContext(size_t width, size_t height) {
     CGColorSpaceRef colorSpace = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
     if (!colorSpace) {
@@ -14,29 +16,50 @@ static CGContextRef LGCreatePixelContext(size_t width, size_t height) {
     return context;
 }
 
-static CGPoint LGRefractedPoint(CGPoint point, CGRect rect, CGFloat cornerRadius, CGFloat level,
-                                CGFloat *edgeWeight) {
-    const CGFloat edgeWidth = 11.0;
-    CGFloat strength = 5.0 * level;
-    CGFloat halfWidth = CGRectGetWidth(rect) / 2.0;
-    CGFloat halfHeight = CGRectGetHeight(rect) / 2.0;
+struct LGRoundedLens {
+    CGPoint center;
+    CGFloat innerHalfWidth;
+    CGFloat innerHalfHeight;
+    CGFloat radius;
+    CGFloat edgeWidth;
+    CGFloat maxShift;
+};
+
+static LGRoundedLens LGMakeRoundedLens(CGRect rect, CGFloat cornerRadius, CGFloat level) {
+    CGFloat halfWidth = CGRectGetWidth(rect) * 0.5;
+    CGFloat halfHeight = CGRectGetHeight(rect) * 0.5;
     CGFloat radius = fmin(fmax(cornerRadius, 0.0), fmin(halfWidth, halfHeight));
-    CGFloat x = point.x - CGRectGetMidX(rect);
-    CGFloat y = point.y - CGRectGetMidY(rect);
-    CGFloat qx = fabs(x) - (halfWidth - radius);
-    CGFloat qy = fabs(y) - (halfHeight - radius);
+    CGFloat edgeWidth = fmin(20.0, 0.48 * fmin(halfWidth, halfHeight));
+    return {
+        CGPointMake(CGRectGetMidX(rect), CGRectGetMidY(rect)),
+        halfWidth - radius, halfHeight - radius, radius, edgeWidth,
+        fmin(LGMaximumRefractionShift, 0.50 * edgeWidth) * level,
+    };
+}
+
+static CGFloat LGSmoothStep(CGFloat t) {
+    return t * t * (3.0 - 2.0 * t);
+}
+
+static CGPoint LGRefractedPoint(CGPoint point, const LGRoundedLens &lens, CGFloat *edgeWeight) {
+    CGFloat x = point.x - lens.center.x;
+    CGFloat y = point.y - lens.center.y;
+    CGFloat qx = fabs(x) - lens.innerHalfWidth;
+    CGFloat qy = fabs(y) - lens.innerHalfHeight;
     CGFloat ox = fmax(qx, 0.0);
     CGFloat oy = fmax(qy, 0.0);
     CGFloat outside = hypot(ox, oy);
-    CGFloat distance = outside + fmin(fmax(qx, qy), 0.0) - radius;
-    if (distance <= -edgeWidth) {
+    CGFloat distance = outside + fmin(fmax(qx, qy), 0.0) - lens.radius;
+    if (distance <= -lens.edgeWidth) {
         *edgeWeight = 0.0;
         return point;
     }
 
-    CGFloat t = fmax(-distance / edgeWidth, 0.0);
-    *edgeWeight = 1.0 - t * t * (3.0 - 2.0 * t);
-    CGFloat displacement = strength * *edgeWeight;
+    CGFloat depth = fmax(-distance / lens.edgeWidth, 0.0);
+    *edgeWeight = 1.0 - LGSmoothStep(depth);
+    // The strongest bend is inside the bevel, where bright background contours remain visible.
+    CGFloat surfaceSlope = 0.64 + 0.36 * LGSmoothStep(fmin(depth / 0.28, 1.0));
+    CGFloat displacement = lens.maxShift * surfaceSlope * *edgeWeight;
     CGFloat nx = outside > 0.0 ? ox / outside : (qx > qy ? 1.0 : 0.0);
     CGFloat ny = outside > 0.0 ? oy / outside : (qx > qy ? 0.0 : 1.0);
     return CGPointMake(point.x + copysign(nx, x) * displacement,
@@ -84,12 +107,13 @@ static CGImageRef LGCreateRefractedRoundedImage(CGImageRef source, CGRect rect, 
     uint8_t *pixels = (uint8_t *)CGBitmapContextGetData(output);
     size_t inputStride = CGBitmapContextGetBytesPerRow(input);
     size_t outputStride = CGBitmapContextGetBytesPerRow(output);
+    LGRoundedLens lens = LGMakeRoundedLens(rect, cornerRadius, level);
 
     for (size_t y = 0; y < height; ++y) {
         for (size_t x = 0; x < width; ++x) {
             CGPoint point = CGPointMake(rect.origin.x + x + 0.5, rect.origin.y + y + 0.5);
             CGFloat edgeWeight;
-            CGPoint sample = LGRefractedPoint(point, rect, cornerRadius, level, &edgeWeight);
+            CGPoint sample = LGRefractedPoint(point, lens, &edgeWeight);
             uint8_t *pixel = pixels + y * outputStride + x * 4;
             LGSamplePixel(sourcePixels, inputStride, sourceWidth, sourceHeight, sample, pixel);
             if (centerOpacity < 1.0) {
