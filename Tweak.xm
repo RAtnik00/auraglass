@@ -1496,6 +1496,17 @@ static CGRect LGInsetFloatyFolderTitle(UITextField *title, CGRect bounds, CGRect
 @interface CCUIContentModuleBackgroundView : UIView @end
 @interface CCUIContinuousSliderView : UIView @end
 @interface SBElasticSliderMaterialWrapperView : UIView @end
+@interface SBHAddWidgetButton : UIView @end
+@interface SBHEditingDoneButton : UIView @end
+@interface SBHWidgetWrapperBackgroundView : UIView @end
+@interface CCUIRoundButton : UIView @end
+@interface PLPlatterActionButton : UIView @end
+@interface CSMediaControlsView : UIView @end
+@interface SBRingerPillView : UIView @end
+@interface SBUIPasscodePillButton : UIView @end
+@interface _UIContextMenuListView : UIView @end
+@interface _UIEditMenuListView : UIView @end
+@interface _UIAlertControllerInterfaceActionGroupView : UIView @end
 
 @interface LGPressGlassView : UIView
 @property (nonatomic) CGFloat glassLevel;
@@ -1829,6 +1840,26 @@ static BOOL LGMaterialIsOnCoverSheet(UIView *view) {
     return NO;
 }
 
+static void LGStyleSystemChrome(UIView *owner, UIView *background, CGFloat fallbackRadius) {
+    if (owner.window) {
+        [LGGlassViews addObject:owner];
+    }
+    if (LGCurrentGlassLevel <= 0.0 || UIAccessibilityIsReduceTransparencyEnabled()) {
+        LGRemoveMaterial(owner);
+        return;
+    }
+
+    BOOL hasBackground = background && !background.hidden && background.alpha >= 0.01 &&
+        !CGRectIsEmpty(background.bounds) && (background == owner || [background isDescendantOfView:owner]);
+    UIView *surface = hasBackground ? background : owner;
+    CGFloat radius = surface.layer.cornerRadius;
+    if (radius <= 0.0) {
+        radius = fallbackRadius > 0.0 ? fallbackRadius : MIN(CGRectGetWidth(surface.bounds), CGRectGetHeight(surface.bounds)) * 0.5;
+    }
+    // When the system exposes no separate material, keep the native fill and add only an edge.
+    LGApplyMaterial(owner, surface, radius, LGCurrentGlassLevel, !hasBackground);
+}
+
 static char LGSearchPressObserverKey;
 
 static void LGRemoveSearchPressGlass(UIView *pill) {
@@ -2002,6 +2033,116 @@ static BOOL LGUpdateSearchPressGlass(UIView *pill, UIView *background) {
 
 %end
 
+%hook SBHAddWidgetButton
+
+- (void)layoutSubviews {
+    %orig;
+    LGStyleSystemChrome(self, LGViewFromIvar(self, "_backgroundView"), 0.0);
+}
+
+%end
+
+%hook SBHEditingDoneButton
+
+- (void)layoutSubviews {
+    %orig;
+    LGStyleSystemChrome(self, LGMaterialBackground(self, self.bounds.size, 2), 0.0);
+}
+
+%end
+
+%hook SBHWidgetWrapperBackgroundView
+
+- (void)layoutSubviews {
+    %orig;
+    UIView *background = LGViewFromIvar(self, "_underlyingBackgroundView");
+    // Widgets supply their own content; decorate only SpringBoard's background wrapper.
+    LGStyleSystemChrome(self, LGMaterialBackground(background, self.bounds.size, 1), 22.0);
+}
+
+%end
+
+%hook CCUIRoundButton
+
+- (void)layoutSubviews {
+    %orig;
+    // The button swaps backgrounds with its state. A shared rim follows the button through the swap.
+    LGStyleSystemChrome(self, nil, 0.0);
+}
+
+%end
+
+%hook PLPlatterActionButton
+
+- (void)layoutSubviews {
+    %orig;
+    LGStyleSystemChrome(self, LGViewFromIvar(self, "_backgroundView"), 14.0);
+}
+
+%end
+
+%hook CSMediaControlsView
+
+- (void)layoutSubviews {
+    %orig;
+    CGSize size = self.bounds.size;
+    BOOL isCard = self.subviews.count > 0 && size.width >= 160.0 && size.height >= 44.0 &&
+        size.height <= CGRectGetHeight(self.window.bounds) * 0.5 && LGMaterialIsOnCoverSheet(self);
+    if (isCard) {
+        // The player is remote. Draw the rim on its host without entering the remote view hierarchy.
+        LGStyleSystemChrome(self, nil, 24.0);
+    } else {
+        LGRemoveMaterial(self);
+    }
+}
+
+%end
+
+%hook SBRingerPillView
+
+- (void)layoutSubviews {
+    %orig;
+    LGStyleSystemChrome(self, LGViewFromIvar(self, "_materialView"), 0.0);
+}
+
+%end
+
+%hook SBUIPasscodePillButton
+
+- (void)layoutSubviews {
+    %orig;
+    LGStyleSystemChrome(self, LGViewFromIvar(self, "_backdropView"), 0.0);
+}
+
+%end
+
+%hook _UIContextMenuListView
+
+- (void)layoutSubviews {
+    %orig;
+    LGStyleSystemChrome(self, LGMaterialBackground(self, self.bounds.size, 2), 15.0);
+}
+
+%end
+
+%hook _UIEditMenuListView
+
+- (void)layoutSubviews {
+    %orig;
+    LGStyleSystemChrome(self, LGMaterialBackground(self, self.bounds.size, 2), 15.0);
+}
+
+%end
+
+%hook _UIAlertControllerInterfaceActionGroupView
+
+- (void)layoutSubviews {
+    %orig;
+    LGStyleSystemChrome(self, LGMaterialBackground(self, self.bounds.size, 2), 14.0);
+}
+
+%end
+
 %ctor {
     @autoreleasepool {
         LGCurrentGlassLevel = LGReadGlassLevel();
@@ -2015,10 +2156,13 @@ static BOOL LGUpdateSearchPressGlass(UIView *pill, UIView *background) {
 
             LGCurrentGlassLevel = level;
             NSLog(@"[LiquidGlass16] Glass level: %.0f", level * 100.0);
-            for (UIView *view in LGGlassViews.allObjects) {
-                [view setNeedsLayout];
-            }
+            [LGGlassViews.allObjects makeObjectsPerformSelector:@selector(setNeedsLayout)];
         });
+        [NSNotificationCenter.defaultCenter addObserverForName:UIAccessibilityReduceTransparencyStatusDidChangeNotification
+                                                       object:nil queue:NSOperationQueue.mainQueue
+                                                   usingBlock:^(__unused NSNotification *note) {
+            [LGGlassViews.allObjects makeObjectsPerformSelector:@selector(setNeedsLayout)];
+        }];
         %init;
         Class displayClass = NSClassFromString(@"CSProminentDisplayView");
         if (displayClass && class_getInstanceMethod(displayClass, @selector(setDisplayDate:))) {

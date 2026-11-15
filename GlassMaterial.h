@@ -116,7 +116,7 @@ static void LGRemoveMaterial(UIView *owner) {
     }
 }
 
-static void LGApplyMaterial(UIView *owner, UIView *background, CGFloat radius, CGFloat level) {
+static void LGApplyMaterial(UIView *owner, UIView *background, CGFloat radius, CGFloat level, BOOL outlineOnly = NO) {
     if (!background || !owner.window || owner.hidden || background.hidden || CGRectIsEmpty(background.bounds) ||
         (background != owner && ![background isDescendantOfView:owner])) {
         LGRemoveMaterial(owner);
@@ -145,16 +145,17 @@ static void LGApplyMaterial(UIView *owner, UIView *background, CGFloat radius, C
     surface.frame = host.bounds;
     surface.cornerRadius = MIN(radius, MIN(CGRectGetWidth(host.bounds), CGRectGetHeight(host.bounds)) * 0.5);
     surface.cornerCurve = kCACornerCurveContinuous;
-    surface.backgroundColor = LGMaterialTint(owner, level).CGColor;
-    surface.borderWidth = radius > 0.0 ? 0.65 : 0.5;
+    surface.zPosition = outlineOnly ? 1.0 : 0.0;
+    surface.backgroundColor = outlineOnly ? nil : LGMaterialTint(owner, level).CGColor;
+    surface.borderWidth = outlineOnly ? 0.0 : (radius > 0.0 ? 0.65 : 0.5);
 
     CALayer *refraction = surface.sublayers.firstObject;
     refraction.frame = surface.bounds;
     refraction.opacity = 0.72 * level;
 
     LGGlassEdge *edge = (LGGlassEdge *)surface.sublayers.lastObject;
-    [edge updateForBounds:surface.bounds radius:surface.cornerRadius cornerCurve:surface.cornerCurve
-                    level:(radius > 0.0 ? 1.0 : 0.45) * (0.25 + 0.75 * level)];
+    CGFloat edgeLevel = outlineOnly ? 0.78 * level : (radius > 0.0 ? 1.0 : 0.45) * (0.25 + 0.75 * level);
+    [edge updateForBounds:surface.bounds radius:surface.cornerRadius cornerCurve:surface.cornerCurve level:edgeLevel];
     [CATransaction commit];
 }
 
