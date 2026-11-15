@@ -1022,13 +1022,13 @@ static char FolderTitleLayoutKey;
 @implementation LGFolderTitleLayout
 @end
 
-static void LGAnimateFolderOpacity(CALayer *layer, float opacity, CFTimeInterval duration) {
+static void LGAnimateLayerOpacity(CALayer *layer, float opacity, CFTimeInterval duration) {
     if (layer.opacity == opacity) {
         return;
     }
     float fromOpacity = layer.presentationLayer ? layer.presentationLayer.opacity : layer.opacity;
     layer.opacity = opacity;
-    [layer removeAnimationForKey:@"LGFolderOpacity"];
+    [layer removeAnimationForKey:@"LGOpacity"];
     if (duration <= 0.0 || fromOpacity == opacity) {
         return;
     }
@@ -1037,7 +1037,7 @@ static void LGAnimateFolderOpacity(CALayer *layer, float opacity, CFTimeInterval
     fade.toValue = @(opacity);
     fade.duration = duration;
     fade.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
-    [layer addAnimation:fade forKey:@"LGFolderOpacity"];
+    [layer addAnimation:fade forKey:@"LGOpacity"];
 }
 
 static SBFloatyFolderView *LGFloatyFolderContainingView(UIView *view) {
@@ -1219,7 +1219,7 @@ static void LGApplyFolderTitleGlass(SBFolderTitleTextField *field) {
         glass = LGCreateFolderGlass(field, LGFolderSurfaceRename);
     }
     CFTimeInterval duration = UIAccessibilityIsReduceMotionEnabled() ? 0.0 : 0.16;
-    LGAnimateFolderOpacity(glass.surface, editing ? 1.0 : 0.0, duration);
+    LGAnimateLayerOpacity(glass.surface, editing ? 1.0 : 0.0, duration);
     if (nativeBackground && glass.tintLayer != nativeBackground) {
         NSLog(@"[LiquidGlass16] Folder rename background: %@", NSStringFromClass([nativeBackground.delegate class]));
     }
@@ -1499,14 +1499,18 @@ static CGRect LGInsetFloatyFolderTitle(UITextField *title, CGRect bounds, CGRect
 
 @interface LGPressGlassView : UIView
 @property (nonatomic) CGFloat glassLevel;
-- (void)setPressed:(BOOL)pressed;
+- (void)updatePressAtPoint:(CGPoint)point;
+- (void)endPress;
 @end
 
 @implementation LGPressGlassView {
     UIView *_body;
     UIVisualEffectView *_material;
     LGGlassEdge *_edge;
+    CALayer *_touchRim;
+    CAGradientLayer *_touchGlow;
     UIViewPropertyAnimator *_pressAnimator;
+    CGPoint _pressPoint;
     BOOL _pressed;
 }
 
@@ -1532,6 +1536,25 @@ static CGRect LGInsetFloatyFolderTitle(UITextField *title, CGRect bounds, CGRect
 
     _edge = [LGGlassEdge layer];
     [_material.contentView.layer addSublayer:_edge];
+
+    _touchRim = [CALayer layer];
+    _touchRim.opacity = 0.0;
+    _touchRim.mask = [CALayer layer];
+    _touchRim.mask.borderColor = UIColor.whiteColor.CGColor;
+    _touchRim.mask.cornerCurve = kCACornerCurveContinuous;
+    [_material.contentView.layer addSublayer:_touchRim];
+
+    _touchGlow = [CAGradientLayer layer];
+    _touchGlow.type = kCAGradientLayerRadial;
+    _touchGlow.startPoint = CGPointMake(0.5, 0.5);
+    _touchGlow.endPoint = CGPointMake(1.0, 1.0);
+    _touchGlow.colors = @[
+        (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.96].CGColor,
+        (__bridge id)[UIColor colorWithRed:0.74 green:0.88 blue:1.0 alpha:0.46].CGColor,
+        (__bridge id)UIColor.clearColor.CGColor,
+    ];
+    _touchGlow.locations = @[@0.0, @0.34, @1.0];
+    [_touchRim addSublayer:_touchGlow];
     return self;
 }
 
@@ -1561,14 +1584,26 @@ static CGRect LGInsetFloatyFolderTitle(UITextField *title, CGRect bounds, CGRect
         alpha:0.55 * (1.0 - _glassLevel)];
     [_edge updateForBounds:bounds radius:radius cornerCurve:kCACornerCurveContinuous level:_glassLevel];
     _edge.highlight.mask.borderWidth = MIN(1.5, shortSide * 0.10);
+    _touchRim.frame = bounds;
+    _touchRim.mask.frame = _touchRim.bounds;
+    _touchRim.mask.cornerRadius = radius;
+    _touchRim.mask.borderWidth = _edge.highlight.mask.borderWidth;
+    CGFloat glowSize = shortSide * 1.35;
+    _touchGlow.bounds = CGRectMake(0, 0, glowSize, glowSize);
+    [self positionTouchGlow];
+    LGAnimateLayerOpacity(_touchRim, _pressed ? 0.85 * _glassLevel : 0.0, 0.0);
     [CATransaction commit];
 }
 
-- (void)setPressed:(BOOL)pressed {
-    if (_pressed == pressed) {
+- (void)positionTouchGlow {
+    _touchGlow.position = CGPointMake(_pressPoint.x * CGRectGetWidth(_touchRim.bounds),
+                                      _pressPoint.y * CGRectGetHeight(_touchRim.bounds));
+}
+
+- (void)animateBodyTo:(CGAffineTransform)transform duration:(NSTimeInterval)duration damping:(CGFloat)damping {
+    if (CGAffineTransformEqualToTransform(_body.transform, transform)) {
         return;
     }
-    _pressed = pressed;
     if (_pressAnimator.state == UIViewAnimatingStateActive) {
         CALayer *visible = _body.layer.presentationLayer;
         CGAffineTransform transform = visible ? visible.affineTransform : _body.transform;
@@ -1580,14 +1615,52 @@ static CGRect LGInsetFloatyFolderTitle(UITextField *title, CGRect bounds, CGRect
         _body.transform = CGAffineTransformIdentity;
         return;
     }
-    CGAffineTransform transform = pressed ? CGAffineTransformMakeScale(0.96, 0.96) : CGAffineTransformIdentity;
-    UISpringTimingParameters *spring = [[UISpringTimingParameters alloc]
-        initWithDampingRatio:pressed ? 0.82 : 0.58];
-    _pressAnimator = [[UIViewPropertyAnimator alloc] initWithDuration:pressed ? 0.24 : 0.38
-                                                     timingParameters:spring];
+    UISpringTimingParameters *spring = [[UISpringTimingParameters alloc] initWithDampingRatio:damping];
+    _pressAnimator = [[UIViewPropertyAnimator alloc] initWithDuration:duration timingParameters:spring];
     UIView *body = _body;
     [_pressAnimator addAnimations:^{ body.transform = transform; }];
     [_pressAnimator startAnimation];
+}
+
+- (void)updatePressAtPoint:(CGPoint)point {
+    CGRect bounds = self.bounds;
+    if (CGRectIsEmpty(bounds) || !CGRectContainsPoint(bounds, point)) {
+        [self endPress];
+        return;
+    }
+
+    CGFloat x = (point.x - CGRectGetMinX(bounds)) / CGRectGetWidth(bounds);
+    CGFloat y = (point.y - CGRectGetMinY(bounds)) / CGRectGetHeight(bounds);
+    BOOL started = !_pressed;
+    _pressed = YES;
+    _pressPoint = CGPointMake(x, y);
+
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    [self positionTouchGlow];
+    LGAnimateLayerOpacity(_touchRim, 0.85 * _glassLevel, UIAccessibilityIsReduceMotionEnabled() ? 0.0 : 0.10);
+    [CATransaction commit];
+
+    CGFloat dx = 2.0 * x - 1.0;
+    CGFloat dy = 2.0 * y - 1.0;
+    CGFloat shiftX = MIN(1.8, 0.008 * CGRectGetWidth(bounds));
+    CGFloat shiftY = MIN(0.8, 0.013 * CGRectGetHeight(bounds));
+    CGAffineTransform shape = CGAffineTransformMake(0.955 + 0.025 * fabs(dx), 0.0, 0.0,
+        0.93 + 0.035 * fabs(dy), shiftX * dx, shiftY * dy);
+    [self animateBodyTo:shape duration:started ? 0.22 : 0.13 damping:0.86];
+}
+
+- (void)endPress {
+    if (!_pressed) {
+        return;
+    }
+    _pressed = NO;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    CFTimeInterval duration = self.window && !UIAccessibilityIsReduceMotionEnabled() ? 0.20 : 0.0;
+    LGAnimateLayerOpacity(_touchRim, 0.0, duration);
+    [CATransaction commit];
+    [self animateBodyTo:CGAffineTransformIdentity duration:0.38 damping:0.58];
 }
 
 @end
@@ -1610,7 +1683,7 @@ static CGRect LGInsetFloatyFolderTitle(UITextField *title, CGRect bounds, CGRect
         return;
     }
     _touch = touch;
-    [glass setPressed:YES];
+    [glass updatePressAtPoint:[touch locationInView:glass]];
 }
 
 - (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
@@ -1618,24 +1691,24 @@ static CGRect LGInsetFloatyFolderTitle(UITextField *title, CGRect bounds, CGRect
     UITouch *touch = _touch;
     LGPressGlassView *glass = self.glass;
     if (touch && [touches containsObject:touch]) {
-        [glass setPressed:CGRectContainsPoint(glass.bounds, [touch locationInView:glass])];
+        [glass updatePressAtPoint:[touch locationInView:glass]];
     }
 }
 
 - (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     [super touchesEnded:touches withEvent:event];
-    [self.glass setPressed:NO];
+    [self.glass endPress];
     self.state = UIGestureRecognizerStateFailed;
 }
 
 - (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     [super touchesCancelled:touches withEvent:event];
-    [self.glass setPressed:NO];
+    [self.glass endPress];
     self.state = UIGestureRecognizerStateFailed;
 }
 
 - (void)reset {
-    [self.glass setPressed:NO];
+    [self.glass endPress];
     _touch = nil;
     [super reset];
 }
