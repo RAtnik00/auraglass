@@ -1550,10 +1550,13 @@ static CGRect LGInsetFloatyFolderTitle(UITextField *title, CGRect bounds, CGRect
 @interface NCExpandedPlatterView : UIView @end
 @interface CCUIContentModuleBackgroundView : UIView @end
 @interface CCUIContinuousSliderView : UIView @end
+@interface MRUContinuousSliderView : UIView @end
+@interface MRUControlCenterButton : UIView @end
 @interface SBElasticSliderMaterialWrapperView : UIView @end
 @interface SBHAddWidgetButton : UIView @end
 @interface SBHEditingDoneButton : UIView @end
 @interface SBHWidgetWrapperBackgroundView : UIView @end
+@interface WGWidgetPlatterView : UIView @end
 @interface CCUIRoundButton : UIView @end
 @interface PLPlatterActionButton : UIView @end
 @interface CSMediaControlsView : UIView @end
@@ -1655,18 +1658,47 @@ static void LGUpdateMaterialWallpaper(UIView *owner, UIView *background, CGFloat
     });
 }
 
-static void LGStyleSpringBoardMaterial(UIView *owner, UIView *background, CGFloat fallbackRadius) {
+static BOOL LGUpdateSystemBackdrop(UIView *owner, enum LGHostIdentifier host) {
+    CALayer *surface = objc_getAssociatedObject(owner, &LGMaterialLayerKey);
+    if (!surface || !LGIsLiveSystemHost(host)) {
+        return NO;
+    }
+
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    // Keep the native material visible so system colors and control states stay legible.
+    BOOL live = LGUpdateLiveBackdrop(surface, surface.sublayers.lastObject, owner.traitCollection, host,
+        surface.cornerRadius, surface.cornerCurve, 0.64 * LGCurrentGlassLevel);
+    [CATransaction commit];
+    static BOOL reported[LGHostIdentifierCount];
+    if (live && !reported[host]) {
+        reported[host] = YES;
+        NSLog(@"[LiquidGlass16] Live %s glass installed on %@", kLGHostRegistry[host].identifier,
+              NSStringFromClass(owner.class));
+    }
+    return live;
+}
+
+static void LGStyleSpringBoardMaterial(UIView *owner, UIView *background, CGFloat fallbackRadius,
+                                       BOOL aboveNativeFill = NO) {
     if (owner.window) {
         [LGGlassViews addObject:owner];
     }
     CGFloat radius = background.layer.cornerRadius;
-    LGApplyMaterial(owner, background, radius > 0.0 ? radius : fallbackRadius, LGCurrentGlassLevel);
+    if (UIAccessibilityIsReduceTransparencyEnabled()) {
+        LGRemoveMaterial(owner);
+        return;
+    }
+    LGApplyMaterial(owner, background, radius > 0.0 ? radius : fallbackRadius, LGCurrentGlassLevel, NO, aboveNativeFill);
 }
 
-static void LGStyleWallpaperMaterial(UIView *owner, UIView *background, CGFloat fallbackRadius, BOOL homeWallpaper) {
-    LGStyleSpringBoardMaterial(owner, background, fallbackRadius);
+static void LGStyleWallpaperMaterial(UIView *owner, UIView *background, CGFloat fallbackRadius, BOOL homeWallpaper,
+                                     enum LGHostIdentifier host, CGFloat centerOpacity = 0.10, BOOL aboveNativeFill = NO) {
+    LGStyleSpringBoardMaterial(owner, background, fallbackRadius, aboveNativeFill);
     CALayer *surface = objc_getAssociatedObject(owner, &LGMaterialLayerKey);
-    LGUpdateMaterialWallpaper(owner, surface ? background : nil, surface.cornerRadius, homeWallpaper, LGCurrentGlassLevel);
+    BOOL live = LGUpdateSystemBackdrop(owner, host);
+    LGUpdateMaterialWallpaper(owner, surface && !live ? background : nil, surface.cornerRadius,
+                              homeWallpaper, LGCurrentGlassLevel, centerOpacity);
 }
 
 static BOOL LGMaterialIsOnCoverSheet(UIView *view) {
@@ -1679,7 +1711,8 @@ static BOOL LGMaterialIsOnCoverSheet(UIView *view) {
     return NO;
 }
 
-static void LGStyleSystemChrome(UIView *owner, UIView *background, CGFloat fallbackRadius, BOOL aboveNativeFill = NO) {
+static void LGStyleSystemChrome(UIView *owner, UIView *background, CGFloat fallbackRadius,
+                                enum LGHostIdentifier host = LGHostIdentifierCount, BOOL aboveNativeFill = NO) {
     if (owner.window) {
         [LGGlassViews addObject:owner];
     }
@@ -1697,6 +1730,11 @@ static void LGStyleSystemChrome(UIView *owner, UIView *background, CGFloat fallb
     }
     // When the system exposes no separate material, keep the native fill and add only an edge.
     LGApplyMaterial(owner, surface, radius, LGCurrentGlassLevel, !hasBackground, aboveNativeFill);
+    if (hasBackground) {
+        LGUpdateSystemBackdrop(owner, host);
+    } else {
+        LGRemoveLiveBackdrop(objc_getAssociatedObject(owner, &LGMaterialLayerKey));
+    }
 }
 
 %hook SBHSearchTextField
@@ -1704,7 +1742,8 @@ static void LGStyleSystemChrome(UIView *owner, UIView *background, CGFloat fallb
 - (void)layoutSubviews {
     %orig;
     UIView *background = LGViewFromIvar(self, "_backgroundView");
-    LGStyleWallpaperMaterial(self, background, CGRectGetHeight(background.bounds) * 0.5, YES);
+    LGStyleWallpaperMaterial(self, background, CGRectGetHeight(background.bounds) * 0.5, YES,
+                             LGHostIdentifierAppLibSearch);
 }
 
 %end
@@ -1713,14 +1752,8 @@ static void LGStyleSystemChrome(UIView *owner, UIView *background, CGFloat fallb
 
 - (void)layoutSubviews {
     %orig;
-    LGStyleSpringBoardMaterial(self, self, 20.0);
-    CALayer *surface = objc_getAssociatedObject(self, &LGMaterialLayerKey);
     // This view owns only the category background. Its native tint would otherwise cover the glass.
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    surface.zPosition = LGCurrentGlassLevel > 0.0 ? 1.0 : 0.0;
-    [CATransaction commit];
-    LGUpdateMaterialWallpaper(self, surface ? self : nil, surface.cornerRadius, YES, LGCurrentGlassLevel, 0.68);
+    LGStyleWallpaperMaterial(self, self, 20.0, YES, LGHostIdentifierAppLibrary, 0.68, LGCurrentGlassLevel > 0.0);
 }
 
 %end
@@ -1730,7 +1763,8 @@ static void LGStyleSystemChrome(UIView *owner, UIView *background, CGFloat fallb
 - (void)layoutSubviews {
     %orig;
     UIView *background = LGMaterialBackground(self, self.bounds.size, 2);
-    LGStyleWallpaperMaterial(self, background, CGRectGetHeight(background.bounds) * 0.5, NO);
+    LGStyleWallpaperMaterial(self, background, CGRectGetHeight(background.bounds) * 0.5, NO,
+                             LGHostIdentifierQuickActions);
 }
 
 %end
@@ -1743,9 +1777,10 @@ static void LGStyleSystemChrome(UIView *owner, UIView *background, CGFloat fallb
     UIView *background = LGViewFromIvar(platter, "_backgroundView");
     CGFloat radius = platter.layer.cornerRadius ?: 24.0;
     if (LGMaterialIsOnCoverSheet(self)) {
-        LGStyleWallpaperMaterial(self, background, radius, NO);
+        LGStyleWallpaperMaterial(self, background, radius, NO, LGHostIdentifierNotification);
     } else {
         LGStyleSpringBoardMaterial(self, background, radius);
+        LGUpdateSystemBackdrop(self, LGHostIdentifierBanner);
         LGUpdateMaterialWallpaper(self, nil, 0.0, NO, 0.0);
     }
 }
@@ -1757,7 +1792,7 @@ static void LGStyleSystemChrome(UIView *owner, UIView *background, CGFloat fallb
 - (void)layoutSubviews {
     %orig;
     // This class owns the background only. Keep tint and rim above its material sublayers.
-    LGStyleSystemChrome(self, self, 22.0, YES);
+    LGStyleSystemChrome(self, self, 22.0, LGHostIdentifierControlCenter, YES);
 }
 
 %end
@@ -1766,7 +1801,8 @@ static void LGStyleSystemChrome(UIView *owner, UIView *background, CGFloat fallb
 
 - (void)layoutSubviews {
     %orig;
-    LGStyleSpringBoardMaterial(self, LGMaterialBackground(self, self.bounds.size, 2), 24.0);
+    UIView *background = LGViewFromIvar(self, "_backgroundView") ?: LGMaterialBackground(self, self.bounds.size, 2);
+    LGStyleSystemChrome(self, background, 24.0, LGHostIdentifierNotification);
 }
 
 %end
@@ -1776,8 +1812,25 @@ static void LGStyleSystemChrome(UIView *owner, UIView *background, CGFloat fallb
 - (void)layoutSubviews {
     %orig;
     UIView *background = LGViewFromIvar(self, "_backgroundView");
-    CGFloat radius = MIN(CGRectGetWidth(background.bounds), CGRectGetHeight(background.bounds)) * 0.5;
-    LGStyleSpringBoardMaterial(self, background, radius);
+    LGStyleSystemChrome(self, background, 0.0, LGHostIdentifierControlCenter);
+}
+
+%end
+
+%hook MRUContinuousSliderView
+
+- (void)layoutSubviews {
+    %orig;
+    LGStyleSystemChrome(self, LGViewFromIvar(self, "_materialView"), 0.0, LGHostIdentifierControlCenter);
+}
+
+%end
+
+%hook MRUControlCenterButton
+
+- (void)layoutSubviews {
+    %orig;
+    LGStyleSystemChrome(self, LGViewFromIvar(self, "_backgroundView"), 0.0, LGHostIdentifierControlCenter);
 }
 
 %end
@@ -1787,8 +1840,7 @@ static void LGStyleSystemChrome(UIView *owner, UIView *background, CGFloat fallb
 - (void)layoutSubviews {
     %orig;
     UIView *background = LGViewFromIvar(self, "_baseMaterialView");
-    CGFloat radius = MIN(CGRectGetWidth(background.bounds), CGRectGetHeight(background.bounds)) * 0.5;
-    LGStyleSpringBoardMaterial(self, background, radius);
+    LGStyleSystemChrome(self, background, 0.0, LGHostIdentifierControlCenter);
 }
 
 %end
@@ -1797,7 +1849,7 @@ static void LGStyleSystemChrome(UIView *owner, UIView *background, CGFloat fallb
 
 - (void)layoutSubviews {
     %orig;
-    LGStyleSystemChrome(self, LGViewFromIvar(self, "_backgroundView"), 0.0);
+    LGStyleSystemChrome(self, LGViewFromIvar(self, "_backgroundView"), 0.0, LGHostIdentifierWidgets);
 }
 
 %end
@@ -1806,7 +1858,7 @@ static void LGStyleSystemChrome(UIView *owner, UIView *background, CGFloat fallb
 
 - (void)layoutSubviews {
     %orig;
-    LGStyleSystemChrome(self, LGMaterialBackground(self, self.bounds.size, 2), 0.0);
+    LGStyleSystemChrome(self, LGMaterialBackground(self, self.bounds.size, 2), 0.0, LGHostIdentifierWidgets);
 }
 
 %end
@@ -1817,7 +1869,16 @@ static void LGStyleSystemChrome(UIView *owner, UIView *background, CGFloat fallb
     %orig;
     UIView *background = LGViewFromIvar(self, "_underlyingBackgroundView");
     // Widgets supply their own content; decorate only SpringBoard's background wrapper.
-    LGStyleSystemChrome(self, LGMaterialBackground(background, self.bounds.size, 1), 22.0);
+    LGStyleSystemChrome(self, LGMaterialBackground(background, self.bounds.size, 1), 22.0, LGHostIdentifierWidgets);
+}
+
+%end
+
+%hook WGWidgetPlatterView
+
+- (void)layoutSubviews {
+    %orig;
+    LGStyleSystemChrome(self, LGViewFromIvar(self, "_backgroundView"), 18.0, LGHostIdentifierWidgets);
 }
 
 %end
@@ -1826,8 +1887,17 @@ static void LGStyleSystemChrome(UIView *owner, UIView *background, CGFloat fallb
 
 - (void)layoutSubviews {
     %orig;
-    // The button swaps backgrounds with its state. A shared rim follows the button through the swap.
-    LGStyleSystemChrome(self, nil, 0.0);
+    UIView *background = nil;
+    const char *backgroundNames[] = {"_selectedStateBackgroundView", "_alternateSelectedStateBackgroundView",
+                                     "_normalStateBackgroundView"};
+    for (const char *name : backgroundNames) {
+        UIView *candidate = LGViewFromIvar(self, name);
+        if (!candidate.hidden && candidate.alpha > background.alpha && [candidate isDescendantOfView:self] &&
+            !CGRectIsEmpty(candidate.bounds)) {
+            background = candidate;
+        }
+    }
+    LGStyleSystemChrome(self, background, 0.0, LGHostIdentifierControlCenter);
 }
 
 %end
@@ -1836,7 +1906,7 @@ static void LGStyleSystemChrome(UIView *owner, UIView *background, CGFloat fallb
 
 - (void)layoutSubviews {
     %orig;
-    LGStyleSystemChrome(self, LGViewFromIvar(self, "_backgroundView"), 14.0);
+    LGStyleSystemChrome(self, LGViewFromIvar(self, "_backgroundView"), 14.0, LGHostIdentifierNotification);
 }
 
 %end
@@ -1862,7 +1932,7 @@ static void LGStyleSystemChrome(UIView *owner, UIView *background, CGFloat fallb
 
 - (void)layoutSubviews {
     %orig;
-    LGStyleSystemChrome(self, LGViewFromIvar(self, "_materialView"), 0.0);
+    LGStyleSystemChrome(self, LGViewFromIvar(self, "_materialView"), 0.0, LGHostIdentifierControlCenter);
 }
 
 %end
@@ -1871,7 +1941,7 @@ static void LGStyleSystemChrome(UIView *owner, UIView *background, CGFloat fallb
 
 - (void)layoutSubviews {
     %orig;
-    LGStyleSystemChrome(self, LGViewFromIvar(self, "_backdropView"), 0.0);
+    LGStyleSystemChrome(self, LGViewFromIvar(self, "_backdropView"), 0.0, LGHostIdentifierPasscode);
 }
 
 %end
@@ -1880,7 +1950,7 @@ static void LGStyleSystemChrome(UIView *owner, UIView *background, CGFloat fallb
 
 - (void)layoutSubviews {
     %orig;
-    LGStyleSystemChrome(self, LGMaterialBackground(self, self.bounds.size, 2), 15.0);
+    LGStyleSystemChrome(self, LGMaterialBackground(self, self.bounds.size, 2), 15.0, LGHostIdentifierContextMenu);
 }
 
 %end
@@ -1889,7 +1959,7 @@ static void LGStyleSystemChrome(UIView *owner, UIView *background, CGFloat fallb
 
 - (void)layoutSubviews {
     %orig;
-    LGStyleSystemChrome(self, LGMaterialBackground(self, self.bounds.size, 2), 15.0);
+    LGStyleSystemChrome(self, LGMaterialBackground(self, self.bounds.size, 2), 15.0, LGHostIdentifierContextMenu);
 }
 
 %end
@@ -1898,17 +1968,20 @@ static void LGStyleSystemChrome(UIView *owner, UIView *background, CGFloat fallb
 
 - (void)layoutSubviews {
     %orig;
-    LGStyleSystemChrome(self, LGMaterialBackground(self, self.bounds.size, 2), 14.0);
+    LGStyleSystemChrome(self, LGMaterialBackground(self, self.bounds.size, 2), 14.0, LGHostIdentifierAlerts);
 }
 
 %end
 
 static void LGReadLiveRendererStatus(int token) {
     uint64_t version = 0;
-    BOOL ready = notify_get_state(token, &version) == NOTIFY_STATUS_OK && version == LGRendererProtocolVersion;
-    if (LGLiveRendererReady != ready) {
-        LGLiveRendererReady = ready;
-        NSLog(@"[LiquidGlass16] Live renderer ready: %d", ready);
+    if (notify_get_state(token, &version) != NOTIFY_STATUS_OK ||
+        (version != LGRendererDockAndFoldersVersion && version != LGRendererProtocolVersion)) {
+        version = 0;
+    }
+    if (LGLiveRendererVersion != version) {
+        LGLiveRendererVersion = version;
+        NSLog(@"[LiquidGlass16] Live renderer version: %llu", (unsigned long long)version);
         [LGGlassViews.allObjects makeObjectsPerformSelector:@selector(setNeedsLayout)];
     }
 }

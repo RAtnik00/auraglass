@@ -60,6 +60,29 @@ enum LGHostIdentifier {
     LGHostIdentifierCount
 };
 
+static inline bool LGIsDockOrFolderHost(enum LGHostIdentifier host) {
+    return host == LGHostIdentifierDock || host == LGHostIdentifierOpenFolder ||
+        host == LGHostIdentifierFolderIcon;
+}
+
+static inline bool LGIsLiveSystemHost(enum LGHostIdentifier host) {
+    switch (host) {
+        case LGHostIdentifierBanner:
+        case LGHostIdentifierNotification:
+        case LGHostIdentifierControlCenter:
+        case LGHostIdentifierAppLibrary:
+        case LGHostIdentifierAppLibSearch:
+        case LGHostIdentifierWidgets:
+        case LGHostIdentifierContextMenu:
+        case LGHostIdentifierAlerts:
+        case LGHostIdentifierQuickActions:
+        case LGHostIdentifierPasscode:
+            return true;
+        default:
+            return false;
+    }
+}
+
 static const LGHostDefinition kLGHostRegistry[LGHostIdentifierCount] = {
 #define LG_HOST_ENTRY(identifier, filter, prefix, radius, bezel, thickness, refraction, index, blurValue, specular, dispersion, lightTint, darkTint) \
     { #identifier, filter, prefix, radius, bezel, thickness, refraction, index, blurValue, specular, dispersion, lightTint, darkTint },

@@ -12,7 +12,7 @@
 + (id)filterWithType:(NSString *)type;
 @end
 
-static BOOL LGLiveRendererReady;
+static uint64_t LGLiveRendererVersion;
 static char LGBackdropLayerKey;
 static char LGBackdropFilterNameKey;
 
@@ -28,7 +28,12 @@ static BOOL LGUpdateLiveBackdrop(CALayer *host, CALayer *outline, UITraitCollect
                                  enum LGHostIdentifier surface, CGFloat radius,
                                  CALayerCornerCurve curve, CGFloat level) {
     CGRect bounds = host.bounds;
-    if (!LGLiveRendererReady || level <= 0.0 || CGRectIsEmpty(bounds) || UIAccessibilityIsReduceTransparencyEnabled()) {
+    BOOL originalHost = LGIsDockOrFolderHost(surface);
+    BOOL supported = (LGLiveRendererVersion == LGRendererProtocolVersion &&
+                      (originalHost || LGIsLiveSystemHost(surface))) ||
+        (LGLiveRendererVersion == LGRendererDockAndFoldersVersion && originalHost);
+    if (!supported || outline.superlayer != host || level <= 0.0 || CGRectIsEmpty(bounds) ||
+        UIAccessibilityIsReduceTransparencyEnabled()) {
         LGRemoveLiveBackdrop(host);
         return NO;
     }

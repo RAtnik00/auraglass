@@ -1568,7 +1568,8 @@ static bool registerCustomFilter(void) {
         lgRegisterCustomAtom(rootRefreshAtom, registrationDescriptor);
     }
     for (int i = 1; i < kHostCount; i++) {
-        if (i != LGHostIdentifierDock && i != LGHostIdentifierOpenFolder && i != LGHostIdentifierFolderIcon) {
+        auto host = static_cast<LGHostIdentifier>(i);
+        if (!LGIsDockOrFolderHost(host) && !LGIsLiveSystemHost(host)) {
             continue;
         }
         uint32_t a = g_internAtom(kHostDefaults[i].typeName);
