@@ -8,6 +8,7 @@
 #import "ClockRefraction.h"
 #import "GlassPreferences.h"
 #import "GlassMaterial.h"
+#import "LiveRenderer/Backdrop.h"
 
 static CGFloat LGCurrentGlassLevel = 1.0;
 static NSHashTable<UIView *> *LGGlassViews;
@@ -516,9 +517,19 @@ static void LGShowDockGlass(UIView *background, CALayer *rim, CGFloat level, NSU
     rim.cornerCurve = curve;
     [rim updateForBounds:background.bounds radius:radius cornerCurve:curve level:0.72 * level];
     LGUpdateDockFill(background, rim, level);
+    BOOL live = LGUpdateLiveBackdrop(background.layer, rim, background.traitCollection, LGHostIdentifierDock,
+                                     radius, curve, level);
+    if (live) {
+        CALayer *snapshot = objc_getAssociatedObject(background, &DockGlassLayerKey);
+        [snapshot removeFromSuperlayer];
+        objc_setAssociatedObject(background, &DockGlassLayerKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(background, &DockGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
 
     [CATransaction commit];
-    LGShowDockGlass(background, rim, level);
+    if (!live) {
+        LGShowDockGlass(background, rim, level);
+    }
 }
 
 - (void)didMoveToWindow {
@@ -1221,6 +1232,8 @@ static void LGApplyFolderGlass(UIView *owner, UIView *background, CGFloat radius
     if (!behindContent) {
         // Use the native folder background through the crossfade from preview to panel.
         LGUpdateFolderTint(glass, background, level);
+        enum LGHostIdentifier host = surface == LGFolderSurfacePreview ? LGHostIdentifierFolderIcon : LGHostIdentifierOpenFolder;
+        LGUpdateLiveBackdrop(glass.surface, glass.edge, owner.traitCollection, host, radius, glass.surface.cornerCurve, level);
     }
     [CATransaction commit];
 }
@@ -2206,10 +2219,26 @@ static BOOL LGUpdateSearchPressGlass(UIView *pill, UIView *background) {
 
 %end
 
+static void LGReadLiveRendererStatus(int token) {
+    uint64_t version = 0;
+    BOOL ready = notify_get_state(token, &version) == NOTIFY_STATUS_OK && version == LGRendererProtocolVersion;
+    if (LGLiveRendererReady != ready) {
+        LGLiveRendererReady = ready;
+        NSLog(@"[LiquidGlass16] Live renderer ready: %d", ready);
+        [LGGlassViews.allObjects makeObjectsPerformSelector:@selector(setNeedsLayout)];
+    }
+}
+
 %ctor {
     @autoreleasepool {
         LGCurrentGlassLevel = LGReadGlassLevel();
         LGGlassViews = [NSHashTable weakObjectsHashTable];
+        int rendererToken;
+        if (notify_register_dispatch(LGRendererStatusNotification, &rendererToken, dispatch_get_main_queue(), ^(int changedToken) {
+            LGReadLiveRendererStatus(changedToken);
+        }) == NOTIFY_STATUS_OK) {
+            LGReadLiveRendererStatus(rendererToken);
+        }
         int token;
         uint32_t status = notify_register_dispatch(LGGlassPreferencesChanged, &token, dispatch_get_main_queue(), ^(int changedToken) {
             CGFloat level = LGReadGlassLevel();
