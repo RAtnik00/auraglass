@@ -1,5 +1,6 @@
 #import <UIKit/UIKit.h>
 #import <Preferences/PSListController.h>
+#import <Preferences/PSSpecifier.h>
 #import <notify.h>
 #import "../GlassPreferences.h"
 
@@ -16,17 +17,24 @@
 }
 
 - (id)readPreferenceValue:(PSSpecifier *)specifier {
-    return @(round(LGReadGlassLevel() * 100.0));
+    NSString *key = [specifier propertyForKey:@"key"];
+    if (!key.length) {
+        return nil;
+    }
+    CFPreferencesAppSynchronize(LGGlassPreferencesDomain());
+    return @(round(LGReadGlassPreference((__bridge CFStringRef)key) * 100.0));
 }
 
 - (void)setPreferenceValue:(id)value specifier:(PSSpecifier *)specifier {
-    if (![value isKindOfClass:NSNumber.class]) {
+    NSString *property = [specifier propertyForKey:@"key"];
+    if (!property.length || ![value isKindOfClass:NSNumber.class]) {
         return;
     }
 
-    NSNumber *percent = @(round(LGNormalizeGlassLevel([value doubleValue]) * 100.0));
-    CFStringRef domain = CFSTR("io.github.ratnik00.liquidglass16");
-    CFPreferencesSetAppValue(CFSTR("GlassLevel"), (__bridge CFNumberRef)percent, domain);
+    CFStringRef key = (__bridge CFStringRef)property;
+    NSNumber *percent = @(round(LGNormalizeGlassPreference(key, [value doubleValue]) * 100.0));
+    CFStringRef domain = LGGlassPreferencesDomain();
+    CFPreferencesSetAppValue(key, (__bridge CFNumberRef)percent, domain);
     if (CFPreferencesAppSynchronize(domain)) {
         notify_post(LGGlassPreferencesChanged);
     }

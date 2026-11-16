@@ -394,15 +394,17 @@ static void LGShowDockGlass(UIView *background, CALayer *rim, CGFloat level, NSU
     }
 
     preview.opacity = 0.72 * level;
-    NSNumber *requestedLevel = @(level);
-    if (!background.window || [requestedLevel isEqual:objc_getAssociatedObject(background, &DockGlassKey)]) {
+    CGFloat tintAmount = level > 0.0 ? LGGlassTintAmount : 0.0;
+    NSArray *request = @[@(level), @(tintAmount)];
+    if (!background.window || [request isEqual:objc_getAssociatedObject(background, &DockGlassKey)]) {
         return;
     }
 
-    objc_setAssociatedObject(background, &DockGlassKey, requestedLevel, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(background, &DockGlassKey, request, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, attempt == 0 ? NSEC_PER_SEC / 4 : NSEC_PER_SEC / 2),
                    dispatch_get_main_queue(), ^{
-        if (LGCurrentGlassLevel != level || objc_getAssociatedObject(background, &DockGlassKey) != requestedLevel) {
+        if (LGCurrentGlassLevel != level || (level > 0.0 && LGGlassTintAmount != tintAmount) ||
+            objc_getAssociatedObject(background, &DockGlassKey) != request) {
             return;
         }
         if (!background.window || rim.superlayer != background.layer) {
@@ -432,8 +434,12 @@ static void LGShowDockGlass(UIView *background, CALayer *rim, CGFloat level, NSU
                     }
                     CGImageRelease(sample);
                 }
-                return LGCreateRefractedRoundedImage(source, crop, rim.cornerRadius * cropScale, level);
+                return LGCreateDiffusedRefraction(source, crop, rim.cornerRadius * cropScale, level,
+                                                  0.25 + 1.65 * tintAmount, 1.0);
             });
+        if (objc_getAssociatedObject(background, &DockGlassKey) != request) {
+            return;
+        }
         if (!image.CGImage) {
             objc_setAssociatedObject(background, &DockGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             if (attempt < 2) {
@@ -516,6 +522,7 @@ static void LGShowDockGlass(UIView *background, CALayer *rim, CGFloat level, NSU
     rim.cornerRadius = radius;
     rim.cornerCurve = curve;
     [rim updateForBounds:background.bounds radius:radius cornerCurve:curve level:0.72 * level];
+    [rim setMaterialTint:LGGlassTintColor(background, level)];
     LGUpdateDockFill(background, rim, level);
     BOOL live = LGUpdateLiveBackdrop(background.layer, rim, background.traitCollection, LGHostIdentifierDock,
                                      radius, curve, level);
@@ -939,7 +946,8 @@ static void LGApplyClockGlass(CSProminentTimeView *clock) {
     // SpringBoard composites the native clock through a vibrancy portal on iOS 16.
     fill.tintColor = LGClockFillColor(label, text);
     BOOL solid = level <= 0.0;
-    BOOL outsideVibrancy = LGPlaceClockFill(fill, label, hasNativeMask && !solid ? 0.0 : 1.0 - level, solid);
+    CGFloat fillOpacity = 1.0 - level + 0.52 * LGGlassTintOpacity(level);
+    BOOL outsideVibrancy = LGPlaceClockFill(fill, label, hasNativeMask && !solid ? 0.0 : fillOpacity, solid);
     if (solid) {
         UIWindow *window = fill.window;
         BOOL onScreen = window && CGRectIntersectsRect(window.bounds, [fill convertRect:fill.bounds toView:window]);
@@ -1229,6 +1237,7 @@ static void LGApplyFolderGlass(UIView *owner, UIView *background, CGFloat radius
     glass.surface.backgroundColor = LGFolderFill(surface, level).CGColor;
     [glass.edge updateForBounds:glass.surface.bounds radius:radius cornerCurve:glass.surface.cornerCurve
                          level:(surface == LGFolderSurfacePreview ? 0.72 : 1.0) * level];
+    [glass.edge setMaterialTint:LGGlassTintColor(owner, level)];
     if (!behindContent) {
         // Use the native folder background through the crossfade from preview to panel.
         LGUpdateFolderTint(glass, background, level);
@@ -1642,6 +1651,7 @@ static CGRect LGInsetFloatyFolderTitle(UITextField *title, CGRect bounds, CGRect
     _material.contentView.backgroundColor = [UIColor colorWithWhite:0.21
         alpha:0.55 * (1.0 - _glassLevel)];
     [_edge updateForBounds:bounds radius:radius cornerCurve:kCACornerCurveContinuous level:_glassLevel];
+    [_edge setMaterialTint:LGGlassTintColor(self, _glassLevel)];
     _edge.highlight.mask.borderWidth = MIN(1.5, shortSide * 0.10);
     _touchRim.frame = bounds;
     _touchRim.mask.frame = _touchRim.bounds;
@@ -1808,6 +1818,7 @@ static CGRect LGInsetFloatyFolderTitle(UITextField *title, CGRect bounds, CGRect
 @property (nonatomic) CGRect rect;
 @property (nonatomic) CGFloat radius;
 @property (nonatomic) CGFloat level;
+@property (nonatomic) CGFloat tint;
 @property (nonatomic) BOOL rendered;
 @property (nonatomic) CFTimeInterval failedAt;
 @end
@@ -1843,7 +1854,7 @@ static void LGUpdateMaterialWallpaper(UIView *owner, UIView *background, CGFloat
     LGMaterialWallpaperRequest *previous = objc_getAssociatedObject(owner, &LGMaterialWallpaperKey);
     BOOL sameGeometry = previous.background == background && previous.window == background.window &&
         CGRectEqualToRect(previous.rect, rect) && previous.radius == radius;
-    if (sameGeometry && previous.level == level &&
+    if (sameGeometry && previous.level == level && previous.tint == LGGlassTintAmount &&
         (previous.rendered || previous.failedAt == 0.0 || CACurrentMediaTime() - previous.failedAt < 1.0)) {
         return;
     }
@@ -1857,13 +1868,14 @@ static void LGUpdateMaterialWallpaper(UIView *owner, UIView *background, CGFloat
     request.rect = rect;
     request.radius = radius;
     request.level = level;
+    request.tint = LGGlassTintAmount;
     objc_setAssociatedObject(owner, &LGMaterialWallpaperKey, request, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     __weak UIView *weakOwner = owner;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 5), dispatch_get_main_queue(), ^{
         UIView *targetOwner = weakOwner;
         UIView *target = request.background;
         if (!targetOwner || objc_getAssociatedObject(targetOwner, &LGMaterialWallpaperKey) != request ||
-            LGCurrentGlassLevel != request.level) {
+            LGCurrentGlassLevel != request.level || LGGlassTintAmount != request.tint) {
             return;
         }
         if (!target || target.window != request.window || !CGRectEqualToRect(LGVisibleMaterialRect(target), request.rect)) {
@@ -1877,7 +1889,7 @@ static void LGUpdateMaterialWallpaper(UIView *owner, UIView *background, CGFloat
         UIImage *image = LGRenderWallpaper(target, surfaceName, scale,
             ^CGImageRef(CGImageRef source, CGRect crop, CGFloat cropScale) {
                 CGFloat shortSide = MIN(CGRectGetWidth(crop), CGRectGetHeight(crop));
-                CGFloat sigma = MIN(3.5, 0.066 * shortSide);
+                CGFloat sigma = MIN(3.5, 0.066 * shortSide) * (0.75 + 0.72 * request.tint);
                 return LGCreateDiffusedRefraction(source, crop, request.radius * cropScale,
                                                    request.level, sigma, centerOpacity);
             }, YES, homeWallpaper);
@@ -1916,7 +1928,7 @@ static BOOL LGMaterialIsOnCoverSheet(UIView *view) {
     return NO;
 }
 
-static void LGStyleSystemChrome(UIView *owner, UIView *background, CGFloat fallbackRadius) {
+static void LGStyleSystemChrome(UIView *owner, UIView *background, CGFloat fallbackRadius, BOOL aboveNativeFill = NO) {
     if (owner.window) {
         [LGGlassViews addObject:owner];
     }
@@ -1933,7 +1945,7 @@ static void LGStyleSystemChrome(UIView *owner, UIView *background, CGFloat fallb
         radius = fallbackRadius > 0.0 ? fallbackRadius : MIN(CGRectGetWidth(surface.bounds), CGRectGetHeight(surface.bounds)) * 0.5;
     }
     // When the system exposes no separate material, keep the native fill and add only an edge.
-    LGApplyMaterial(owner, surface, radius, LGCurrentGlassLevel, !hasBackground);
+    LGApplyMaterial(owner, surface, radius, LGCurrentGlassLevel, !hasBackground, aboveNativeFill);
 }
 
 static char LGSearchPressObserverKey;
@@ -1976,6 +1988,7 @@ static BOOL LGUpdateSearchPressGlass(UIView *pill, UIView *background) {
     }
     glass.frame = host.bounds;
     glass.glassLevel = LGCurrentGlassLevel;
+    [glass setNeedsLayout];
     return YES;
 }
 
@@ -2072,8 +2085,8 @@ static BOOL LGUpdateSearchPressGlass(UIView *pill, UIView *background) {
 
 - (void)layoutSubviews {
     %orig;
-    // This class owns the background only. Keep the rim above its material sublayers.
-    LGStyleSystemChrome(self, nil, 22.0);
+    // This class owns the background only. Keep tint and rim above its material sublayers.
+    LGStyleSystemChrome(self, self, 22.0, YES);
 }
 
 %end
@@ -2231,7 +2244,9 @@ static void LGReadLiveRendererStatus(int token) {
 
 %ctor {
     @autoreleasepool {
-        LGCurrentGlassLevel = LGReadGlassLevel();
+        CFPreferencesAppSynchronize(LGGlassPreferencesDomain());
+        LGCurrentGlassLevel = LGReadGlassPreference(CFSTR("GlassLevel"));
+        LGGlassTintAmount = LGReadGlassPreference(CFSTR("GlassTint"));
         LGGlassViews = [NSHashTable weakObjectsHashTable];
         int rendererToken;
         if (notify_register_dispatch(LGRendererStatusNotification, &rendererToken, dispatch_get_main_queue(), ^(int changedToken) {
@@ -2241,13 +2256,16 @@ static void LGReadLiveRendererStatus(int token) {
         }
         int token;
         uint32_t status = notify_register_dispatch(LGGlassPreferencesChanged, &token, dispatch_get_main_queue(), ^(int changedToken) {
-            CGFloat level = LGReadGlassLevel();
-            if (level == LGCurrentGlassLevel) {
+            CFPreferencesAppSynchronize(LGGlassPreferencesDomain());
+            CGFloat level = LGReadGlassPreference(CFSTR("GlassLevel"));
+            CGFloat tint = LGReadGlassPreference(CFSTR("GlassTint"));
+            if (level == LGCurrentGlassLevel && tint == LGGlassTintAmount) {
                 return;
             }
 
             LGCurrentGlassLevel = level;
-            NSLog(@"[LiquidGlass16] Glass level: %.0f", level * 100.0);
+            LGGlassTintAmount = tint;
+            NSLog(@"[LiquidGlass16] Glass level: %.0f tint: %.0f", level * 100.0, tint * 100.0);
             [LGGlassViews.allObjects makeObjectsPerformSelector:@selector(setNeedsLayout)];
         });
         [NSNotificationCenter.defaultCenter addObserverForName:UIAccessibilityReduceTransparencyStatusDidChangeNotification

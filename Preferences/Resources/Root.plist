@@ -12,7 +12,7 @@
             <key>label</key>
             <string>Уровень стекла</string>
             <key>footerText</key>
-            <string>0 — максимальная тонировка. 100 — прозрачное стекло. Уровень применяется к системному интерфейсу SpringBoard.</string>
+            <string>0 — монолит. 100 — максимальный эффект стекла.</string>
         </dict>
         <dict>
             <key>cell</key>
@@ -29,6 +29,32 @@
             <real>100</real>
             <key>default</key>
             <real>100</real>
+            <key>showValue</key>
+            <true/>
+        </dict>
+        <dict>
+            <key>cell</key>
+            <string>PSGroupCell</string>
+            <key>label</key>
+            <string>Тонировка</string>
+            <key>footerText</key>
+            <string>От прозрачного до тонированного стекла. Преломление сохраняется при любой тонировке.</string>
+        </dict>
+        <dict>
+            <key>cell</key>
+            <string>PSSliderCell</string>
+            <key>label</key>
+            <string>Тонировка</string>
+            <key>defaults</key>
+            <string>io.github.ratnik00.liquidglass16</string>
+            <key>key</key>
+            <string>GlassTint</string>
+            <key>min</key>
+            <real>0</real>
+            <key>max</key>
+            <real>100</real>
+            <key>default</key>
+            <real>35</real>
             <key>showValue</key>
             <true/>
         </dict>

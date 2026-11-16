@@ -1,23 +1,42 @@
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
+#import "GlassPreferences.h"
 
 static char LGMaterialLayerKey;
+static CGFloat LGGlassTintAmount = LGDefaultGlassTintPercent / 100.0;
+
+static CGFloat LGGlassTintOpacity(CGFloat level) {
+    CGFloat tint = LGGlassTintAmount;
+    CGFloat blend = tint * tint * (3.0 - 2.0 * tint);
+    return level * (0.025 + 0.42 * blend);
+}
+
+static UIColor *LGGlassTintColor(UIView *view, CGFloat level) {
+    UIColor *color = [UIColor.systemBackgroundColor resolvedColorWithTraitCollection:view.traitCollection];
+    return [color colorWithAlphaComponent:LGGlassTintOpacity(level)];
+}
 
 @interface LGGlassEdge : CALayer
 @property (nonatomic, strong, readonly) CAGradientLayer *bevel;
 @property (nonatomic, strong, readonly) CAGradientLayer *highlight;
 - (void)updateForBounds:(CGRect)bounds radius:(CGFloat)radius
            cornerCurve:(CALayerCornerCurve)cornerCurve level:(CGFloat)level;
+- (void)setMaterialTint:(UIColor *)color;
 @end
 
-@implementation LGGlassEdge
+@implementation LGGlassEdge {
+    CALayer *_materialTint;
+}
 
 - (instancetype)init {
     self = [super init];
     if (!self) {
         return nil;
     }
+
+    _materialTint = [CALayer layer];
+    [self addSublayer:_materialTint];
 
     _bevel = [CAGradientLayer layer];
     _bevel.startPoint = CGPointMake(0.03, 0.0);
@@ -26,7 +45,7 @@ static char LGMaterialLayerKey;
         (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.36].CGColor,
         (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.05].CGColor,
         (__bridge id)[UIColor colorWithWhite:0.0 alpha:0.26].CGColor,
-        (__bridge id)[UIColor colorWithWhite:0.0 alpha:0.43].CGColor,
+        (__bridge id)[UIColor colorWithWhite:0.0 alpha:0.57].CGColor,
         (__bridge id)[UIColor colorWithWhite:0.0 alpha:0.08].CGColor,
     ];
     _bevel.locations = @[@0.0, @0.30, @0.54, @0.77, @1.0];
@@ -45,10 +64,10 @@ static char LGMaterialLayerKey;
     _highlight.startPoint = CGPointMake(0.02, 0.10);
     _highlight.endPoint = CGPointMake(0.96, 0.94);
     _highlight.colors = @[
-        (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.76].CGColor,
+        (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.88].CGColor,
         (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.29].CGColor,
         (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.09].CGColor,
-        (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.55].CGColor,
+        (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.70].CGColor,
     ];
     _highlight.locations = @[@0.0, @0.22, @0.56, @1.0];
     _highlight.mask = [CALayer layer];
@@ -60,7 +79,11 @@ static char LGMaterialLayerKey;
 - (void)updateForBounds:(CGRect)bounds radius:(CGFloat)radius
            cornerCurve:(CALayerCornerCurve)cornerCurve level:(CGFloat)level {
     self.frame = bounds;
-    self.opacity = level;
+    _materialTint.frame = self.bounds;
+    _materialTint.cornerRadius = radius;
+    _materialTint.cornerCurve = cornerCurve;
+    self.bevel.opacity = level;
+    self.highlight.opacity = level;
 
     CGFloat shortSide = MIN(CGRectGetWidth(bounds), CGRectGetHeight(bounds));
     CGFloat inset = MIN(0.65, shortSide * 0.04);
@@ -83,12 +106,11 @@ static char LGMaterialLayerKey;
     self.highlight.mask.borderWidth = MIN(0.84, shortSide * 0.10);
 }
 
-@end
-
-static UIColor *LGMaterialTint(UIView *owner, CGFloat level) {
-    UIColor *tint = [UIColor.systemBackgroundColor resolvedColorWithTraitCollection:owner.traitCollection];
-    return [tint colorWithAlphaComponent:0.12 + 0.32 * (1.0 - level)];
+- (void)setMaterialTint:(UIColor *)color {
+    _materialTint.backgroundColor = color.CGColor;
 }
+
+@end
 
 static UIView *LGMaterialBackground(UIView *view, CGSize reference, NSUInteger depth) {
     Class materialClass = NSClassFromString(@"MTMaterialView");
@@ -116,7 +138,8 @@ static void LGRemoveMaterial(UIView *owner) {
     }
 }
 
-static void LGApplyMaterial(UIView *owner, UIView *background, CGFloat radius, CGFloat level, BOOL outlineOnly = NO) {
+static void LGApplyMaterial(UIView *owner, UIView *background, CGFloat radius, CGFloat level,
+                            BOOL outlineOnly = NO, BOOL aboveNativeFill = NO) {
     if (!background || !owner.window || owner.hidden || background.hidden || CGRectIsEmpty(background.bounds) ||
         (background != owner && ![background isDescendantOfView:owner])) {
         LGRemoveMaterial(owner);
@@ -145,8 +168,9 @@ static void LGApplyMaterial(UIView *owner, UIView *background, CGFloat radius, C
     surface.frame = host.bounds;
     surface.cornerRadius = MIN(radius, MIN(CGRectGetWidth(host.bounds), CGRectGetHeight(host.bounds)) * 0.5);
     surface.cornerCurve = kCACornerCurveContinuous;
-    surface.zPosition = outlineOnly ? 1.0 : 0.0;
-    surface.backgroundColor = outlineOnly ? nil : LGMaterialTint(owner, level).CGColor;
+    surface.zPosition = outlineOnly || aboveNativeFill ? 1.0 : 0.0;
+    UIColor *solid = [UIColor.systemBackgroundColor resolvedColorWithTraitCollection:owner.traitCollection];
+    surface.backgroundColor = outlineOnly ? nil : [solid colorWithAlphaComponent:0.44 * (1.0 - level)].CGColor;
     surface.borderWidth = outlineOnly ? 0.0 : (radius > 0.0 ? 0.65 : 0.5);
 
     CALayer *refraction = surface.sublayers.firstObject;
@@ -156,6 +180,7 @@ static void LGApplyMaterial(UIView *owner, UIView *background, CGFloat radius, C
     LGGlassEdge *edge = (LGGlassEdge *)surface.sublayers.lastObject;
     CGFloat edgeLevel = outlineOnly ? 0.78 * level : (radius > 0.0 ? 1.0 : 0.45) * (0.25 + 0.75 * level);
     [edge updateForBounds:surface.bounds radius:surface.cornerRadius cornerCurve:surface.cornerCurve level:edgeLevel];
+    [edge setMaterialTint:outlineOnly ? nil : LGGlassTintColor(owner, level)];
     [CATransaction commit];
 }
 

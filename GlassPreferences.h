@@ -2,21 +2,28 @@
 #include <math.h>
 
 static const char LGGlassPreferencesChanged[] = "io.github.ratnik00.liquidglass16/preferences.changed";
+static const double LGDefaultGlassTintPercent = 35.0;
 
-static inline double LGNormalizeGlassLevel(double percent) {
-    return isfinite(percent) ? fmax(0.0, fmin(percent, 100.0)) / 100.0 : 1.0;
+static inline CFStringRef LGGlassPreferencesDomain(void) {
+    return CFSTR("io.github.ratnik00.liquidglass16");
 }
 
-static inline double LGReadGlassLevel(void) {
-    CFStringRef domain = CFSTR("io.github.ratnik00.liquidglass16");
-    CFPreferencesAppSynchronize(domain);
-    CFPropertyListRef preference = CFPreferencesCopyAppValue(CFSTR("GlassLevel"), domain);
-    double percent = 100.0;
+static inline double LGGlassPreferenceDefault(CFStringRef key) {
+    return CFEqual(key, CFSTR("GlassTint")) ? LGDefaultGlassTintPercent : 100.0;
+}
+
+static inline double LGNormalizeGlassPreference(CFStringRef key, double percent) {
+    return isfinite(percent) ? fmax(0.0, fmin(percent, 100.0)) / 100.0 : LGGlassPreferenceDefault(key) / 100.0;
+}
+
+static inline double LGReadGlassPreference(CFStringRef key) {
+    CFPropertyListRef preference = CFPreferencesCopyAppValue(key, LGGlassPreferencesDomain());
+    double percent = LGGlassPreferenceDefault(key);
     if (preference) {
         if (CFGetTypeID(preference) == CFNumberGetTypeID()) {
             CFNumberGetValue((CFNumberRef)preference, kCFNumberDoubleType, &percent);
         }
         CFRelease(preference);
     }
-    return LGNormalizeGlassLevel(percent);
+    return LGNormalizeGlassPreference(key, percent);
 }
