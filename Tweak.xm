@@ -84,13 +84,16 @@ static BOOL LGWallpaperCropHasCoverage(CGImageRef image) {
     return YES;
 }
 
-static UIView *LGViewFromIvar(id owner, const char *name) {
+static id LGObjectFromIvar(id owner, const char *name) {
     Ivar ivar = class_getInstanceVariable([owner class], name);
     if (!ivar || ivar_getTypeEncoding(ivar)[0] != '@') {
         return nil;
     }
+    return object_getIvar(owner, ivar);
+}
 
-    id view = object_getIvar(owner, ivar);
+static UIView *LGViewFromIvar(id owner, const char *name) {
+    id view = LGObjectFromIvar(owner, name);
     return [view isKindOfClass:[UIView class]] ? view : nil;
 }
 
@@ -1549,9 +1552,14 @@ static CGRect LGInsetFloatyFolderTitle(UITextField *title, CGRect bounds, CGRect
 @interface NCNotificationShortLookView : UIView @end
 @interface NCExpandedPlatterView : UIView @end
 @interface CCUIContentModuleBackgroundView : UIView @end
+@interface CCUIContentModuleContainerView : UIView @end
+@interface CCUIContentModuleContentContainerView : UIView @end
 @interface CCUIContinuousSliderView : UIView @end
+@interface CCUIButtonModuleView : UIView @end
+@interface CCUIMenuModuleViewController : UIViewController @end
 @interface MRUContinuousSliderView : UIView @end
 @interface MRUControlCenterButton : UIView @end
+@interface MRUControlCenterView : UIView @end
 @interface SBElasticSliderMaterialWrapperView : UIView @end
 @interface SBHAddWidgetButton : UIView @end
 @interface SBHEditingDoneButton : UIView @end
@@ -1737,6 +1745,92 @@ static void LGStyleSystemChrome(UIView *owner, UIView *background, CGFloat fallb
     }
 }
 
+@interface LGControlCenterClip : NSObject
+@property (nonatomic, weak) CALayer *target;
+@property (nonatomic, strong) CALayer *mask;
+@end
+
+@implementation LGControlCenterClip
+@end
+
+static char LGControlCenterClipKey;
+
+static BOOL LGSetControlCenterClip(UIView *owner, CALayer *target, CGFloat radius) {
+    LGControlCenterClip *clip = objc_getAssociatedObject(owner, &LGControlCenterClipKey);
+    if (clip && (!target || clip.target != target)) {
+        if (clip.target.mask == clip.mask) {
+            clip.target.mask = nil;
+        }
+        objc_setAssociatedObject(owner, &LGControlCenterClipKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        clip = nil;
+    }
+    if (!target || (target.mask && target.mask != clip.mask)) {
+        return NO;
+    }
+    if (!clip) {
+        clip = [LGControlCenterClip new];
+        clip.target = target;
+        clip.mask = [CALayer layer];
+        clip.mask.backgroundColor = UIColor.whiteColor.CGColor;
+        objc_setAssociatedObject(owner, &LGControlCenterClipKey, clip, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    clip.mask.frame = target.bounds;
+    clip.mask.cornerRadius = radius;
+    clip.mask.cornerCurve = kCACornerCurveContinuous;
+    if (target.mask != clip.mask) {
+        target.mask = clip.mask;
+    }
+    return YES;
+}
+
+static void LGStyleControlCenter(UIView *owner, UIView *background, BOOL clipControl = NO, BOOL outlineFallback = NO) {
+    if (owner.window) {
+        [LGGlassViews addObject:owner];
+    }
+    CGFloat level = UIAccessibilityIsReduceTransparencyEnabled() ? 0.0 : LGCurrentGlassLevel;
+    BOOL hasBackground = !background.hidden && background.alpha >= 0.01 &&
+        !CGRectIsEmpty(background.bounds) && [background isDescendantOfView:owner];
+    BOOL visible = level > 0.0 && owner.window && !owner.hidden && !CGRectIsEmpty(owner.bounds) &&
+        (hasBackground || outlineFallback);
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    if (!visible) {
+        LGSetControlCenterClip(owner, nil, 0.0);
+        LGRemoveMaterial(owner);
+        [CATransaction commit];
+        return;
+    }
+
+    UIView *clipView = clipControl ? owner : background;
+    CGFloat shortSide = MIN(CGRectGetWidth(clipView.bounds), CGRectGetHeight(clipView.bounds));
+    CGRect windowBounds = owner.window.bounds;
+    CGFloat compactLimit = MIN(CGRectGetWidth(windowBounds), CGRectGetHeight(windowBounds)) * 0.27;
+    CGFloat radius = shortSide <= compactLimit
+        ? shortSide * 0.5 : MAX(background.layer.cornerRadius, MIN(36.0, shortSide * 0.21));
+    if (!LGSetControlCenterClip(owner, clipView.layer, radius)) {
+        radius = background.layer.cornerRadius ?: owner.layer.cornerRadius;
+    }
+    LGApplyMaterial(owner, hasBackground ? background : owner, radius, level, !hasBackground, YES);
+    if (hasBackground) {
+        LGUpdateSystemBackdrop(owner, LGHostIdentifierControlCenter);
+    } else {
+        LGRemoveLiveBackdrop(objc_getAssociatedObject(owner, &LGMaterialLayerKey));
+    }
+
+    CALayer *glass = objc_getAssociatedObject(owner, &LGMaterialLayerKey);
+    LGGlassEdge *edge = (LGGlassEdge *)glass.sublayers.lastObject;
+    // Put the highlight above a dark inner edge, with a light fill over the native tint.
+    glass.borderColor = [UIColor colorWithWhite:0.0 alpha:0.28 * level].CGColor;
+    glass.borderWidth = 0.45;
+    edge.bevel.opacity *= shortSide <= compactLimit ? 0.70 : 0.90;
+    edge.highlight.mask.borderWidth = 0.95;
+    BOOL dark = owner.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
+    CGFloat tintWhite = dark ? 1.0 - 0.82 * LGGlassTintAmount : 1.0;
+    CGFloat tintOpacity = level * (0.17 + 0.20 * LGGlassTintAmount);
+    [edge setMaterialTint:hasBackground ? [UIColor colorWithWhite:tintWhite alpha:tintOpacity] : nil];
+    [CATransaction commit];
+}
+
 %hook SBHSearchTextField
 
 - (void)layoutSubviews {
@@ -1791,8 +1885,71 @@ static void LGStyleSystemChrome(UIView *owner, UIView *background, CGFloat fallb
 
 - (void)layoutSubviews {
     %orig;
-    // This class owns the background only. Keep tint and rim above its material sublayers.
-    LGStyleSystemChrome(self, self, 22.0, LGHostIdentifierControlCenter, YES);
+    LGStyleControlCenter(self, self);
+}
+
+%end
+
+%hook CCUIContentModuleContainerView
+
+- (void)layoutSubviews {
+    %orig;
+    id identifier = LGObjectFromIvar(self, "_moduleIdentifier");
+    BOOL isFocus = [identifier isKindOfClass:NSString.class] &&
+        [identifier localizedCaseInsensitiveContainsString:@"focusui"];
+    CGRect windowBounds = self.window.bounds;
+    CGFloat compactLimit = MIN(CGRectGetWidth(windowBounds), CGRectGetHeight(windowBounds)) * 0.27;
+    CGSize size = self.bounds.size;
+    if (!isFocus || MIN(size.width, size.height) > compactLimit) {
+        LGSetControlCenterClip(self, nil, 0.0);
+        LGRemoveMaterial(self);
+        return;
+    }
+    UIView *background = LGMaterialBackground(self, size, 4);
+    LGStyleControlCenter(self, background, YES, YES);
+}
+
+%end
+
+%hook CCUIContentModuleContentContainerView
+
+- (void)layoutSubviews {
+    %orig;
+    UIView *background = LGViewFromIvar(self, "_moduleMaterialView");
+    if ([background isKindOfClass:NSClassFromString(@"CCUIContentModuleBackgroundView")]) {
+        background = nil;
+    }
+    LGStyleControlCenter(self, background);
+}
+
+%end
+
+%hook CCUIButtonModuleView
+
+- (void)layoutSubviews {
+    %orig;
+    UIView *fill = LGViewFromIvar(self, "_highlightedBackgroundView");
+    if (self.window) {
+        [LGGlassViews addObject:self];
+    }
+    CGSize size = fill.bounds.size;
+    BOOL round = self.window && LGCurrentGlassLevel > 0.0 && !UIAccessibilityIsReduceTransparencyEnabled() &&
+        !fill.hidden && [fill isDescendantOfView:self] &&
+        fabs(size.width - self.bounds.size.width) < 1.0 && fabs(size.height - self.bounds.size.height) < 1.0;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    // The active fill covers the compact module while a control is highlighted.
+    LGSetControlCenterClip(self, round ? fill.layer : nil, MIN(size.width, size.height) * 0.5);
+    [CATransaction commit];
+}
+
+%end
+
+%hook CCUIMenuModuleViewController
+
+- (void)viewDidLayoutSubviews {
+    %orig;
+    LGStyleControlCenter(self.view, LGViewFromIvar(self, "_platterMaterialView"));
 }
 
 %end
@@ -1812,7 +1969,7 @@ static void LGStyleSystemChrome(UIView *owner, UIView *background, CGFloat fallb
 - (void)layoutSubviews {
     %orig;
     UIView *background = LGViewFromIvar(self, "_backgroundView");
-    LGStyleSystemChrome(self, background, 0.0, LGHostIdentifierControlCenter);
+    LGStyleControlCenter(self, background, YES);
 }
 
 %end
@@ -1821,7 +1978,7 @@ static void LGStyleSystemChrome(UIView *owner, UIView *background, CGFloat fallb
 
 - (void)layoutSubviews {
     %orig;
-    LGStyleSystemChrome(self, LGViewFromIvar(self, "_materialView"), 0.0, LGHostIdentifierControlCenter);
+    LGStyleControlCenter(self, LGViewFromIvar(self, "_materialView"), YES);
 }
 
 %end
@@ -1830,7 +1987,16 @@ static void LGStyleSystemChrome(UIView *owner, UIView *background, CGFloat fallb
 
 - (void)layoutSubviews {
     %orig;
-    LGStyleSystemChrome(self, LGViewFromIvar(self, "_backgroundView"), 0.0, LGHostIdentifierControlCenter);
+    LGStyleControlCenter(self, LGViewFromIvar(self, "_backgroundView"));
+}
+
+%end
+
+%hook MRUControlCenterView
+
+- (void)layoutSubviews {
+    %orig;
+    LGStyleControlCenter(self, LGViewFromIvar(self, "_materialView"));
 }
 
 %end
@@ -1897,7 +2063,7 @@ static void LGStyleSystemChrome(UIView *owner, UIView *background, CGFloat fallb
             background = candidate;
         }
     }
-    LGStyleSystemChrome(self, background, 0.0, LGHostIdentifierControlCenter);
+    LGStyleControlCenter(self, background);
 }
 
 %end
