@@ -1,4 +1,5 @@
 #import <CoreGraphics/CoreGraphics.h>
+#include <dispatch/dispatch.h>
 #include <math.h>
 #include <stdint.h>
 
@@ -41,7 +42,54 @@ static CGFloat LGSmoothStep(CGFloat t) {
     return t * t * (3.0 - 2.0 * t);
 }
 
-static CGPoint LGRefractedPoint(CGPoint point, const LGRoundedLens &lens, CGFloat *edgeWeight) {
+// The convex bevel profile, normalized ray displacement, and Fresnel falloff
+// are adapted from dylv and contributors' Liquid (Gl)ass 0.1.0b (GPL-3.0).
+// https://github.com/winaviation-tweaks/liquidass/blob/0.1.0b/LiquidAssBackboardd/Tweak.mm
+struct LGBevelSample {
+    CGFloat displacement;
+    CGFloat reflection;
+};
+
+static constexpr size_t LGBevelIntervals = 64;
+static constexpr CGFloat LGGlassRefractiveIndex = 1.62;
+
+static CGFloat LGConvexBevelHeight(CGFloat depth) {
+    CGFloat inverse = 1.0 - depth;
+    return pow(1.0 - inverse * inverse * inverse * inverse, 0.25);
+}
+
+static CGFloat LGTraceBevelRay(CGFloat depth) {
+    CGFloat clamped = fmin(fmax(depth, 0.05), 0.95);
+    CGFloat height = LGConvexBevelHeight(clamped);
+    CGFloat slope = (LGConvexBevelHeight(clamped + 0.001) - height) / 0.001;
+    CGFloat cosine = 1.0 / hypot(1.0, slope);
+    CGFloat eta = 1.0 / LGGlassRefractiveIndex;
+    CGFloat bend = eta * cosine + sqrt(1.0 - eta * eta * (1.0 - cosine * cosine));
+    return bend * slope * cosine * (height + 0.28) / (eta + bend * cosine);
+}
+
+static const LGBevelSample *LGBevelProfile() {
+    static LGBevelSample profile[LGBevelIntervals + 1];
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        CGFloat peak = LGTraceBevelRay(0.05);
+        CGFloat reflectance = (LGGlassRefractiveIndex - 1.0) / (LGGlassRefractiveIndex + 1.0);
+        reflectance *= reflectance;
+        for (size_t index = 0; index <= LGBevelIntervals; ++index) {
+            CGFloat depth = (CGFloat)index / LGBevelIntervals;
+            CGFloat clamped = fmin(fmax(depth, 0.02), 0.98);
+            CGFloat slope = (LGConvexBevelHeight(clamped + 0.001) - LGConvexBevelHeight(clamped - 0.001)) / 0.002;
+            CGFloat cosine = 1.0 / hypot(1.0, slope);
+            CGFloat fresnel = reflectance + (1.0 - reflectance) * pow(1.0 - cosine, 5.0);
+            CGFloat fade = 1.0 - LGSmoothStep(depth);
+            profile[index] = {fmin(LGTraceBevelRay(depth) / peak, 1.0) * fade, fresnel * fade};
+        }
+    });
+    return profile;
+}
+
+static CGPoint LGRefractedPoint(CGPoint point, const LGRoundedLens &lens, const LGBevelSample *profile,
+                                CGFloat *edgeWeight, CGFloat *reflection) {
     CGFloat x = point.x - lens.center.x;
     CGFloat y = point.y - lens.center.y;
     CGFloat qx = fabs(x) - lens.innerHalfWidth;
@@ -52,14 +100,19 @@ static CGPoint LGRefractedPoint(CGPoint point, const LGRoundedLens &lens, CGFloa
     CGFloat distance = outside + fmin(fmax(qx, qy), 0.0) - lens.radius;
     if (distance <= -lens.edgeWidth) {
         *edgeWeight = 0.0;
+        *reflection = 0.0;
         return point;
     }
 
     CGFloat depth = fmax(-distance / lens.edgeWidth, 0.0);
     *edgeWeight = 1.0 - LGSmoothStep(depth);
-    // The strongest bend is inside the bevel, where bright background contours remain visible.
-    CGFloat surfaceSlope = 0.64 + 0.36 * LGSmoothStep(fmin(depth / 0.28, 1.0));
-    CGFloat displacement = lens.maxShift * surfaceSlope * *edgeWeight;
+    CGFloat position = depth * LGBevelIntervals;
+    size_t index = position < LGBevelIntervals ? (size_t)position : LGBevelIntervals - 1;
+    CGFloat blend = position - index;
+    const LGBevelSample first = profile[index];
+    const LGBevelSample second = profile[index + 1];
+    CGFloat displacement = lens.maxShift * (first.displacement + (second.displacement - first.displacement) * blend);
+    *reflection = first.reflection + (second.reflection - first.reflection) * blend;
     CGFloat nx = outside > 0.0 ? ox / outside : (qx > qy ? 1.0 : 0.0);
     CGFloat ny = outside > 0.0 ? oy / outside : (qx > qy ? 0.0 : 1.0);
     return CGPointMake(point.x + copysign(nx, x) * displacement,
@@ -108,14 +161,38 @@ static CGImageRef LGCreateRefractedRoundedImage(CGImageRef source, CGRect rect, 
     size_t inputStride = CGBitmapContextGetBytesPerRow(input);
     size_t outputStride = CGBitmapContextGetBytesPerRow(output);
     LGRoundedLens lens = LGMakeRoundedLens(rect, cornerRadius, level);
+    const LGBevelSample *profile = LGBevelProfile();
 
     for (size_t y = 0; y < height; ++y) {
         for (size_t x = 0; x < width; ++x) {
             CGPoint point = CGPointMake(rect.origin.x + x + 0.5, rect.origin.y + y + 0.5);
             CGFloat edgeWeight;
-            CGPoint sample = LGRefractedPoint(point, lens, &edgeWeight);
+            CGFloat reflection;
+            CGPoint sample = LGRefractedPoint(point, lens, profile, &edgeWeight, &reflection);
             uint8_t *pixel = pixels + y * outputStride + x * 4;
             LGSamplePixel(sourcePixels, inputStride, sourceWidth, sourceHeight, sample, pixel);
+            if (edgeWeight > 0.0 && level > 0.0 && pixel[3] == UINT8_MAX) {
+                // Separate the red and blue samples only near the bevel, where the ray bends.
+                CGFloat spread = 0.09 * level;
+                CGPoint delta = CGPointMake((sample.x - point.x) * spread, (sample.y - point.y) * spread);
+                if (fabs(delta.x) + fabs(delta.y) >= 0.035) {
+                    uint8_t channelSample[4];
+                    LGSamplePixel(sourcePixels, inputStride, sourceWidth, sourceHeight,
+                                  CGPointMake(sample.x + delta.x, sample.y + delta.y), channelSample);
+                    if (channelSample[3] == UINT8_MAX) {
+                        pixel[0] = channelSample[0];
+                    }
+                    LGSamplePixel(sourcePixels, inputStride, sourceWidth, sourceHeight,
+                                  CGPointMake(sample.x - delta.x, sample.y - delta.y), channelSample);
+                    if (channelSample[3] == UINT8_MAX) {
+                        pixel[2] = channelSample[2];
+                    }
+                }
+                CGFloat glare = 0.34 * level * reflection;
+                for (size_t channel = 0; channel < 3; ++channel) {
+                    pixel[channel] = (uint8_t)lround(pixel[channel] + (UINT8_MAX - pixel[channel]) * glare);
+                }
+            }
             if (centerOpacity < 1.0) {
                 // Fade the wallpaper into the native blur toward the center.
                 CGFloat opacity = centerOpacity + (1.0 - centerOpacity) * edgeWeight;

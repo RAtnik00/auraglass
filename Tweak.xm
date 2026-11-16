@@ -493,22 +493,9 @@ static void LGShowDockGlass(UIView *background, CALayer *rim, CGFloat level, NSU
         return;
     }
 
-    CAGradientLayer *rim = objc_getAssociatedObject(background, &DockRimKey);
+    LGGlassEdge *rim = objc_getAssociatedObject(background, &DockRimKey);
     if (!rim) {
-        rim = [CAGradientLayer layer];
-        rim.startPoint = CGPointMake(0.15, 0.0);
-        rim.endPoint = CGPointMake(0.85, 1.0);
-        rim.colors = @[
-            (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.28].CGColor,
-            (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.06].CGColor,
-            (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.18].CGColor
-        ];
-        rim.locations = @[@0.0, @0.52, @1.0];
-
-        CALayer *outline = [CALayer layer];
-        outline.borderWidth = 0.75;
-        outline.borderColor = UIColor.whiteColor.CGColor;
-        rim.mask = outline;
+        rim = [LGGlassEdge layer];
         objc_setAssociatedObject(background, &DockRimKey, rim, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 
@@ -519,20 +506,15 @@ static void LGShowDockGlass(UIView *background, CALayer *rim, CGFloat level, NSU
         [background.layer addSublayer:rim];
     }
 
-    rim.frame = background.bounds;
     CGFloat radius = background.layer.cornerRadius;
-    if (radius > 0.0) {
-        rim.cornerRadius = radius;
-        rim.cornerCurve = background.layer.cornerCurve;
-    } else {
-        rim.cornerRadius = MIN(CGRectGetWidth(rim.bounds), CGRectGetHeight(rim.bounds)) * 0.32;
-        rim.cornerCurve = kCACornerCurveContinuous;
+    CALayerCornerCurve curve = background.layer.cornerCurve;
+    if (radius <= 0.0) {
+        radius = MIN(CGRectGetWidth(background.bounds), CGRectGetHeight(background.bounds)) * 0.32;
+        curve = kCACornerCurveContinuous;
     }
-
-    rim.mask.frame = rim.bounds;
-    rim.mask.cornerRadius = rim.cornerRadius;
-    rim.mask.cornerCurve = rim.cornerCurve;
-    rim.opacity = level;
+    rim.cornerRadius = radius;
+    rim.cornerCurve = curve;
+    [rim updateForBounds:background.bounds radius:radius cornerCurve:curve level:0.72 * level];
     LGUpdateDockFill(background, rim, level);
 
     [CATransaction commit];
@@ -2077,8 +2059,8 @@ static BOOL LGUpdateSearchPressGlass(UIView *pill, UIView *background) {
 
 - (void)layoutSubviews {
     %orig;
-    UIView *background = LGMaterialBackground(self, self.bounds.size, 2);
-    LGStyleSpringBoardMaterial(self, background ?: self, 22.0);
+    // This class owns the background only. Keep the rim above its material sublayers.
+    LGStyleSystemChrome(self, nil, 22.0);
 }
 
 %end
