@@ -84,16 +84,12 @@ static BOOL LGWallpaperCropHasCoverage(CGImageRef image) {
     return YES;
 }
 
-static id LGObjectFromIvar(id owner, const char *name) {
+static UIView *LGViewFromIvar(id owner, const char *name) {
     Ivar ivar = class_getInstanceVariable([owner class], name);
     if (!ivar || ivar_getTypeEncoding(ivar)[0] != '@') {
         return nil;
     }
-    return object_getIvar(owner, ivar);
-}
-
-static UIView *LGViewFromIvar(id owner, const char *name) {
-    id view = LGObjectFromIvar(owner, name);
+    id view = object_getIvar(owner, ivar);
     return [view isKindOfClass:[UIView class]] ? view : nil;
 }
 
@@ -1552,7 +1548,6 @@ static CGRect LGInsetFloatyFolderTitle(UITextField *title, CGRect bounds, CGRect
 @interface NCNotificationShortLookView : UIView @end
 @interface NCExpandedPlatterView : UIView @end
 @interface CCUIContentModuleBackgroundView : UIView @end
-@interface CCUIContentModuleContainerView : UIView @end
 @interface CCUIContentModuleContentContainerView : UIView @end
 @interface CCUIContinuousSliderView : UIView @end
 @interface CCUIButtonModuleView : UIView @end
@@ -1822,7 +1817,7 @@ static BOOL LGSetControlCenterClip(UIView *owner, CALayer *target, CGFloat radiu
     return YES;
 }
 
-enum class LGControlCenterStyle { Plate, Slider, Focus, ActiveFill };
+enum class LGControlCenterStyle { Plate, Slider, ActiveFill };
 
 static void LGStyleControlCenter(UIView *owner, UIView *background,
                                  LGControlCenterStyle style = LGControlCenterStyle::Plate) {
@@ -1831,17 +1826,15 @@ static void LGStyleControlCenter(UIView *owner, UIView *background,
     }
     CGFloat level = UIAccessibilityIsReduceTransparencyEnabled() ? 0.0 : LGCurrentGlassLevel;
     BOOL activeFill = style == LGControlCenterStyle::ActiveFill;
-    BOOL isFocus = style == LGControlCenterStyle::Focus;
     BOOL hasBackground = !background.hidden && (activeFill || background.alpha >= 0.01) &&
         !CGRectIsEmpty(background.bounds) && [background isDescendantOfView:owner];
-    UIView *plate = hasBackground ? background : owner;
     CGRect windowBounds = owner.window.bounds;
-    CGSize plateSize = plate.bounds.size;
+    CGSize plateSize = background.bounds.size;
     // The expanded menu's full-screen blur must not sample or outline the underlying controls.
     BOOL fullScreenBackdrop = plateSize.width >= CGRectGetWidth(windowBounds) * 0.90 &&
         plateSize.height >= CGRectGetHeight(windowBounds) * 0.90;
     BOOL visible = level > 0.0 && owner.window && !owner.hidden && !CGRectIsEmpty(owner.bounds) &&
-        (hasBackground || isFocus) && !fullScreenBackdrop;
+        hasBackground && !fullScreenBackdrop;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     if (!visible) {
@@ -1851,7 +1844,7 @@ static void LGStyleControlCenter(UIView *owner, UIView *background,
         return;
     }
 
-    UIView *clipView = isFocus || style == LGControlCenterStyle::Slider ? owner : background;
+    UIView *clipView = style == LGControlCenterStyle::Slider ? owner : background;
     CGFloat shortSide = MIN(CGRectGetWidth(clipView.bounds), CGRectGetHeight(clipView.bounds));
     CGFloat compactLimit = MIN(CGRectGetWidth(windowBounds), CGRectGetHeight(windowBounds)) * 0.27;
     CGFloat radius = shortSide <= compactLimit
@@ -1859,11 +1852,10 @@ static void LGStyleControlCenter(UIView *owner, UIView *background,
     if (!LGSetControlCenterClip(owner, clipView.layer, radius)) {
         radius = background.layer.cornerRadius ?: owner.layer.cornerRadius;
     }
-    BOOL outlineOnly = activeFill || !hasBackground;
-    LGApplyMaterial(owner, plate, radius, level, outlineOnly, YES);
+    LGApplyMaterial(owner, background, radius, level, activeFill, YES);
     CGFloat tint = LGGlassTintOpacity(1.0);
     BOOL opticalRim = NO;
-    if (!outlineOnly) {
+    if (!activeFill) {
         // Blend more of the refracted backdrop in as the tint slider approaches clear.
         opticalRim = LGUpdateSystemBackdrop(owner, LGHostIdentifierControlCenter, 0.86 * (1.0 - tint)) &&
             LGLiveRendererVersion == LGRendererProtocolVersion;
@@ -1892,7 +1884,7 @@ static void LGStyleControlCenter(UIView *owner, UIView *background,
     BOOL dark = owner.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
     CGFloat tintWhite = dark ? 1.0 - 0.82 * LGGlassTintAmount : 1.0;
     CGFloat tintOpacity = level * (0.06 + (opticalRim ? 0.56 : 0.72) * tint);
-    [edge setMaterialTint:outlineOnly ? nil : [UIColor colorWithWhite:tintWhite alpha:tintOpacity]];
+    [edge setMaterialTint:activeFill ? nil : [UIColor colorWithWhite:tintWhite alpha:tintOpacity]];
     [CATransaction commit];
 }
 
@@ -1951,27 +1943,6 @@ static void LGStyleControlCenter(UIView *owner, UIView *background,
 - (void)layoutSubviews {
     %orig;
     LGStyleControlCenter(self, self);
-}
-
-%end
-
-%hook CCUIContentModuleContainerView
-
-- (void)layoutSubviews {
-    %orig;
-    id identifier = LGObjectFromIvar(self, "_moduleIdentifier");
-    BOOL isFocus = [identifier isKindOfClass:NSString.class] &&
-        [identifier localizedCaseInsensitiveContainsString:@"focusui"];
-    CGRect windowBounds = self.window.bounds;
-    CGFloat compactLimit = MIN(CGRectGetWidth(windowBounds), CGRectGetHeight(windowBounds)) * 0.27;
-    CGSize size = self.bounds.size;
-    if (!isFocus || MIN(size.width, size.height) > compactLimit) {
-        LGSetControlCenterClip(self, nil, 0.0);
-        LGRemoveMaterial(self);
-        return;
-    }
-    UIView *background = LGMaterialBackground(self, size, 4);
-    LGStyleControlCenter(self, background, LGControlCenterStyle::Focus);
 }
 
 %end
