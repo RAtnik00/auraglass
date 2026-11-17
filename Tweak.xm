@@ -1818,9 +1818,11 @@ static void LGStyleControlCenter(UIView *owner, UIView *background,
     BOOL outlineOnly = activeFill || !hasBackground;
     LGApplyMaterial(owner, hasBackground ? background : owner, radius, level, outlineOnly, YES);
     CGFloat tint = LGGlassTintOpacity(1.0);
+    BOOL opticalRim = NO;
     if (!outlineOnly) {
         // Blend more of the refracted backdrop in as the tint slider approaches clear.
-        LGUpdateSystemBackdrop(owner, LGHostIdentifierControlCenter, 0.86 * (1.0 - tint));
+        opticalRim = LGUpdateSystemBackdrop(owner, LGHostIdentifierControlCenter, 0.86 * (1.0 - tint)) &&
+            LGLiveRendererVersion == LGRendererProtocolVersion;
     } else {
         LGRemoveLiveBackdrop(objc_getAssociatedObject(owner, &LGMaterialLayerKey));
     }
@@ -1830,11 +1832,11 @@ static void LGStyleControlCenter(UIView *owner, UIView *background,
     // Keep the bevel readable on white or saturated native selection fills.
     glass.borderColor = [UIColor colorWithWhite:0.0 alpha:(activeFill ? 0.34 : 0.20) * level].CGColor;
     glass.borderWidth = activeFill ? 0.5 : 0.35;
-    edge.bevel.opacity *= shortSide <= compactLimit ? 0.55 : 0.78;
-    edge.highlight.mask.borderWidth = activeFill ? 0.75 : 1.05;
+    edge.bevel.opacity *= opticalRim ? 0.35 : (shortSide <= compactLimit ? 0.55 : 0.78);
+    edge.highlight.mask.borderWidth = activeFill || opticalRim ? 0.75 : 1.05;
     BOOL dark = owner.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
     CGFloat tintWhite = dark ? 1.0 - 0.82 * LGGlassTintAmount : 1.0;
-    CGFloat tintOpacity = level * (0.06 + 0.72 * tint);
+    CGFloat tintOpacity = level * (0.06 + (opticalRim ? 0.56 : 0.72) * tint);
     [edge setMaterialTint:outlineOnly ? nil : [UIColor colorWithWhite:tintWhite alpha:tintOpacity]];
     [CATransaction commit];
 }
@@ -2143,7 +2145,7 @@ static void LGStyleControlCenter(UIView *owner, UIView *background,
 static void LGReadLiveRendererStatus(int token) {
     uint64_t version = 0;
     if (notify_get_state(token, &version) != NOTIFY_STATUS_OK ||
-        (version != LGRendererDockAndFoldersVersion && version != LGRendererProtocolVersion)) {
+        version < LGRendererDockAndFoldersVersion || version > LGRendererProtocolVersion) {
         version = 0;
     }
     if (LGLiveRendererVersion != version) {

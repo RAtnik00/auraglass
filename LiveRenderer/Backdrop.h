@@ -29,7 +29,7 @@ static BOOL LGUpdateLiveBackdrop(CALayer *host, CALayer *outline, UITraitCollect
                                  CALayerCornerCurve curve, CGFloat level) {
     CGRect bounds = host.bounds;
     BOOL originalHost = LGIsDockOrFolderHost(surface);
-    BOOL supported = (LGLiveRendererVersion == LGRendererProtocolVersion &&
+    BOOL supported = (LGLiveRendererVersion >= LGRendererSystemHostsVersion &&
                       (originalHost || LGIsLiveSystemHost(surface))) ||
         (LGLiveRendererVersion == LGRendererDockAndFoldersVersion && originalHost);
     if (!supported || outline.superlayer != host || level <= 0.0 || CGRectIsEmpty(bounds) ||

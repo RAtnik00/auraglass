@@ -106,6 +106,8 @@ typedef struct {
     float       dispersionStrength;
     float       fresnelGlareStrength;
     simd_float4 tintColor;
+    uint32_t    controlCenterOptics;
+    float       diffusionRadius;
 } LGUniforms;
 
 typedef void (*Render13Fn)(void*,
@@ -235,6 +237,8 @@ struct Uniforms {
     float  dispersionStrength;
     float  fresnelGlareStrength;
     float4 tintColor;
+    uint   controlCenterOptics;
+    float  diffusionRadius;
 };
 
 float surfaceConvexSquircle(float x) {
@@ -366,6 +370,28 @@ float2 backdropSampleUV(float2 capturePx,
     float zoom = max(u.backdropZoom, 0.01);
     sampleUV = float2(0.5) + (sampleUV - float2(0.5)) / zoom;
     return clamp(sampleUV, 0.0, 1.0);
+}
+
+float4 sampleDiffusedBackdrop(texture2d<float, access::sample> src,
+                             sampler s, float2 uv, float radius)
+{
+    float4 center = src.sample(s, uv);
+    if (radius <= 0.0 || center.a < 0.01) return center;
+
+    float2 step = radius / float2(src.get_width(), src.get_height());
+    constexpr float2 offsets[] = {
+        float2(-1.0, 0.0), float2(1.0, 0.0), float2(0.0, -1.0), float2(0.0, 1.0)
+    };
+    float4 sum = center * 0.44;
+    float total = 0.44;
+    for (uint i = 0; i < 4; i++) {
+        float4 neighbor = src.sample(s, uv + offsets[i] * step);
+        if (neighbor.a >= 0.01) {
+            sum += neighbor * 0.14;
+            total += 0.14;
+        }
+    }
+    return sum / total;
 }
 
 float4 liquidGlassPixel(texture2d<float, access::sample> src,
@@ -518,7 +544,7 @@ float4 liquidGlassPixel(texture2d<float, access::sample> src,
         edgeOpacity = clamp(1.0 - max(0.0, signedDistance), 0.0, 1.0);
     }
 
-    if (R < shortest * 0.45 && distFromSide >= bezel) {
+    if (!u.controlCenterOptics && R < shortest * 0.45 && distFromSide >= bezel) {
         float4 flat = src.sample(s, captureUV);
         flat.rgb = mix(flat.rgb, u.tintColor.rgb, u.tintColor.a);
         return flat;
@@ -546,7 +572,9 @@ float4 liquidGlassPixel(texture2d<float, access::sample> src,
     float greenScale = dispersionOffsetScale(kDispersionGreenIndex, dispersion);
     float2 greenUV = backdropSampleUV(capturePx, px, dispPx * greenScale,
                                       isCoverSheet, u);
-    float4 greenSample = src.sample(s, greenUV);
+    float4 greenSample = u.controlCenterOptics
+        ? sampleDiffusedBackdrop(src, s, greenUV, u.diffusionRadius * mix(0.45, 1.0, bezelRatio))
+        : src.sample(s, greenUV);
 
     float4 fallback = float4(0.0);
     bool loadedFallback = false;
@@ -581,7 +609,22 @@ float4 liquidGlassPixel(texture2d<float, access::sample> src,
         bg.a = greenSample.a;
     }
 
-    float3 outRGB = mix(bg.rgb, u.tintColor.rgb, u.tintColor.a);
+    float3 outRGB = bg.rgb;
+    if (u.controlCenterOptics) {
+        // Retain the color of the backdrop through the clear center and model a light-facing rim.
+        float luma = dot(outRGB, float3(0.2126, 0.7152, 0.0722));
+        float transmissionLift = 0.14 * (1.0 - smoothstep(0.35, 0.70, luma));
+        outRGB = clamp(luma + (outRGB - luma) * 1.38 + transmissionLift, 0.0, 1.0);
+        float rimWidth = clamp(shortest * 0.032, 0.75, 2.2);
+        float rimDepth = distFromSide / rimWidth;
+        float light = max(0.0, dot(dir, float2(-0.60, -0.80)));
+        float innerRim = smoothstep(0.0, 0.46, rimDepth) * (1.0 - smoothstep(0.48, 1.0, rimDepth));
+        outRGB *= 1.0 - innerRim * mix(0.20, 0.09, light) * edgeOpacity;
+        float specularFalloff = 1.0 - saturate(rimDepth);
+        float specular = specularFalloff * specularFalloff * light * 0.30 * edgeOpacity;
+        outRGB = mix(outRGB, float3(1.0), specular);
+    }
+    outRGB = mix(outRGB, u.tintColor.rgb, u.tintColor.a);
     float fresnel = fresnelAtRatio(bezelRatio, u.refractiveIndex) * edgeOpacity;
     float luminance = dot(outRGB, float3(0.2126, 0.7152, 0.0722));
     float glare = clamp(fresnel * 0.70 * mix(0.40, 1.0, luminance), 0.0, 0.18)
@@ -1039,6 +1082,8 @@ static void ourCustomRender13(void *self, void *filter, void *layer, void *ctx,
     lu.refractiveIndex    = hp->refractiveIndex;
     lu.dispersionStrength = hp->dispersionStrength;
     lu.fresnelGlareStrength = g_fresnelGlareStrength;
+    lu.controlCenterOptics = strcmp(hp->prefPrefix, "ControlCenter") == 0;
+    lu.diffusionRadius     = fminf(fmaxf(hp->blur, 0.0f), shortestF * 0.045f);
     lu.tintColor          = darkTint ? simd_make_float4(hp->darkTintR, hp->darkTintG, hp->darkTintB, hp->darkTintStrength)
                                   : simd_make_float4(hp->tintR, hp->tintG, hp->tintB, hp->tintStrength);
 
