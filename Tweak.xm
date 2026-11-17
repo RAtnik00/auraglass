@@ -1666,7 +1666,7 @@ static void LGUpdateMaterialWallpaper(UIView *owner, UIView *background, CGFloat
     });
 }
 
-static BOOL LGUpdateSystemBackdrop(UIView *owner, enum LGHostIdentifier host) {
+static BOOL LGUpdateSystemBackdrop(UIView *owner, enum LGHostIdentifier host, CGFloat opacity = 0.64) {
     CALayer *surface = objc_getAssociatedObject(owner, &LGMaterialLayerKey);
     if (!surface || !LGIsLiveSystemHost(host)) {
         return NO;
@@ -1676,7 +1676,7 @@ static BOOL LGUpdateSystemBackdrop(UIView *owner, enum LGHostIdentifier host) {
     [CATransaction setDisableActions:YES];
     // Keep the native material visible so system colors and control states stay legible.
     BOOL live = LGUpdateLiveBackdrop(surface, surface.sublayers.lastObject, owner.traitCollection, host,
-        surface.cornerRadius, surface.cornerCurve, 0.64 * LGCurrentGlassLevel);
+        surface.cornerRadius, surface.cornerCurve, opacity * LGCurrentGlassLevel);
     [CATransaction commit];
     static BOOL reported[LGHostIdentifierCount];
     if (live && !reported[host]) {
@@ -1783,15 +1783,20 @@ static BOOL LGSetControlCenterClip(UIView *owner, CALayer *target, CGFloat radiu
     return YES;
 }
 
-static void LGStyleControlCenter(UIView *owner, UIView *background, BOOL clipControl = NO, BOOL outlineFallback = NO) {
+enum class LGControlCenterStyle { Plate, Slider, Focus, ActiveFill };
+
+static void LGStyleControlCenter(UIView *owner, UIView *background,
+                                 LGControlCenterStyle style = LGControlCenterStyle::Plate) {
     if (owner.window) {
         [LGGlassViews addObject:owner];
     }
     CGFloat level = UIAccessibilityIsReduceTransparencyEnabled() ? 0.0 : LGCurrentGlassLevel;
-    BOOL hasBackground = !background.hidden && background.alpha >= 0.01 &&
+    BOOL activeFill = style == LGControlCenterStyle::ActiveFill;
+    BOOL isFocus = style == LGControlCenterStyle::Focus;
+    BOOL hasBackground = !background.hidden && (activeFill || background.alpha >= 0.01) &&
         !CGRectIsEmpty(background.bounds) && [background isDescendantOfView:owner];
     BOOL visible = level > 0.0 && owner.window && !owner.hidden && !CGRectIsEmpty(owner.bounds) &&
-        (hasBackground || outlineFallback);
+        (hasBackground || isFocus);
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     if (!visible) {
@@ -1801,7 +1806,7 @@ static void LGStyleControlCenter(UIView *owner, UIView *background, BOOL clipCon
         return;
     }
 
-    UIView *clipView = clipControl ? owner : background;
+    UIView *clipView = isFocus || style == LGControlCenterStyle::Slider ? owner : background;
     CGFloat shortSide = MIN(CGRectGetWidth(clipView.bounds), CGRectGetHeight(clipView.bounds));
     CGRect windowBounds = owner.window.bounds;
     CGFloat compactLimit = MIN(CGRectGetWidth(windowBounds), CGRectGetHeight(windowBounds)) * 0.27;
@@ -1810,24 +1815,27 @@ static void LGStyleControlCenter(UIView *owner, UIView *background, BOOL clipCon
     if (!LGSetControlCenterClip(owner, clipView.layer, radius)) {
         radius = background.layer.cornerRadius ?: owner.layer.cornerRadius;
     }
-    LGApplyMaterial(owner, hasBackground ? background : owner, radius, level, !hasBackground, YES);
-    if (hasBackground) {
-        LGUpdateSystemBackdrop(owner, LGHostIdentifierControlCenter);
+    BOOL outlineOnly = activeFill || !hasBackground;
+    LGApplyMaterial(owner, hasBackground ? background : owner, radius, level, outlineOnly, YES);
+    CGFloat tint = LGGlassTintOpacity(1.0);
+    if (!outlineOnly) {
+        // Blend more of the refracted backdrop in as the tint slider approaches clear.
+        LGUpdateSystemBackdrop(owner, LGHostIdentifierControlCenter, 0.86 * (1.0 - tint));
     } else {
         LGRemoveLiveBackdrop(objc_getAssociatedObject(owner, &LGMaterialLayerKey));
     }
 
     CALayer *glass = objc_getAssociatedObject(owner, &LGMaterialLayerKey);
     LGGlassEdge *edge = (LGGlassEdge *)glass.sublayers.lastObject;
-    // Put the highlight above a dark inner edge, with a light fill over the native tint.
-    glass.borderColor = [UIColor colorWithWhite:0.0 alpha:0.28 * level].CGColor;
-    glass.borderWidth = 0.45;
-    edge.bevel.opacity *= shortSide <= compactLimit ? 0.70 : 0.90;
-    edge.highlight.mask.borderWidth = 0.95;
+    // Keep the bevel readable on white or saturated native selection fills.
+    glass.borderColor = [UIColor colorWithWhite:0.0 alpha:(activeFill ? 0.34 : 0.20) * level].CGColor;
+    glass.borderWidth = activeFill ? 0.5 : 0.35;
+    edge.bevel.opacity *= shortSide <= compactLimit ? 0.55 : 0.78;
+    edge.highlight.mask.borderWidth = activeFill ? 0.75 : 1.05;
     BOOL dark = owner.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
     CGFloat tintWhite = dark ? 1.0 - 0.82 * LGGlassTintAmount : 1.0;
-    CGFloat tintOpacity = level * (0.17 + 0.20 * LGGlassTintAmount);
-    [edge setMaterialTint:hasBackground ? [UIColor colorWithWhite:tintWhite alpha:tintOpacity] : nil];
+    CGFloat tintOpacity = level * (0.06 + 0.72 * tint);
+    [edge setMaterialTint:outlineOnly ? nil : [UIColor colorWithWhite:tintWhite alpha:tintOpacity]];
     [CATransaction commit];
 }
 
@@ -1906,7 +1914,7 @@ static void LGStyleControlCenter(UIView *owner, UIView *background, BOOL clipCon
         return;
     }
     UIView *background = LGMaterialBackground(self, size, 4);
-    LGStyleControlCenter(self, background, YES, YES);
+    LGStyleControlCenter(self, background, LGControlCenterStyle::Focus);
 }
 
 %end
@@ -1929,18 +1937,10 @@ static void LGStyleControlCenter(UIView *owner, UIView *background, BOOL clipCon
 - (void)layoutSubviews {
     %orig;
     UIView *fill = LGViewFromIvar(self, "_highlightedBackgroundView");
-    if (self.window) {
-        [LGGlassViews addObject:self];
-    }
     CGSize size = fill.bounds.size;
-    BOOL round = self.window && LGCurrentGlassLevel > 0.0 && !UIAccessibilityIsReduceTransparencyEnabled() &&
-        !fill.hidden && [fill isDescendantOfView:self] &&
-        fabs(size.width - self.bounds.size.width) < 1.0 && fabs(size.height - self.bounds.size.height) < 1.0;
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    // The active fill covers the compact module while a control is highlighted.
-    LGSetControlCenterClip(self, round ? fill.layer : nil, MIN(size.width, size.height) * 0.5);
-    [CATransaction commit];
+    BOOL fullSize = fabs(size.width - self.bounds.size.width) < 1.0 &&
+        fabs(size.height - self.bounds.size.height) < 1.0;
+    LGStyleControlCenter(self, fullSize ? fill : nil, LGControlCenterStyle::ActiveFill);
 }
 
 %end
@@ -1969,7 +1969,7 @@ static void LGStyleControlCenter(UIView *owner, UIView *background, BOOL clipCon
 - (void)layoutSubviews {
     %orig;
     UIView *background = LGViewFromIvar(self, "_backgroundView");
-    LGStyleControlCenter(self, background, YES);
+    LGStyleControlCenter(self, background, LGControlCenterStyle::Slider);
 }
 
 %end
@@ -1978,7 +1978,7 @@ static void LGStyleControlCenter(UIView *owner, UIView *background, BOOL clipCon
 
 - (void)layoutSubviews {
     %orig;
-    LGStyleControlCenter(self, LGViewFromIvar(self, "_materialView"), YES);
+    LGStyleControlCenter(self, LGViewFromIvar(self, "_materialView"), LGControlCenterStyle::Slider);
 }
 
 %end
@@ -2054,16 +2054,17 @@ static void LGStyleControlCenter(UIView *owner, UIView *background, BOOL clipCon
 - (void)layoutSubviews {
     %orig;
     UIView *background = nil;
-    const char *backgroundNames[] = {"_selectedStateBackgroundView", "_alternateSelectedStateBackgroundView",
-                                     "_normalStateBackgroundView"};
-    for (const char *name : backgroundNames) {
-        UIView *candidate = LGViewFromIvar(self, name);
+    UIView *normal = LGViewFromIvar(self, "_normalStateBackgroundView");
+    UIView *backgrounds[] = {LGViewFromIvar(self, "_selectedStateBackgroundView"),
+                             LGViewFromIvar(self, "_alternateSelectedStateBackgroundView"), normal};
+    for (UIView *candidate : backgrounds) {
         if (!candidate.hidden && candidate.alpha > background.alpha && [candidate isDescendantOfView:self] &&
             !CGRectIsEmpty(candidate.bounds)) {
             background = candidate;
         }
     }
-    LGStyleControlCenter(self, background);
+    LGStyleControlCenter(self, background, background == normal
+        ? LGControlCenterStyle::Plate : LGControlCenterStyle::ActiveFill);
 }
 
 %end
