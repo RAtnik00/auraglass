@@ -1557,6 +1557,7 @@ static CGRect LGInsetFloatyFolderTitle(UITextField *title, CGRect bounds, CGRect
 @interface CCUIContinuousSliderView : UIView @end
 @interface CCUIButtonModuleView : UIView @end
 @interface CCUIMenuModuleViewController : UIViewController @end
+@interface CCUIModularControlCenterOverlayViewController : UIViewController @end
 @interface MRUContinuousSliderView : UIView @end
 @interface MRUControlCenterButton : UIView @end
 @interface MRUControlCenterView : UIView @end
@@ -1754,6 +1755,44 @@ static void LGStyleSystemChrome(UIView *owner, UIView *background, CGFloat fallb
 @end
 
 static char LGControlCenterClipKey;
+static char LGControlCenterScrimKey;
+
+static BOOL LGIsControlCenterBackdrop(UIView *root, UIView *candidate) {
+    CGRect covered = CGRectIntersection(root.bounds, candidate.frame);
+    return candidate.superview == root && !CGRectIsEmpty(root.bounds) &&
+        CGRectGetWidth(covered) >= CGRectGetWidth(root.bounds) * 0.90 &&
+        CGRectGetHeight(covered) >= CGRectGetHeight(root.bounds) * 0.90;
+}
+
+static void LGUpdateControlCenterScrim(UIView *root, UIView *background) {
+    if (root.window) {
+        [LGGlassViews addObject:root];
+    }
+    CGFloat level = UIAccessibilityIsReduceTransparencyEnabled() ? 0.0 : LGCurrentGlassLevel;
+    CALayer *scrim = objc_getAssociatedObject(root, &LGControlCenterScrimKey);
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    if (!root.window || !background || level <= 0.0) {
+        [scrim removeFromSuperlayer];
+        objc_setAssociatedObject(root, &LGControlCenterScrimKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    } else {
+        UIView *host = [background isKindOfClass:UIVisualEffectView.class]
+            ? ((UIVisualEffectView *)background).contentView : background;
+        if (!scrim) {
+            scrim = [CALayer layer];
+            scrim.backgroundColor = UIColor.blackColor.CGColor;
+            objc_setAssociatedObject(root, &LGControlCenterScrimKey, scrim, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        if (scrim.superlayer != host.layer) {
+            [host.layer addSublayer:scrim];
+            NSLog(@"[LiquidGlass16] Control Center scrim installed on %@", NSStringFromClass(background.class));
+        }
+        // Inherit the native backdrop's interactive fade.
+        scrim.frame = host.bounds;
+        scrim.opacity = 0.53 * level;
+    }
+    [CATransaction commit];
+}
 
 static BOOL LGSetControlCenterClip(UIView *owner, CALayer *target, CGFloat radius) {
     LGControlCenterClip *clip = objc_getAssociatedObject(owner, &LGControlCenterClipKey);
@@ -1833,7 +1872,18 @@ static void LGStyleControlCenter(UIView *owner, UIView *background,
     glass.borderColor = [UIColor colorWithWhite:0.0 alpha:(activeFill ? 0.34 : 0.20) * level].CGColor;
     glass.borderWidth = activeFill ? 0.5 : 0.35;
     edge.bevel.opacity *= opticalRim ? 0.35 : (shortSide <= compactLimit ? 0.55 : 0.78);
-    edge.highlight.mask.borderWidth = activeFill || opticalRim ? 0.75 : 1.05;
+    edge.highlight.mask.borderWidth = activeFill ? 0.75 : 0.95;
+    static NSArray *rimColors;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        rimColors = @[
+            (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.78].CGColor,
+            (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.40].CGColor,
+            (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.30].CGColor,
+            (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.65].CGColor,
+        ];
+    });
+    edge.highlight.colors = rimColors;
     BOOL dark = owner.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
     CGFloat tintWhite = dark ? 1.0 - 0.82 * LGGlassTintAmount : 1.0;
     CGFloat tintOpacity = level * (0.06 + (opticalRim ? 0.56 : 0.72) * tint);
@@ -1952,6 +2002,28 @@ static void LGStyleControlCenter(UIView *owner, UIView *background,
 - (void)viewDidLayoutSubviews {
     %orig;
     LGStyleControlCenter(self.view, LGViewFromIvar(self, "_platterMaterialView"));
+}
+
+%end
+
+%hook CCUIModularControlCenterOverlayViewController
+
+- (void)viewDidLayoutSubviews {
+    %orig;
+    UIView *root = self.view;
+    UIView *background = LGViewFromIvar(self, "_backgroundView");
+    if (!LGIsControlCenterBackdrop(root, background)) {
+        // Some iOS 16 layouts expose the full-screen material as a direct child of the overlay.
+        background = nil;
+        Class materialClass = NSClassFromString(@"MTMaterialView");
+        for (UIView *child in root.subviews) {
+            if ([child isKindOfClass:materialClass] && LGIsControlCenterBackdrop(root, child)) {
+                background = child;
+                break;
+            }
+        }
+    }
+    LGUpdateControlCenterScrim(root, background);
 }
 
 %end
