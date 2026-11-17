@@ -1834,8 +1834,14 @@ static void LGStyleControlCenter(UIView *owner, UIView *background,
     BOOL isFocus = style == LGControlCenterStyle::Focus;
     BOOL hasBackground = !background.hidden && (activeFill || background.alpha >= 0.01) &&
         !CGRectIsEmpty(background.bounds) && [background isDescendantOfView:owner];
+    UIView *plate = hasBackground ? background : owner;
+    CGRect windowBounds = owner.window.bounds;
+    CGSize plateSize = plate.bounds.size;
+    // The expanded menu's full-screen blur must not sample or outline the underlying controls.
+    BOOL fullScreenBackdrop = plateSize.width >= CGRectGetWidth(windowBounds) * 0.90 &&
+        plateSize.height >= CGRectGetHeight(windowBounds) * 0.90;
     BOOL visible = level > 0.0 && owner.window && !owner.hidden && !CGRectIsEmpty(owner.bounds) &&
-        (hasBackground || isFocus);
+        (hasBackground || isFocus) && !fullScreenBackdrop;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     if (!visible) {
@@ -1847,7 +1853,6 @@ static void LGStyleControlCenter(UIView *owner, UIView *background,
 
     UIView *clipView = isFocus || style == LGControlCenterStyle::Slider ? owner : background;
     CGFloat shortSide = MIN(CGRectGetWidth(clipView.bounds), CGRectGetHeight(clipView.bounds));
-    CGRect windowBounds = owner.window.bounds;
     CGFloat compactLimit = MIN(CGRectGetWidth(windowBounds), CGRectGetHeight(windowBounds)) * 0.27;
     CGFloat radius = shortSide <= compactLimit
         ? shortSide * 0.5 : MAX(background.layer.cornerRadius, MIN(36.0, shortSide * 0.21));
@@ -1855,7 +1860,7 @@ static void LGStyleControlCenter(UIView *owner, UIView *background,
         radius = background.layer.cornerRadius ?: owner.layer.cornerRadius;
     }
     BOOL outlineOnly = activeFill || !hasBackground;
-    LGApplyMaterial(owner, hasBackground ? background : owner, radius, level, outlineOnly, YES);
+    LGApplyMaterial(owner, plate, radius, level, outlineOnly, YES);
     CGFloat tint = LGGlassTintOpacity(1.0);
     BOOL opticalRim = NO;
     if (!outlineOnly) {
