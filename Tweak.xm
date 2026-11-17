@@ -1553,6 +1553,7 @@ static CGRect LGInsetFloatyFolderTitle(UITextField *title, CGRect bounds, CGRect
 @interface CCUIButtonModuleView : UIView @end
 @interface CCUIMenuModuleViewController : UIViewController @end
 @interface CCUIModularControlCenterOverlayViewController : UIViewController @end
+@interface SBControlCenterController : NSObject @end
 @interface MRUContinuousSliderView : UIView @end
 @interface MRUControlCenterButton : UIView @end
 @interface MRUControlCenterView : UIView @end
@@ -1751,6 +1752,29 @@ static void LGStyleSystemChrome(UIView *owner, UIView *background, CGFloat fallb
 
 static char LGControlCenterClipKey;
 static char LGControlCenterScrimKey;
+static __weak UIView *LGControlCenterOverlayRoot;
+static CGFloat LGControlCenterScrimProgress = 1.0;
+static BOOL LGControlCenterTracksPresentation;
+
+// Proportional backdrop dimming adapted from Liquid (Gl)ass 0.1.0b by dylv and
+// contributors (GPL-3.0). Feed it the native presentation progress.
+// https://github.com/winaviation-tweaks/liquidass/blob/0.1.0b/Hooks/ControlCenter.x
+static CGFloat LGControlCenterScrimOpacity(void) {
+    CGFloat level = UIAccessibilityIsReduceTransparencyEnabled() ? 0.0 : LGCurrentGlassLevel;
+    return 0.53 * level * LGControlCenterScrimProgress;
+}
+
+static void LGSetControlCenterScrimProgress(CGFloat progress, NSTimeInterval duration = 0.0) {
+    if (!isfinite(progress)) {
+        return;
+    }
+    LGControlCenterScrimProgress = fmin(1.0, fmax(0.0, progress));
+    CALayer *scrim = objc_getAssociatedObject(LGControlCenterOverlayRoot, &LGControlCenterScrimKey);
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    LGAnimateLayerOpacity(scrim, LGControlCenterScrimOpacity(), duration);
+    [CATransaction commit];
+}
 
 static BOOL LGIsControlCenterBackdrop(UIView *root, UIView *candidate) {
     CGRect covered = CGRectIntersection(root.bounds, candidate.frame);
@@ -1771,6 +1795,7 @@ static void LGUpdateControlCenterScrim(UIView *root, UIView *background) {
         [scrim removeFromSuperlayer];
         objc_setAssociatedObject(root, &LGControlCenterScrimKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     } else {
+        LGControlCenterOverlayRoot = root;
         UIView *host = [background isKindOfClass:UIVisualEffectView.class]
             ? ((UIVisualEffectView *)background).contentView : background;
         if (!scrim) {
@@ -1782,9 +1807,8 @@ static void LGUpdateControlCenterScrim(UIView *root, UIView *background) {
             [host.layer addSublayer:scrim];
             NSLog(@"[LiquidGlass16] Control Center scrim installed on %@", NSStringFromClass(background.class));
         }
-        // Inherit the native backdrop's interactive fade.
         scrim.frame = host.bounds;
-        scrim.opacity = 0.53 * level;
+        scrim.opacity = LGControlCenterScrimOpacity();
     }
     [CATransaction commit];
 }
@@ -1984,6 +2008,35 @@ static void LGStyleControlCenter(UIView *owner, UIView *background,
 
 %hook CCUIModularControlCenterOverlayViewController
 
+- (void)viewWillAppear:(BOOL)animated {
+    LGControlCenterOverlayRoot = self.view;
+    if (!LGControlCenterTracksPresentation) {
+        LGSetControlCenterScrimProgress(1.0, animated ? 0.20 : 0.0);
+    }
+    %orig;
+}
+
+- (void)viewDidAppear:(BOOL)animated {
+    %orig;
+    LGControlCenterOverlayRoot = self.view;
+    LGSetControlCenterScrimProgress(1.0);
+}
+
+- (void)viewWillDisappear:(BOOL)animated {
+    if (!LGControlCenterTracksPresentation && LGControlCenterOverlayRoot == self.view) {
+        LGSetControlCenterScrimProgress(0.0, animated ? 0.20 : 0.0);
+    }
+    %orig;
+}
+
+- (void)viewDidDisappear:(BOOL)animated {
+    %orig;
+    if (LGControlCenterOverlayRoot == self.view) {
+        LGSetControlCenterScrimProgress(0.0);
+        LGControlCenterOverlayRoot = nil;
+    }
+}
+
 - (void)viewDidLayoutSubviews {
     %orig;
     UIView *root = self.view;
@@ -2001,6 +2054,19 @@ static void LGStyleControlCenter(UIView *owner, UIView *background,
     }
     LGUpdateControlCenterScrim(root, background);
 }
+
+%end
+
+%group ControlCenterPresentation
+
+%hook SBControlCenterController
+
+- (void)controlCenterViewController:(id)controller significantPresentationProgressChange:(CGFloat)progress {
+    LGSetControlCenterScrimProgress(progress);
+    %orig;
+}
+
+%end
 
 %end
 
@@ -2235,6 +2301,18 @@ static void LGReadLiveRendererStatus(int token) {
             [LGGlassViews.allObjects makeObjectsPerformSelector:@selector(setNeedsLayout)];
         }];
         %init;
+        Class controlCenterClass = NSClassFromString(@"SBControlCenterController");
+        Method controlCenterProgress = class_getInstanceMethod(controlCenterClass,
+            @selector(controlCenterViewController:significantPresentationProgressChange:));
+        if (controlCenterProgress && method_getNumberOfArguments(controlCenterProgress) == 4) {
+            char progressType[8] = {}, returnType[8] = {};
+            method_getArgumentType(controlCenterProgress, 3, progressType, sizeof(progressType));
+            method_getReturnType(controlCenterProgress, returnType, sizeof(returnType));
+            if (strcmp(progressType, @encode(CGFloat)) == 0 && strcmp(returnType, @encode(void)) == 0) {
+                %init(ControlCenterPresentation);
+                LGControlCenterTracksPresentation = YES;
+            }
+        }
         Class displayClass = NSClassFromString(@"CSProminentDisplayView");
         if (displayClass && class_getInstanceMethod(displayClass, @selector(setDisplayDate:))) {
             %init(ClockDisplayDate);
