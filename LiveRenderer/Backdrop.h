@@ -14,7 +14,7 @@
 
 static uint64_t LGLiveRendererVersion;
 static char LGBackdropLayerKey;
-static char LGBackdropFilterNameKey;
+static char LGBackdropFilterKey;
 
 static void LGRemoveLiveBackdrop(CALayer *host) {
     CALayer *backdrop = objc_getAssociatedObject(host, &LGBackdropLayerKey);
@@ -47,8 +47,9 @@ static BOOL LGUpdateLiveBackdrop(CALayer *host, CALayer *outline, UITraitCollect
 
     CGSize size = bounds.size;
     CGFloat radiusRatio = MIN(0.5, radius / MIN(size.width, size.height));
-    NSString *filterName = [NSString stringWithFormat:@"%s.r%ld%@", kLGHostRegistry[surface].filterType,
-        (long)lround(radiusRatio * 32.0), traits.userInterfaceStyle == UIUserInterfaceStyleDark ? @".dark" : @""];
+    NSUInteger radiusBucket = (NSUInteger)lround(radiusRatio * 32.0);
+    BOOL dark = traits.userInterfaceStyle == UIUserInterfaceStyleDark;
+    NSNumber *filterKey = @(surface * 66 + radiusBucket * 2 + dark);
     CALayer *backdrop = objc_getAssociatedObject(host, &LGBackdropLayerKey);
     @try {
         if (!backdrop) {
@@ -61,14 +62,16 @@ static BOOL LGUpdateLiveBackdrop(CALayer *host, CALayer *outline, UITraitCollect
             [backdrop setValue:@"io.github.ratnik00.liquidglass16.live" forKey:@"groupNamespace"];
             backdrop.masksToBounds = YES;
         }
-        if (![filterName isEqual:objc_getAssociatedObject(backdrop, &LGBackdropFilterNameKey)]) {
+        if (![filterKey isEqual:objc_getAssociatedObject(backdrop, &LGBackdropFilterKey)]) {
+            NSString *filterName = [NSString stringWithFormat:@"%s.r%lu%@", kLGHostRegistry[surface].filterType,
+                (unsigned long)radiusBucket, dark ? @".dark" : @""];
             id filter = [filterClass filterWithType:filterName];
             if (!filter) {
                 LGRemoveLiveBackdrop(host);
                 return NO;
             }
             backdrop.filters = @[filter];
-            objc_setAssociatedObject(backdrop, &LGBackdropFilterNameKey, filterName, OBJC_ASSOCIATION_COPY_NONATOMIC);
+            objc_setAssociatedObject(backdrop, &LGBackdropFilterKey, filterKey, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
         if (backdrop.superlayer != host || !CGSizeEqualToSize(backdrop.bounds.size, size)) {
             CGFloat scale = MIN(0.75, MAX(0.25, sqrt(8000.0 / (size.width * size.height))));

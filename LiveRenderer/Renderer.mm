@@ -497,13 +497,13 @@ float4 liquidGlassPixel(texture2d<float, access::sample> src,
             float2 q = abs(p) - core;
             float2 corner = max(q, float2(0.0));
             float2 normalized = corner / max(extent, float2(0.001));
-            float superLength = pow(pow(normalized.x, 4.0) +
-                                    pow(normalized.y, 4.0), 0.25);
             if (q.x <= 0.0 && q.y <= 0.0) {
 
                 signedDistance = -min(halfSize.x - abs(p.x),
                                       halfSize.y - abs(p.y));
             } else {
+                float2 squared = normalized * normalized;
+                float superLength = sqrt(sqrt(dot(squared, squared)));
                 signedDistance = (superLength - 1.0) * min(extent.x, extent.y);
             }
         }
@@ -526,7 +526,7 @@ float4 liquidGlassPixel(texture2d<float, access::sample> src,
         } else if (R < shortest * 0.49 && R >= 0.5 &&
             cornerDelta.x > 0.0 && cornerDelta.y > 0.0) {
 
-            normalDelta = sign(p) * pow(cornerDelta, float2(3.0));
+            normalDelta = sign(p) * cornerDelta * cornerDelta * cornerDelta;
         } else {
             float2 nearestCore = clamp(p, -core, core);
             normalDelta = p - nearestCore;
