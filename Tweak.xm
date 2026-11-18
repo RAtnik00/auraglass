@@ -1153,7 +1153,7 @@ static void LGUpdateFolderTint(LGFolderGlass *glass, UIView *panel, CGFloat leve
         return;
     }
     // Keep the native blur and reduce the separate tint as the glass becomes clearer.
-    LGSetFolderTintOpacity(glass, tint.layer, 1.0 - 0.85 * level);
+    LGSetFolderTintOpacity(glass, tint.layer, (1.0 - level) * (1.0 - 0.35 * level));
 }
 
 static CALayer *LGFolderRenameBackground(UITextField *field) {
@@ -1207,7 +1207,7 @@ static LGFolderGlass *LGCreateFolderGlass(UIView *background, LGFolderSurface su
 }
 
 static UIColor *LGFolderFill(LGFolderSurface surface, CGFloat level) {
-    const CGFloat minimumOpacity[] = {0.05, 0.04, 0.24};
+    const CGFloat minimumOpacity[] = {0.05, 0.02, 0.24};
     CGFloat opacity = 1.0 - level + minimumOpacity[surface] * level;
     return [UIColor colorWithRed:0.31 green:0.35 blue:0.42 alpha:opacity];
 }
