@@ -20,6 +20,10 @@ static inline CFStringRef LGLibrarySearchKey(void) {
     return CFSTR("LibrarySearchGlassEnabled");
 }
 
+static inline CFStringRef LGQuickActionsGlassKey(void) {
+    return CFSTR("QuickActionsGlassEnabled");
+}
+
 static inline Boolean LGReadGlassEnabled(CFStringRef key) {
     Boolean exists = 0;
     Boolean enabled = CFPreferencesGetAppBooleanValue(key, LGGlassPreferencesDomain(), &exists);

@@ -36,6 +36,14 @@
 			<key>action</key>
 			<string>openLibrary</string>
 		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>Кнопки</string>
+			<key>action</key>
+			<string>openButtons</string>
+		</dict>
 	</array>
 </dict>
 </plist>

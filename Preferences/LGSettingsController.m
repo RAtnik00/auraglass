@@ -10,6 +10,7 @@ typedef NS_ENUM(NSInteger, LGPreviewKind) {
     LGPreviewMaterial,
     LGPreviewClock,
     LGPreviewLibrary,
+    LGPreviewButtons,
 };
 
 @interface LGPreviewBackdrop : UIView
@@ -21,6 +22,29 @@ typedef NS_ENUM(NSInteger, LGPreviewKind) {
 }
 @end
 
+@interface LGQuickActionPreviewButton : UIButton
+@property (nonatomic) BOOL showsGlass;
+@end
+
+@implementation LGQuickActionPreviewButton
+
+- (void)setHighlighted:(BOOL)highlighted {
+    [super setHighlighted:highlighted];
+    BOOL glass = self.showsGlass;
+    BOOL reduceMotion = UIAccessibilityIsReduceMotionEnabled();
+    [UIView animateWithDuration:reduceMotion ? 0 : 0.15
+                          delay:0
+                        options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
+                     animations:^{
+        self.superview.transform = glass && highlighted && !reduceMotion
+            ? CGAffineTransformMakeScale(0.92, 0.92) : CGAffineTransformIdentity;
+        self.backgroundColor = [UIColor.whiteColor colorWithAlphaComponent:
+            highlighted ? (glass ? 0.30 : 0.15) : 0.0];
+    } completion:nil];
+}
+
+@end
+
 @interface LGPreviewController : PSViewController
 @property (nonatomic) LGPreviewKind kind;
 @property (nonatomic) double level;
@@ -29,6 +53,8 @@ typedef NS_ENUM(NSInteger, LGPreviewKind) {
 @property (nonatomic, strong) NSMutableArray<UIView *> *tints;
 @property (nonatomic, strong) UIStackView *page;
 @property (nonatomic, weak) UISwitch *clockSwitch;
+@property (nonatomic, weak) UISwitch *quickActionsSwitch;
+@property (nonatomic, strong) NSArray<LGQuickActionPreviewButton *> *quickActionButtons;
 @property (nonatomic, weak) UISwitch *librarySearchSwitch;
 @property (nonatomic, weak) UISwitch *libraryCategoriesSwitch;
 @property (nonatomic, weak) UIView *librarySearchSurface;
@@ -90,6 +116,46 @@ typedef NS_ENUM(NSInteger, LGPreviewKind) {
     return surface;
 }
 
+- (LGQuickActionPreviewButton *)addQuickActionWithSymbol:(NSString *)symbol
+                                                    label:(NSString *)label
+                                                      row:(UIStackView *)row {
+    UIView *surface = [self surfaceWithText:@"" height:64 style:UIFontTextStyleBody];
+    surface.backgroundColor = [UIColor colorWithWhite:0.12 alpha:0.75];
+    surface.layer.cornerRadius = 32;
+    [row addArrangedSubview:surface];
+
+    LGQuickActionPreviewButton *button = [LGQuickActionPreviewButton new];
+    button.accessibilityLabel = label;
+    button.accessibilityHint = @"Предпросмотр нажатия";
+    [button setImage:[UIImage systemImageNamed:symbol] forState:UIControlStateNormal];
+    button.tintColor = UIColor.whiteColor;
+    button.translatesAutoresizingMaskIntoConstraints = NO;
+    [surface addSubview:button];
+    [NSLayoutConstraint activateConstraints:@[
+        [surface.widthAnchor constraintEqualToConstant:64],
+        [button.topAnchor constraintEqualToAnchor:surface.topAnchor],
+        [button.bottomAnchor constraintEqualToAnchor:surface.bottomAnchor],
+        [button.leadingAnchor constraintEqualToAnchor:surface.leadingAnchor],
+        [button.trailingAnchor constraintEqualToAnchor:surface.trailingAnchor],
+    ]];
+    return button;
+}
+
+- (void)addQuickActionsPreviewToStack:(UIStackView *)sample {
+    UIStackView *controls = [UIStackView new];
+    controls.spacing = 24;
+    UIStackView *wrapper = [[UIStackView alloc] initWithArrangedSubviews:@[controls]];
+    wrapper.axis = UILayoutConstraintAxisVertical;
+    wrapper.alignment = UIStackViewAlignmentCenter;
+    wrapper.layoutMargins = UIEdgeInsetsMake(24, 0, 24, 0);
+    wrapper.layoutMarginsRelativeArrangement = YES;
+    [sample addArrangedSubview:wrapper];
+    self.quickActionButtons = @[
+        [self addQuickActionWithSymbol:@"flashlight.on.fill" label:@"Фонарик" row:controls],
+        [self addQuickActionWithSymbol:@"camera.fill" label:@"Камера" row:controls],
+    ];
+}
+
 - (void)addPreview {
     LGPreviewBackdrop *background = [LGPreviewBackdrop new];
     background.layer.cornerRadius = 30;
@@ -117,7 +183,9 @@ typedef NS_ENUM(NSInteger, LGPreviewKind) {
         [sample.trailingAnchor constraintEqualToAnchor:background.trailingAnchor constant:-20],
     ]];
 
-    if (self.kind == LGPreviewClock) {
+    if (self.kind == LGPreviewButtons) {
+        [self addQuickActionsPreviewToStack:sample];
+    } else if (self.kind == LGPreviewClock) {
         [sample addArrangedSubview:[self surfaceWithText:@"9:41" height:124 style:UIFontTextStyleLargeTitle]];
     } else if (self.kind == LGPreviewLibrary) {
         UIView *search = [self surfaceWithText:@"Поиск приложений" height:48 style:UIFontTextStyleBody];
@@ -134,7 +202,7 @@ typedef NS_ENUM(NSInteger, LGPreviewKind) {
         [sample addArrangedSubview:[self surfaceWithText:@"Образец материала" height:106 style:UIFontTextStyleTitle2]];
         [sample addArrangedSubview:[self surfaceWithText:@"Поиск" height:46 style:UIFontTextStyleBody]];
     }
-    background.isAccessibilityElement = YES;
+    background.isAccessibilityElement = self.kind != LGPreviewButtons;
     background.accessibilityLabel = [@"Предпросмотр: " stringByAppendingString:self.title];
 }
 
@@ -177,6 +245,8 @@ typedef NS_ENUM(NSInteger, LGPreviewKind) {
         key = LGLibraryCategoriesKey();
     } else if (sender == self.librarySearchSwitch) {
         key = LGLibrarySearchKey();
+    } else if (sender == self.quickActionsSwitch) {
+        key = LGQuickActionsGlassKey();
     }
     CFStringRef domain = LGGlassPreferencesDomain();
     CFPreferencesSetAppValue(key, sender.on ? kCFBooleanTrue : kCFBooleanFalse, domain);
@@ -188,7 +258,7 @@ typedef NS_ENUM(NSInteger, LGPreviewKind) {
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @[@"Материал", @"Часы", @"Библиотека"][self.kind];
+    self.title = @[@"Материал", @"Часы", @"Библиотека", @"Кнопки"][self.kind];
     self.view.backgroundColor = UIColor.systemGroupedBackgroundColor;
     UIScrollView *scroll = [UIScrollView new];
     scroll.translatesAutoresizingMaskIntoConstraints = NO;
@@ -220,6 +290,10 @@ typedef NS_ENUM(NSInteger, LGPreviewKind) {
         self.libraryCategoriesSwitch = [self addGlassSwitchWithTitle:@"Категории" accessibilityLabel:@"Стекло в категориях"];
         self.librarySearchSwitch = [self addGlassSwitchWithTitle:@"Поиск" accessibilityLabel:@"Стекло в строке поиска"];
     }
+    if (self.kind == LGPreviewButtons) {
+        self.quickActionsSwitch = [self addGlassSwitchWithTitle:@"Включить стекло"
+                                            accessibilityLabel:@"Стекло на кнопках экрана блокировки"];
+    }
     if (self.kind == LGPreviewMaterial) {
         self.levelSlider = [self addSliderWithTitle:@"Уровень стекла"];
         self.tintSlider = [self addSliderWithTitle:@"Тонировка"];
@@ -233,6 +307,7 @@ typedef NS_ENUM(NSInteger, LGPreviewKind) {
     CFPreferencesAppSynchronize(LGGlassPreferencesDomain());
     self.level = LGReadGlassPreference(CFSTR("GlassLevel"));
     self.tint = LGReadGlassPreference(CFSTR("GlassTint"));
+    self.quickActionsSwitch.on = LGReadGlassEnabled(LGQuickActionsGlassKey());
     self.clockSwitch.on = LGReadGlassEnabled(LGClockGlassEnabledKey());
     self.libraryCategoriesSwitch.on = LGReadGlassEnabled(LGLibraryCategoriesKey());
     self.librarySearchSwitch.on = LGReadGlassEnabled(LGLibrarySearchKey());
@@ -256,11 +331,16 @@ typedef NS_ENUM(NSInteger, LGPreviewKind) {
     if (self.kind == LGPreviewLibrary) {
         return surface == self.librarySearchSurface ? self.librarySearchSwitch.on : self.libraryCategoriesSwitch.on;
     }
-    return YES;
+    return self.kind != LGPreviewButtons || self.quickActionsSwitch.on;
 }
 
 - (void)updatePreview {
     BOOL opaque = UIAccessibilityIsReduceTransparencyEnabled();
+    for (LGQuickActionPreviewButton *button in self.quickActionButtons) {
+        button.showsGlass = self.quickActionsSwitch.on && !opaque && self.level > 0;
+        button.superview.backgroundColor = button.showsGlass ? UIColor.clearColor
+            : [UIColor colorWithWhite:0.12 alpha:1.0];
+    }
     for (UIVisualEffectView *surface in self.surfaces) {
         surface.hidden = ![self isGlassEnabledForSurface:surface.superview] || opaque || self.level == 0;
         surface.effect = [UIBlurEffect effectWithStyle:self.level >= 0.5
@@ -312,6 +392,7 @@ typedef NS_ENUM(NSInteger, LGPreviewKind) {
 - (void)openMaterial { [self openPreview:LGPreviewMaterial]; }
 - (void)openClock { [self openPreview:LGPreviewClock]; }
 - (void)openLibrary { [self openPreview:LGPreviewLibrary]; }
+- (void)openButtons { [self openPreview:LGPreviewButtons]; }
 
 - (void)openPreview:(LGPreviewKind)kind {
     [self pushController:[[LGPreviewController alloc] initWithKind:kind]];
