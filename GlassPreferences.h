@@ -12,10 +12,17 @@ static inline CFStringRef LGClockGlassEnabledKey(void) {
     return CFSTR("ClockGlassEnabled");
 }
 
-static inline Boolean LGReadClockGlassEnabled(void) {
+static inline CFStringRef LGLibraryCategoriesKey(void) {
+    return CFSTR("LibraryCategoriesGlassEnabled");
+}
+
+static inline CFStringRef LGLibrarySearchKey(void) {
+    return CFSTR("LibrarySearchGlassEnabled");
+}
+
+static inline Boolean LGReadGlassEnabled(CFStringRef key) {
     Boolean exists = 0;
-    Boolean enabled = CFPreferencesGetAppBooleanValue(
-        LGClockGlassEnabledKey(), LGGlassPreferencesDomain(), &exists);
+    Boolean enabled = CFPreferencesGetAppBooleanValue(key, LGGlassPreferencesDomain(), &exists);
     return exists ? enabled : 1;
 }
 

@@ -12,6 +12,8 @@
 
 static CGFloat LGCurrentGlassLevel = 1.0;
 static BOOL LGClockGlassEnabled = YES;
+static BOOL LGLibraryCategoriesGlassEnabled = YES;
+static BOOL LGLibrarySearchGlassEnabled = YES;
 static NSHashTable<UIView *> *LGGlassViews;
 
 @interface SBDockView : UIView
@@ -1922,10 +1924,25 @@ static void LGStyleControlCenter(UIView *owner, UIView *background,
     [CATransaction commit];
 }
 
+static BOOL LGLibraryGlassShouldApply(UIView *owner, BOOL enabled) {
+    if (owner.window) {
+        [LGGlassViews addObject:owner];
+    }
+    if (!enabled) {
+        LGRemoveLiveBackdrop(objc_getAssociatedObject(owner, &LGMaterialLayerKey));
+        LGRemoveMaterial(owner);
+        objc_setAssociatedObject(owner, &LGMaterialWallpaperKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    return enabled;
+}
+
 %hook SBHSearchTextField
 
 - (void)layoutSubviews {
     %orig;
+    if (!LGLibraryGlassShouldApply(self, LGLibrarySearchGlassEnabled)) {
+        return;
+    }
     UIView *background = LGViewFromIvar(self, "_backgroundView");
     LGStyleWallpaperMaterial(self, background, CGRectGetHeight(background.bounds) * 0.5, YES,
                              LGHostIdentifierAppLibSearch);
@@ -1937,6 +1954,9 @@ static void LGStyleControlCenter(UIView *owner, UIView *background,
 
 - (void)layoutSubviews {
     %orig;
+    if (!LGLibraryGlassShouldApply(self, LGLibraryCategoriesGlassEnabled)) {
+        return;
+    }
     // This view owns only the category background. Its native tint would otherwise cover the glass.
     LGStyleWallpaperMaterial(self, self, 20.0, YES, LGHostIdentifierAppLibrary, 0.68, LGCurrentGlassLevel > 0.0);
 }
@@ -2284,7 +2304,9 @@ static void LGReadLiveRendererStatus(int token) {
         CFPreferencesAppSynchronize(LGGlassPreferencesDomain());
         LGCurrentGlassLevel = LGReadGlassPreference(CFSTR("GlassLevel"));
         LGGlassTintAmount = LGReadGlassPreference(CFSTR("GlassTint"));
-        LGClockGlassEnabled = LGReadClockGlassEnabled();
+        LGClockGlassEnabled = LGReadGlassEnabled(LGClockGlassEnabledKey());
+        LGLibraryCategoriesGlassEnabled = LGReadGlassEnabled(LGLibraryCategoriesKey());
+        LGLibrarySearchGlassEnabled = LGReadGlassEnabled(LGLibrarySearchKey());
         LGGlassViews = [NSHashTable weakObjectsHashTable];
         int rendererToken;
         if (notify_register_dispatch(LGRendererStatusNotification, &rendererToken, dispatch_get_main_queue(), ^(int changedToken) {
@@ -2297,15 +2319,21 @@ static void LGReadLiveRendererStatus(int token) {
             CFPreferencesAppSynchronize(LGGlassPreferencesDomain());
             CGFloat level = LGReadGlassPreference(CFSTR("GlassLevel"));
             CGFloat tint = LGReadGlassPreference(CFSTR("GlassTint"));
-            BOOL clockEnabled = LGReadClockGlassEnabled();
+            BOOL clockEnabled = LGReadGlassEnabled(LGClockGlassEnabledKey());
+            BOOL categoriesEnabled = LGReadGlassEnabled(LGLibraryCategoriesKey());
+            BOOL searchEnabled = LGReadGlassEnabled(LGLibrarySearchKey());
             if (level == LGCurrentGlassLevel && tint == LGGlassTintAmount &&
-                clockEnabled == LGClockGlassEnabled) {
+                clockEnabled == LGClockGlassEnabled &&
+                categoriesEnabled == LGLibraryCategoriesGlassEnabled &&
+                searchEnabled == LGLibrarySearchGlassEnabled) {
                 return;
             }
 
             LGCurrentGlassLevel = level;
             LGGlassTintAmount = tint;
             LGClockGlassEnabled = clockEnabled;
+            LGLibraryCategoriesGlassEnabled = categoriesEnabled;
+            LGLibrarySearchGlassEnabled = searchEnabled;
             NSLog(@"[LiquidGlass16] Glass level: %.0f tint: %.0f", level * 100.0, tint * 100.0);
             [LGGlassViews.allObjects makeObjectsPerformSelector:@selector(setNeedsLayout)];
         });

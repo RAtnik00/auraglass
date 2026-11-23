@@ -29,6 +29,9 @@ typedef NS_ENUM(NSInteger, LGPreviewKind) {
 @property (nonatomic, strong) NSMutableArray<UIView *> *tints;
 @property (nonatomic, strong) UIStackView *page;
 @property (nonatomic, weak) UISwitch *clockSwitch;
+@property (nonatomic, weak) UISwitch *librarySearchSwitch;
+@property (nonatomic, weak) UISwitch *libraryCategoriesSwitch;
+@property (nonatomic, weak) UIView *librarySearchSurface;
 @property (nonatomic, weak) UISlider *levelSlider;
 @property (nonatomic, weak) UISlider *tintSlider;
 @end
@@ -117,7 +120,9 @@ typedef NS_ENUM(NSInteger, LGPreviewKind) {
     if (self.kind == LGPreviewClock) {
         [sample addArrangedSubview:[self surfaceWithText:@"9:41" height:124 style:UIFontTextStyleLargeTitle]];
     } else if (self.kind == LGPreviewLibrary) {
-        [sample addArrangedSubview:[self surfaceWithText:@"Поиск приложений" height:48 style:UIFontTextStyleBody]];
+        UIView *search = [self surfaceWithText:@"Поиск приложений" height:48 style:UIFontTextStyleBody];
+        [sample addArrangedSubview:search];
+        self.librarySearchSurface = search;
         UIStackView *categories = [UIStackView new];
         categories.axis = UILayoutConstraintAxisVertical;
         categories.spacing = 10;
@@ -145,14 +150,14 @@ typedef NS_ENUM(NSInteger, LGPreviewKind) {
     return slider;
 }
 
-- (void)addClockSwitch {
-    UILabel *label = [self label:@"Включить" style:UIFontTextStyleBody];
+- (UISwitch *)addGlassSwitchWithTitle:(NSString *)title accessibilityLabel:(NSString *)accessibilityLabel {
+    UILabel *label = [self label:title style:UIFontTextStyleBody];
     label.isAccessibilityElement = NO;
     UISwitch *toggle = [UISwitch new];
-    toggle.accessibilityLabel = @"Включить стеклянные часы";
+    toggle.accessibilityLabel = accessibilityLabel;
     [toggle setContentCompressionResistancePriority:UILayoutPriorityRequired
                                             forAxis:UILayoutConstraintAxisHorizontal];
-    [toggle addTarget:self action:@selector(clockGlassChanged:) forControlEvents:UIControlEventValueChanged];
+    [toggle addTarget:self action:@selector(glassSwitchChanged:) forControlEvents:UIControlEventValueChanged];
 
     UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[label, toggle]];
     row.alignment = UIStackViewAlignmentCenter;
@@ -163,12 +168,18 @@ typedef NS_ENUM(NSInteger, LGPreviewKind) {
     row.layer.cornerRadius = 18;
     row.layer.cornerCurve = kCACornerCurveContinuous;
     [self.page addArrangedSubview:row];
-    self.clockSwitch = toggle;
+    return toggle;
 }
 
-- (void)clockGlassChanged:(UISwitch *)sender {
+- (void)glassSwitchChanged:(UISwitch *)sender {
+    CFStringRef key = LGClockGlassEnabledKey();
+    if (sender == self.libraryCategoriesSwitch) {
+        key = LGLibraryCategoriesKey();
+    } else if (sender == self.librarySearchSwitch) {
+        key = LGLibrarySearchKey();
+    }
     CFStringRef domain = LGGlassPreferencesDomain();
-    CFPreferencesSetAppValue(LGClockGlassEnabledKey(), sender.on ? kCFBooleanTrue : kCFBooleanFalse, domain);
+    CFPreferencesSetAppValue(key, sender.on ? kCFBooleanTrue : kCFBooleanFalse, domain);
     if (CFPreferencesAppSynchronize(domain)) {
         notify_post(LGGlassPreferencesChanged);
     }
@@ -204,7 +215,10 @@ typedef NS_ENUM(NSInteger, LGPreviewKind) {
 
     [self addPreview];
     if (self.kind == LGPreviewClock) {
-        [self addClockSwitch];
+        self.clockSwitch = [self addGlassSwitchWithTitle:@"Включить" accessibilityLabel:@"Включить стеклянные часы"];
+    } else if (self.kind == LGPreviewLibrary) {
+        self.libraryCategoriesSwitch = [self addGlassSwitchWithTitle:@"Категории" accessibilityLabel:@"Стекло в категориях"];
+        self.librarySearchSwitch = [self addGlassSwitchWithTitle:@"Поиск" accessibilityLabel:@"Стекло в строке поиска"];
     }
     if (self.kind == LGPreviewMaterial) {
         self.levelSlider = [self addSliderWithTitle:@"Уровень стекла"];
@@ -219,7 +233,9 @@ typedef NS_ENUM(NSInteger, LGPreviewKind) {
     CFPreferencesAppSynchronize(LGGlassPreferencesDomain());
     self.level = LGReadGlassPreference(CFSTR("GlassLevel"));
     self.tint = LGReadGlassPreference(CFSTR("GlassTint"));
-    self.clockSwitch.on = LGReadClockGlassEnabled();
+    self.clockSwitch.on = LGReadGlassEnabled(LGClockGlassEnabledKey());
+    self.libraryCategoriesSwitch.on = LGReadGlassEnabled(LGLibraryCategoriesKey());
+    self.librarySearchSwitch.on = LGReadGlassEnabled(LGLibrarySearchKey());
     self.levelSlider.value = self.level * 100;
     self.tintSlider.value = self.tint * 100;
     [self updatePreview];
@@ -233,18 +249,27 @@ typedef NS_ENUM(NSInteger, LGPreviewKind) {
     [self updatePreview];
 }
 
+- (BOOL)isGlassEnabledForSurface:(UIView *)surface {
+    if (self.kind == LGPreviewClock) {
+        return self.clockSwitch.on;
+    }
+    if (self.kind == LGPreviewLibrary) {
+        return surface == self.librarySearchSurface ? self.librarySearchSwitch.on : self.libraryCategoriesSwitch.on;
+    }
+    return YES;
+}
+
 - (void)updatePreview {
     BOOL opaque = UIAccessibilityIsReduceTransparencyEnabled();
-    BOOL clockDisabled = self.kind == LGPreviewClock && !self.clockSwitch.on;
     for (UIVisualEffectView *surface in self.surfaces) {
-        surface.hidden = clockDisabled || opaque || self.level == 0;
+        surface.hidden = ![self isGlassEnabledForSurface:surface.superview] || opaque || self.level == 0;
         surface.effect = [UIBlurEffect effectWithStyle:self.level >= 0.5
             ? UIBlurEffectStyleSystemUltraThinMaterial : UIBlurEffectStyleSystemMaterial];
     }
     CGFloat opacity = opaque ? 1 : 1 - self.level * (0.86 - 0.62 * self.tint);
     for (UIView *tint in self.tints) {
-        tint.hidden = clockDisabled;
-        tint.superview.layer.borderWidth = clockDisabled ? 0 : 1;
+        tint.hidden = ![self isGlassEnabledForSurface:tint.superview];
+        tint.superview.layer.borderWidth = tint.hidden ? 0 : 1;
         tint.backgroundColor = [UIColor.systemBackgroundColor colorWithAlphaComponent:opacity];
     }
 }
