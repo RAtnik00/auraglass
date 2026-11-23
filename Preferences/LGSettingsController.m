@@ -28,6 +28,7 @@ typedef NS_ENUM(NSInteger, LGPreviewKind) {
 @property (nonatomic, strong) NSMutableArray<UIVisualEffectView *> *surfaces;
 @property (nonatomic, strong) NSMutableArray<UIView *> *tints;
 @property (nonatomic, strong) UIStackView *page;
+@property (nonatomic, weak) UISwitch *clockSwitch;
 @property (nonatomic, weak) UISlider *levelSlider;
 @property (nonatomic, weak) UISlider *tintSlider;
 @end
@@ -144,6 +145,36 @@ typedef NS_ENUM(NSInteger, LGPreviewKind) {
     return slider;
 }
 
+- (void)addClockSwitch {
+    UILabel *label = [self label:@"Включить" style:UIFontTextStyleBody];
+    label.isAccessibilityElement = NO;
+    UISwitch *toggle = [UISwitch new];
+    toggle.accessibilityLabel = @"Включить стеклянные часы";
+    [toggle setContentCompressionResistancePriority:UILayoutPriorityRequired
+                                            forAxis:UILayoutConstraintAxisHorizontal];
+    [toggle addTarget:self action:@selector(clockGlassChanged:) forControlEvents:UIControlEventValueChanged];
+
+    UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[label, toggle]];
+    row.alignment = UIStackViewAlignmentCenter;
+    row.spacing = 12;
+    row.layoutMargins = UIEdgeInsetsMake(12, 16, 12, 16);
+    row.layoutMarginsRelativeArrangement = YES;
+    row.backgroundColor = UIColor.secondarySystemGroupedBackgroundColor;
+    row.layer.cornerRadius = 18;
+    row.layer.cornerCurve = kCACornerCurveContinuous;
+    [self.page addArrangedSubview:row];
+    self.clockSwitch = toggle;
+}
+
+- (void)clockGlassChanged:(UISwitch *)sender {
+    CFStringRef domain = LGGlassPreferencesDomain();
+    CFPreferencesSetAppValue(LGClockGlassEnabledKey(), sender.on ? kCFBooleanTrue : kCFBooleanFalse, domain);
+    if (CFPreferencesAppSynchronize(domain)) {
+        notify_post(LGGlassPreferencesChanged);
+    }
+    [self updatePreview];
+}
+
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = @[@"Материал", @"Часы", @"Библиотека"][self.kind];
@@ -172,6 +203,9 @@ typedef NS_ENUM(NSInteger, LGPreviewKind) {
     ]];
 
     [self addPreview];
+    if (self.kind == LGPreviewClock) {
+        [self addClockSwitch];
+    }
     if (self.kind == LGPreviewMaterial) {
         self.levelSlider = [self addSliderWithTitle:@"Уровень стекла"];
         self.tintSlider = [self addSliderWithTitle:@"Тонировка"];
@@ -185,6 +219,7 @@ typedef NS_ENUM(NSInteger, LGPreviewKind) {
     CFPreferencesAppSynchronize(LGGlassPreferencesDomain());
     self.level = LGReadGlassPreference(CFSTR("GlassLevel"));
     self.tint = LGReadGlassPreference(CFSTR("GlassTint"));
+    self.clockSwitch.on = LGReadClockGlassEnabled();
     self.levelSlider.value = self.level * 100;
     self.tintSlider.value = self.tint * 100;
     [self updatePreview];
@@ -200,13 +235,16 @@ typedef NS_ENUM(NSInteger, LGPreviewKind) {
 
 - (void)updatePreview {
     BOOL opaque = UIAccessibilityIsReduceTransparencyEnabled();
+    BOOL clockDisabled = self.kind == LGPreviewClock && !self.clockSwitch.on;
     for (UIVisualEffectView *surface in self.surfaces) {
-        surface.hidden = opaque || self.level == 0;
+        surface.hidden = clockDisabled || opaque || self.level == 0;
         surface.effect = [UIBlurEffect effectWithStyle:self.level >= 0.5
             ? UIBlurEffectStyleSystemUltraThinMaterial : UIBlurEffectStyleSystemMaterial];
     }
     CGFloat opacity = opaque ? 1 : 1 - self.level * (0.86 - 0.62 * self.tint);
     for (UIView *tint in self.tints) {
+        tint.hidden = clockDisabled;
+        tint.superview.layer.borderWidth = clockDisabled ? 0 : 1;
         tint.backgroundColor = [UIColor.systemBackgroundColor colorWithAlphaComponent:opacity];
     }
 }

@@ -11,6 +11,7 @@
 #import "LiveRenderer/Backdrop.h"
 
 static CGFloat LGCurrentGlassLevel = 1.0;
+static BOOL LGClockGlassEnabled = YES;
 static NSHashTable<UIView *> *LGGlassViews;
 
 @interface SBDockView : UIView
@@ -862,6 +863,15 @@ static BOOL LGPlaceClockFill(UIImageView *fill, UILabel *label, CGFloat opacity,
 }
 
 static void LGApplyClockGlass(CSProminentTimeView *clock) {
+    if (!LGClockGlassEnabled) {
+        LGClockGlass *clockGlass = objc_getAssociatedObject(clock, &ClockGlassKey);
+        if (clockGlass) {
+            LGDetachClockGlass(clockGlass);
+            objc_setAssociatedObject(clock, &ClockGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        return;
+    }
+
     if (![clock respondsToSelector:@selector(textLabel)]) {
         return;
     }
@@ -2274,6 +2284,7 @@ static void LGReadLiveRendererStatus(int token) {
         CFPreferencesAppSynchronize(LGGlassPreferencesDomain());
         LGCurrentGlassLevel = LGReadGlassPreference(CFSTR("GlassLevel"));
         LGGlassTintAmount = LGReadGlassPreference(CFSTR("GlassTint"));
+        LGClockGlassEnabled = LGReadClockGlassEnabled();
         LGGlassViews = [NSHashTable weakObjectsHashTable];
         int rendererToken;
         if (notify_register_dispatch(LGRendererStatusNotification, &rendererToken, dispatch_get_main_queue(), ^(int changedToken) {
@@ -2286,12 +2297,15 @@ static void LGReadLiveRendererStatus(int token) {
             CFPreferencesAppSynchronize(LGGlassPreferencesDomain());
             CGFloat level = LGReadGlassPreference(CFSTR("GlassLevel"));
             CGFloat tint = LGReadGlassPreference(CFSTR("GlassTint"));
-            if (level == LGCurrentGlassLevel && tint == LGGlassTintAmount) {
+            BOOL clockEnabled = LGReadClockGlassEnabled();
+            if (level == LGCurrentGlassLevel && tint == LGGlassTintAmount &&
+                clockEnabled == LGClockGlassEnabled) {
                 return;
             }
 
             LGCurrentGlassLevel = level;
             LGGlassTintAmount = tint;
+            LGClockGlassEnabled = clockEnabled;
             NSLog(@"[LiquidGlass16] Glass level: %.0f tint: %.0f", level * 100.0, tint * 100.0);
             [LGGlassViews.allObjects makeObjectsPerformSelector:@selector(setNeedsLayout)];
         });

@@ -8,6 +8,17 @@ static inline CFStringRef LGGlassPreferencesDomain(void) {
     return CFSTR("io.github.ratnik00.liquidglass16");
 }
 
+static inline CFStringRef LGClockGlassEnabledKey(void) {
+    return CFSTR("ClockGlassEnabled");
+}
+
+static inline Boolean LGReadClockGlassEnabled(void) {
+    Boolean exists = 0;
+    Boolean enabled = CFPreferencesGetAppBooleanValue(
+        LGClockGlassEnabledKey(), LGGlassPreferencesDomain(), &exists);
+    return exists ? enabled : 1;
+}
+
 static inline double LGGlassPreferenceDefault(CFStringRef key) {
     return CFEqual(key, CFSTR("GlassTint")) ? LGDefaultGlassTintPercent : 100.0;
 }
