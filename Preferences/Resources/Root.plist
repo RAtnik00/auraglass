@@ -2,62 +2,40 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>title</key>
-    <string>LiquidGlass16</string>
-    <key>items</key>
-    <array>
-        <dict>
-            <key>cell</key>
-            <string>PSGroupCell</string>
-            <key>label</key>
-            <string>Уровень стекла</string>
-            <key>footerText</key>
-            <string>0 — монолит. 100 — максимальный эффект стекла.</string>
-        </dict>
-        <dict>
-            <key>cell</key>
-            <string>PSSliderCell</string>
-            <key>label</key>
-            <string>Уровень стекла</string>
-            <key>defaults</key>
-            <string>io.github.ratnik00.liquidglass16</string>
-            <key>key</key>
-            <string>GlassLevel</string>
-            <key>min</key>
-            <real>0</real>
-            <key>max</key>
-            <real>100</real>
-            <key>default</key>
-            <real>100</real>
-            <key>showValue</key>
-            <true/>
-        </dict>
-        <dict>
-            <key>cell</key>
-            <string>PSGroupCell</string>
-            <key>label</key>
-            <string>Тонировка</string>
-            <key>footerText</key>
-            <string>От прозрачного до тонированного стекла. Преломление сохраняется при любой тонировке.</string>
-        </dict>
-        <dict>
-            <key>cell</key>
-            <string>PSSliderCell</string>
-            <key>label</key>
-            <string>Тонировка</string>
-            <key>defaults</key>
-            <string>io.github.ratnik00.liquidglass16</string>
-            <key>key</key>
-            <string>GlassTint</string>
-            <key>min</key>
-            <real>0</real>
-            <key>max</key>
-            <real>100</real>
-            <key>default</key>
-            <real>35</real>
-            <key>showValue</key>
-            <true/>
-        </dict>
-    </array>
+	<key>title</key>
+	<string>LiquidGlass16</string>
+	<key>items</key>
+	<array>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>Предпросмотр</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>Материал</string>
+			<key>action</key>
+			<string>openMaterial</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>Часы</string>
+			<key>action</key>
+			<string>openClock</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>Библиотека</string>
+			<key>action</key>
+			<string>openLibrary</string>
+		</dict>
+	</array>
 </dict>
 </plist>

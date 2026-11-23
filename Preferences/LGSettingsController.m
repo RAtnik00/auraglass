@@ -1,8 +1,238 @@
 #import <UIKit/UIKit.h>
+#import <QuartzCore/QuartzCore.h>
 #import <Preferences/PSListController.h>
+#import <Preferences/PSViewController.h>
 #import <Preferences/PSSpecifier.h>
 #import <notify.h>
 #import "../GlassPreferences.h"
+
+typedef NS_ENUM(NSInteger, LGPreviewKind) {
+    LGPreviewMaterial,
+    LGPreviewClock,
+    LGPreviewLibrary,
+};
+
+@interface LGPreviewBackdrop : UIView
+@end
+
+@implementation LGPreviewBackdrop
++ (Class)layerClass {
+    return CAGradientLayer.class;
+}
+@end
+
+@interface LGPreviewController : PSViewController
+@property (nonatomic) LGPreviewKind kind;
+@property (nonatomic) double level;
+@property (nonatomic) double tint;
+@property (nonatomic, strong) NSMutableArray<UIVisualEffectView *> *surfaces;
+@property (nonatomic, strong) NSMutableArray<UIView *> *tints;
+@property (nonatomic, strong) UIStackView *page;
+@property (nonatomic, weak) UISlider *levelSlider;
+@property (nonatomic, weak) UISlider *tintSlider;
+@end
+
+@implementation LGPreviewController
+
+- (instancetype)initWithKind:(LGPreviewKind)kind {
+    self = [super init];
+    if (self) {
+        _kind = kind;
+        _surfaces = [NSMutableArray array];
+        _tints = [NSMutableArray array];
+    }
+    return self;
+}
+
+- (UILabel *)label:(NSString *)text style:(UIFontTextStyle)style {
+    UILabel *label = [UILabel new];
+    label.text = text;
+    label.font = [UIFont preferredFontForTextStyle:style];
+    label.adjustsFontForContentSizeCategory = YES;
+    label.numberOfLines = 0;
+    return label;
+}
+
+- (UIView *)surfaceWithText:(NSString *)text height:(CGFloat)height style:(UIFontTextStyle)style {
+    UIView *surface = [UIView new];
+    surface.layer.cornerRadius = 22;
+    surface.layer.cornerCurve = kCACornerCurveContinuous;
+    surface.layer.borderColor = [UIColor.whiteColor colorWithAlphaComponent:0.55].CGColor;
+    surface.layer.borderWidth = 1;
+    surface.clipsToBounds = YES;
+
+    UIVisualEffectView *blur = [[UIVisualEffectView alloc] initWithEffect:
+        [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterial]];
+    UIView *tint = [UIView new];
+    for (UIView *layer in @[blur, tint]) {
+        layer.frame = surface.bounds;
+        layer.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        [surface addSubview:layer];
+    }
+    [self.surfaces addObject:blur];
+    [self.tints addObject:tint];
+
+    UILabel *label = [self label:text style:style];
+    label.textAlignment = NSTextAlignmentCenter;
+    label.translatesAutoresizingMaskIntoConstraints = NO;
+    [surface addSubview:label];
+    [NSLayoutConstraint activateConstraints:@[
+        [label.topAnchor constraintEqualToAnchor:surface.topAnchor constant:8],
+        [label.bottomAnchor constraintEqualToAnchor:surface.bottomAnchor constant:-8],
+        [label.leadingAnchor constraintEqualToAnchor:surface.leadingAnchor constant:8],
+        [label.trailingAnchor constraintEqualToAnchor:surface.trailingAnchor constant:-8],
+        [surface.heightAnchor constraintGreaterThanOrEqualToConstant:height],
+    ]];
+    return surface;
+}
+
+- (void)addPreview {
+    LGPreviewBackdrop *background = [LGPreviewBackdrop new];
+    background.layer.cornerRadius = 30;
+    background.layer.cornerCurve = kCACornerCurveContinuous;
+    background.clipsToBounds = YES;
+    CAGradientLayer *gradient = (CAGradientLayer *)background.layer;
+    gradient.colors = @[
+        (id)[UIColor colorWithRed:0.10 green:0.27 blue:0.48 alpha:1].CGColor,
+        (id)[UIColor colorWithRed:0.35 green:0.68 blue:0.67 alpha:1].CGColor,
+        (id)[UIColor colorWithRed:0.89 green:0.65 blue:0.40 alpha:1].CGColor,
+    ];
+    gradient.startPoint = CGPointMake(0, 0);
+    gradient.endPoint = CGPointMake(1, 1);
+    [self.page addArrangedSubview:background];
+
+    UIStackView *sample = [UIStackView new];
+    sample.axis = UILayoutConstraintAxisVertical;
+    sample.spacing = 12;
+    sample.translatesAutoresizingMaskIntoConstraints = NO;
+    [background addSubview:sample];
+    [NSLayoutConstraint activateConstraints:@[
+        [sample.topAnchor constraintEqualToAnchor:background.topAnchor constant:28],
+        [sample.bottomAnchor constraintEqualToAnchor:background.bottomAnchor constant:-28],
+        [sample.leadingAnchor constraintEqualToAnchor:background.leadingAnchor constant:20],
+        [sample.trailingAnchor constraintEqualToAnchor:background.trailingAnchor constant:-20],
+    ]];
+
+    if (self.kind == LGPreviewClock) {
+        [sample addArrangedSubview:[self surfaceWithText:@"9:41" height:124 style:UIFontTextStyleLargeTitle]];
+    } else if (self.kind == LGPreviewLibrary) {
+        [sample addArrangedSubview:[self surfaceWithText:@"Поиск приложений" height:48 style:UIFontTextStyleBody]];
+        UIStackView *categories = [UIStackView new];
+        categories.axis = UILayoutConstraintAxisVertical;
+        categories.spacing = 10;
+        for (NSString *name in @[@"Продуктивность", @"Развлечения"]) {
+            [categories addArrangedSubview:[self surfaceWithText:name height:68 style:UIFontTextStyleHeadline]];
+        }
+        [sample addArrangedSubview:categories];
+    } else {
+        [sample addArrangedSubview:[self surfaceWithText:@"Образец материала" height:106 style:UIFontTextStyleTitle2]];
+        [sample addArrangedSubview:[self surfaceWithText:@"Поиск" height:46 style:UIFontTextStyleBody]];
+    }
+    background.isAccessibilityElement = YES;
+    background.accessibilityLabel = [@"Предпросмотр: " stringByAppendingString:self.title];
+}
+
+- (UISlider *)addSliderWithTitle:(NSString *)title {
+    [self.page addArrangedSubview:[self label:title style:UIFontTextStyleHeadline]];
+    UISlider *slider = [UISlider new];
+    slider.maximumValue = 100;
+    slider.accessibilityLabel = title;
+    [slider addTarget:self action:@selector(sliderChanged:) forControlEvents:UIControlEventValueChanged];
+    [slider addTarget:self action:@selector(commitSlider:)
+     forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
+    [self.page addArrangedSubview:slider];
+    return slider;
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @[@"Материал", @"Часы", @"Библиотека"][self.kind];
+    self.view.backgroundColor = UIColor.systemGroupedBackgroundColor;
+    UIScrollView *scroll = [UIScrollView new];
+    scroll.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.view addSubview:scroll];
+
+    self.page = [UIStackView new];
+    self.page.translatesAutoresizingMaskIntoConstraints = NO;
+    self.page.axis = UILayoutConstraintAxisVertical;
+    self.page.spacing = 16;
+    [scroll addSubview:self.page];
+    UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
+    UILayoutGuide *content = scroll.contentLayoutGuide;
+    [NSLayoutConstraint activateConstraints:@[
+        [scroll.topAnchor constraintEqualToAnchor:safe.topAnchor],
+        [scroll.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor],
+        [scroll.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor],
+        [scroll.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor],
+        [self.page.topAnchor constraintEqualToAnchor:content.topAnchor constant:20],
+        [self.page.bottomAnchor constraintEqualToAnchor:content.bottomAnchor constant:-20],
+        [self.page.leadingAnchor constraintEqualToAnchor:content.leadingAnchor constant:20],
+        [self.page.trailingAnchor constraintEqualToAnchor:content.trailingAnchor constant:-20],
+        [self.page.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor constant:-40],
+    ]];
+
+    [self addPreview];
+    if (self.kind == LGPreviewMaterial) {
+        self.levelSlider = [self addSliderWithTitle:@"Уровень стекла"];
+        self.tintSlider = [self addSliderWithTitle:@"Тонировка"];
+    }
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(reduceTransparencyChanged:)
+        name:UIAccessibilityReduceTransparencyStatusDidChangeNotification object:nil];
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    CFPreferencesAppSynchronize(LGGlassPreferencesDomain());
+    self.level = LGReadGlassPreference(CFSTR("GlassLevel"));
+    self.tint = LGReadGlassPreference(CFSTR("GlassTint"));
+    self.levelSlider.value = self.level * 100;
+    self.tintSlider.value = self.tint * 100;
+    [self updatePreview];
+}
+
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+}
+
+- (void)reduceTransparencyChanged:(NSNotification *)notification {
+    [self updatePreview];
+}
+
+- (void)updatePreview {
+    BOOL opaque = UIAccessibilityIsReduceTransparencyEnabled();
+    for (UIVisualEffectView *surface in self.surfaces) {
+        surface.hidden = opaque || self.level == 0;
+        surface.effect = [UIBlurEffect effectWithStyle:self.level >= 0.5
+            ? UIBlurEffectStyleSystemUltraThinMaterial : UIBlurEffectStyleSystemMaterial];
+    }
+    CGFloat opacity = opaque ? 1 : 1 - self.level * (0.86 - 0.62 * self.tint);
+    for (UIView *tint in self.tints) {
+        tint.backgroundColor = [UIColor.systemBackgroundColor colorWithAlphaComponent:opacity];
+    }
+}
+
+- (void)sliderChanged:(UISlider *)slider {
+    if (slider == self.levelSlider) {
+        self.level = slider.value / 100.0;
+    } else {
+        self.tint = slider.value / 100.0;
+    }
+    [self updatePreview];
+    if (!slider.tracking) {
+        [self commitSlider:slider];
+    }
+}
+
+- (void)commitSlider:(UISlider *)slider {
+    CFStringRef key = slider == self.levelSlider ? CFSTR("GlassLevel") : CFSTR("GlassTint");
+    double percent = round(LGNormalizeGlassPreference(key, slider.value) * 100.0);
+    CFStringRef domain = LGGlassPreferencesDomain();
+    CFPreferencesSetAppValue(key, (__bridge CFNumberRef)@(percent), domain);
+    if (CFPreferencesAppSynchronize(domain)) {
+        notify_post(LGGlassPreferencesChanged);
+    }
+}
+@end
 
 @interface LGSettingsController : PSListController
 @end
@@ -16,28 +246,11 @@
     return _specifiers;
 }
 
-- (id)readPreferenceValue:(PSSpecifier *)specifier {
-    NSString *key = [specifier propertyForKey:@"key"];
-    if (!key.length) {
-        return nil;
-    }
-    CFPreferencesAppSynchronize(LGGlassPreferencesDomain());
-    return @(round(LGReadGlassPreference((__bridge CFStringRef)key) * 100.0));
+- (void)openMaterial { [self openPreview:LGPreviewMaterial]; }
+- (void)openClock { [self openPreview:LGPreviewClock]; }
+- (void)openLibrary { [self openPreview:LGPreviewLibrary]; }
+
+- (void)openPreview:(LGPreviewKind)kind {
+    [self pushController:[[LGPreviewController alloc] initWithKind:kind]];
 }
-
-- (void)setPreferenceValue:(id)value specifier:(PSSpecifier *)specifier {
-    NSString *property = [specifier propertyForKey:@"key"];
-    if (!property.length || ![value isKindOfClass:NSNumber.class]) {
-        return;
-    }
-
-    CFStringRef key = (__bridge CFStringRef)property;
-    NSNumber *percent = @(round(LGNormalizeGlassPreference(key, [value doubleValue]) * 100.0));
-    CFStringRef domain = LGGlassPreferencesDomain();
-    CFPreferencesSetAppValue(key, (__bridge CFNumberRef)percent, domain);
-    if (CFPreferencesAppSynchronize(domain)) {
-        notify_post(LGGlassPreferencesChanged);
-    }
-}
-
 @end
