@@ -16,6 +16,17 @@ typedef NS_ENUM(NSInteger, LGPreviewKind) {
     LGPreviewNavigation,
 };
 
+static NSArray<NSString *> *LGReferenceNames(void) {
+    return @[@"material-dark", @"clock", @"library", @"buttons", @"alerts", @"navigation"];
+}
+
+static UIColor *LGSettingsBackground(void) {
+    return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *traits) {
+        return traits.userInterfaceStyle == UIUserInterfaceStyleDark
+            ? UIColor.blackColor : UIColor.systemGroupedBackgroundColor;
+    }];
+}
+
 static CFStringRef LGNavigationGlassKey(void) {
     return CFSTR("NavigationGlassEnabled");
 }
@@ -95,9 +106,16 @@ static void LGUpdateNavigationAppearance(UIViewController *controller, BOOL enab
 @property (nonatomic, strong) NSMutableArray<UIView *> *tints;
 @property (nonatomic, strong) UIStackView *page;
 @property (nonatomic, weak) UIView *previewBackdrop;
-@property (nonatomic, weak) UISegmentedControl *previewAppearance;
-@property (nonatomic, weak) UISwitch *previewTransparency;
-@property (nonatomic, weak) UISwitch *previewContrast;
+@property (nonatomic) UIUserInterfaceStyle previewStyle;
+@property (nonatomic) BOOL previewTransparency;
+@property (nonatomic) BOOL previewContrast;
+@property (nonatomic) BOOL showsLivePreview;
+@property (nonatomic) BOOL showsLibraryHome;
+@property (nonatomic, weak) UIButton *referenceButton;
+@property (nonatomic, weak) UIStackView *liveSample;
+@property (nonatomic, weak) UIButton *previewToggle;
+@property (nonatomic, weak) UIButton *libraryReferenceToggle;
+@property (nonatomic, strong) NSArray<UIButton *> *modeButtons;
 @property (nonatomic, weak) UISwitch *clockSwitch;
 @property (nonatomic, weak) UISwitch *quickActionsSwitch;
 @property (nonatomic, weak) UISwitch *alertsSwitch;
@@ -227,13 +245,13 @@ static void LGUpdateNavigationAppearance(UIViewController *controller, BOOL enab
 - (void)addAlertPreviewToStack:(UIStackView *)sample {
     UIView *dialog = [self surfaceWithText:@"" height:0 style:UIFontTextStyleBody];
     self.alertPreview = dialog;
-    UILabel *title = [self label:@"Сохранить изменения?" style:UIFontTextStyleHeadline];
+    UILabel *title = [self label:@"Удалить фото?" style:UIFontTextStyleHeadline];
     title.accessibilityTraits |= UIAccessibilityTraitHeader;
     self.alertTitle = title;
-    UILabel *message = [self label:@"Демонстрационный диалог" style:UIFontTextStyleSubheadline];
+    UILabel *message = [self label:@"Фото будет удалено со всех устройств." style:UIFontTextStyleSubheadline];
 
-    UIButton *cancel = [self alertPreviewButtonWithTitle:@"Отмена" action:@selector(closeAlertPreview) prominent:NO];
-    UIButton *save = [self alertPreviewButtonWithTitle:@"Сохранить" action:@selector(closeAlertPreview) prominent:YES];
+    UIButton *cancel = [self alertPreviewButtonWithTitle:@"Отменить" action:@selector(closeAlertPreview) prominent:NO];
+    UIButton *save = [self alertPreviewButtonWithTitle:@"Удалить" action:@selector(closeAlertPreview) prominent:YES];
     UIStackView *actions = [[UIStackView alloc] initWithArrangedSubviews:@[cancel, save]];
     actions.spacing = 8;
     actions.distribution = UIStackViewDistributionFillEqually;
@@ -400,13 +418,26 @@ static void LGUpdateNavigationAppearance(UIViewController *controller, BOOL enab
     ];
     gradient.startPoint = CGPointMake(0, 0);
     gradient.endPoint = CGPointMake(1, 1);
-    [self.page addArrangedSubview:background];
+    UIStackView *previewRow = [[UIStackView alloc] initWithArrangedSubviews:@[background]];
+    previewRow.axis = UILayoutConstraintAxisVertical;
+    previewRow.alignment = UIStackViewAlignmentCenter;
+    [self.page addArrangedSubview:previewRow];
+    BOOL portrait = self.kind == LGPreviewClock || self.kind == LGPreviewLibrary;
+    CGFloat aspect = portrait ? 1420.0 / 653.0 : (self.kind == LGPreviewAlerts ? 0.8 :
+        (self.kind == LGPreviewButtons ? 722.0 / 1092.0 : 1.0));
+    [background.widthAnchor constraintEqualToAnchor:previewRow.widthAnchor
+                                         multiplier:portrait ? 0.60 : 1.0].active = YES;
+    NSLayoutConstraint *aspectConstraint = [background.heightAnchor constraintEqualToAnchor:background.widthAnchor
+                                                                                 multiplier:aspect];
+    aspectConstraint.priority = UILayoutPriorityDefaultHigh;
+    aspectConstraint.active = YES;
 
     UIStackView *sample = [UIStackView new];
     sample.axis = UILayoutConstraintAxisVertical;
     sample.spacing = 12;
     sample.translatesAutoresizingMaskIntoConstraints = NO;
     [background addSubview:sample];
+    self.liveSample = sample;
     [NSLayoutConstraint activateConstraints:@[
         [sample.topAnchor constraintEqualToAnchor:background.topAnchor constant:28],
         [sample.bottomAnchor constraintEqualToAnchor:background.bottomAnchor constant:-28],
@@ -437,8 +468,20 @@ static void LGUpdateNavigationAppearance(UIViewController *controller, BOOL enab
         [sample addArrangedSubview:[self surfaceWithText:@"Образец материала" height:106 style:UIFontTextStyleTitle2]];
         [sample addArrangedSubview:[self surfaceWithText:@"Поиск" height:46 style:UIFontTextStyleBody]];
     }
-    background.isAccessibilityElement = self.kind != LGPreviewButtons && self.kind != LGPreviewAlerts && self.kind != LGPreviewNavigation;
-    background.accessibilityLabel = [@"Предпросмотр: " stringByAppendingString:self.title];
+    UIButton *reference = [UIButton new];
+    reference.translatesAutoresizingMaskIntoConstraints = NO;
+    reference.accessibilityLabel = [@"Образец: " stringByAppendingString:self.title];
+    reference.accessibilityHint = @"Открывает живое превью";
+    reference.imageView.contentMode = UIViewContentModeScaleToFill;
+    [reference addTarget:self action:@selector(showLivePreview) forControlEvents:UIControlEventTouchUpInside];
+    [background addSubview:reference];
+    [NSLayoutConstraint activateConstraints:@[
+        [reference.topAnchor constraintEqualToAnchor:background.topAnchor],
+        [reference.bottomAnchor constraintEqualToAnchor:background.bottomAnchor],
+        [reference.leadingAnchor constraintEqualToAnchor:background.leadingAnchor],
+        [reference.trailingAnchor constraintEqualToAnchor:background.trailingAnchor],
+    ]];
+    self.referenceButton = reference;
 }
 
 - (UISlider *)addSliderWithTitle:(NSString *)title {
@@ -465,10 +508,10 @@ static void LGUpdateNavigationAppearance(UIViewController *controller, BOOL enab
     UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[label, toggle]];
     row.alignment = UIStackViewAlignmentCenter;
     row.spacing = 12;
-    row.layoutMargins = UIEdgeInsetsMake(12, 16, 12, 16);
+    row.layoutMargins = UIEdgeInsetsMake(10, 18, 10, 18);
     row.layoutMarginsRelativeArrangement = YES;
     row.backgroundColor = UIColor.secondarySystemGroupedBackgroundColor;
-    row.layer.cornerRadius = 18;
+    row.layer.cornerRadius = 24;
     row.layer.cornerCurve = kCACornerCurveContinuous;
     [self.page addArrangedSubview:row];
     return toggle;
@@ -479,27 +522,156 @@ static void LGUpdateNavigationAppearance(UIViewController *controller, BOOL enab
 }
 
 - (void)addPreviewControls {
-    [self.page addArrangedSubview:[self label:@"Режимы предпросмотра" style:UIFontTextStyleHeadline]];
-    [self.page addArrangedSubview:[self label:@"Оформление" style:UIFontTextStyleSubheadline]];
-    UISegmentedControl *appearance = [[UISegmentedControl alloc] initWithItems:@[@"Авто", @"Светлое", @"Тёмное"]];
-    appearance.accessibilityLabel = @"Оформление предпросмотра";
-    appearance.selectedSegmentIndex = 0;
-    [appearance addTarget:self action:@selector(previewModeChanged:) forControlEvents:UIControlEventValueChanged];
-    [self.page addArrangedSubview:appearance];
-    self.previewAppearance = appearance;
-    self.previewTransparency = [self addSwitchWithTitle:@"Понижение прозрачности"
-                                      accessibilityLabel:@"Понижение прозрачности в предпросмотре"
-                                                     action:@selector(previewModeChanged:)];
-    self.previewContrast = [self addSwitchWithTitle:@"Повышение контраста"
-                                  accessibilityLabel:@"Повышение контраста в предпросмотре"
-                                                 action:@selector(previewModeChanged:)];
+    NSArray<NSString *> *titles = @[@"Оформление", @"Понижение прозрачности", @"Увеличение контраста"];
+    NSArray<NSString *> *symbols = @[@"circle.lefthalf.filled", @"square.on.square", @"circle.righthalf.filled"];
+    UIStackView *row = [UIStackView new];
+    row.spacing = 4;
+    row.distribution = UIStackViewDistributionFillEqually;
+    NSMutableArray<UIButton *> *buttons = [NSMutableArray array];
+    for (NSUInteger index = 0; index < titles.count; index++) {
+        UIButtonConfiguration *configuration = [UIButtonConfiguration plainButtonConfiguration];
+        configuration.image = [UIImage systemImageNamed:symbols[index]];
+        configuration.imagePlacement = NSDirectionalRectEdgeTop;
+        configuration.imagePadding = 8;
+        configuration.titleAlignment = UIButtonConfigurationTitleAlignmentCenter;
+        configuration.title = titles[index];
+        configuration.titleLineBreakMode = NSLineBreakByTruncatingTail;
+        configuration.contentInsets = NSDirectionalEdgeInsetsMake(8, 2, 8, 2);
+        UIButton *button = [UIButton buttonWithConfiguration:configuration primaryAction:nil];
+        button.tag = index;
+        button.accessibilityLabel = titles[index];
+        [button addTarget:self action:@selector(changePreviewMode:) forControlEvents:UIControlEventTouchUpInside];
+        [row addArrangedSubview:button];
+        [buttons addObject:button];
+    }
+    self.modeButtons = buttons;
+    [self.page addArrangedSubview:row];
+
+    UIButton *previewToggle = [UIButton buttonWithType:UIButtonTypeSystem];
+    [previewToggle addTarget:self action:@selector(toggleReferencePreview) forControlEvents:UIControlEventTouchUpInside];
+    [self.page addArrangedSubview:previewToggle];
+    self.previewToggle = previewToggle;
+    if (self.kind == LGPreviewLibrary) {
+        UIButton *alternate = [UIButton buttonWithType:UIButtonTypeSystem];
+        [alternate addTarget:self action:@selector(toggleLibraryReference) forControlEvents:UIControlEventTouchUpInside];
+        [self.page addArrangedSubview:alternate];
+        self.libraryReferenceToggle = alternate;
+    }
 }
 
-- (void)previewModeChanged:(UIControl *)sender {
+- (void)showLivePreview {
+    self.showsLivePreview = YES;
+    [self updatePreview];
+    UIAccessibilityPostNotification(UIAccessibilityLayoutChangedNotification, self.liveSample);
+}
+
+- (void)toggleReferencePreview {
+    self.showsLivePreview = !self.showsLivePreview;
     [self updatePreview];
 }
 
+- (void)toggleLibraryReference {
+    self.showsLibraryHome = !self.showsLibraryHome;
+    self.showsLivePreview = NO;
+    [self updatePreview];
+}
+
+- (void)changePreviewMode:(UIButton *)sender {
+    if (sender.tag == 0) {
+        UIUserInterfaceStyle current = self.previewStyle ?: self.traitCollection.userInterfaceStyle;
+        self.previewStyle = current == UIUserInterfaceStyleDark ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark;
+    } else if (sender.tag == 1) {
+        self.previewTransparency = !self.previewTransparency;
+    } else {
+        self.previewContrast = !self.previewContrast;
+    }
+    [self showLivePreview];
+}
+
+- (void)updateReferencePreview {
+    BOOL dark = (self.previewStyle ?: self.traitCollection.userInterfaceStyle) == UIUserInterfaceStyleDark;
+    NSString *name = LGReferenceNames()[self.kind];
+    if (self.kind == LGPreviewMaterial && !dark) {
+        name = @"material-light";
+    } else if (self.kind == LGPreviewLibrary && self.showsLibraryHome) {
+        name = @"library-home";
+    }
+    // Load the cropped preview from the preference bundle, not the Settings app.
+    NSBundle *bundle = [NSBundle bundleForClass:self.class];
+    if (![[self.referenceButton accessibilityIdentifier] isEqualToString:name]) {
+        NSString *path = [bundle pathForResource:name ofType:@"jpg" inDirectory:@"Reference"];
+        [self.referenceButton setBackgroundImage:path ? [UIImage imageWithContentsOfFile:path] : nil
+                                        forState:UIControlStateNormal];
+        self.referenceButton.accessibilityIdentifier = name;
+    }
+    BOOL showReference = !self.showsLivePreview && [self.referenceButton backgroundImageForState:UIControlStateNormal];
+    self.referenceButton.hidden = !showReference;
+    self.liveSample.hidden = showReference;
+    [self.previewToggle setTitle:showReference ? @"Живое превью" : @"Образец из референса" forState:UIControlStateNormal];
+    [self.libraryReferenceToggle setTitle:self.showsLibraryHome ? @"Показать библиотеку" : @"Показать экран «Домой»"
+                                 forState:UIControlStateNormal];
+    NSArray<NSString *> *values = @[dark ? @"тёмное" : @"светлое",
+        self.previewTransparency ? @"вкл." : @"выкл.", self.previewContrast ? @"вкл." : @"выкл."];
+    for (NSUInteger index = 0; index < self.modeButtons.count; index++) {
+        UIButton *button = self.modeButtons[index];
+        UIButtonConfiguration *configuration = button.configuration;
+        BOOL selected = index == 0 ? dark : index == 1 ? self.previewTransparency : self.previewContrast;
+        NSArray<NSString *> *icons = @[@"circle.lefthalf.filled", @"square.on.square", @"circle.righthalf.filled"];
+        UIImage *symbol = [[UIImage systemImageNamed:icons[index]] imageWithConfiguration:
+            [UIImageSymbolConfiguration configurationWithPointSize:25 weight:UIImageSymbolWeightSemibold]];
+        UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(56, 56)];
+        configuration.image = [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
+            UIColor *fill = selected ? UIColor.systemBlueColor : UIColor.secondarySystemGroupedBackgroundColor;
+            [fill setFill];
+            [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(0, 0, 56, 56)] fill];
+            UIImage *icon = [symbol imageWithTintColor:selected ? UIColor.whiteColor : UIColor.labelColor
+                                        renderingMode:UIImageRenderingModeAlwaysOriginal];
+            [icon drawAtPoint:CGPointMake((56 - icon.size.width) / 2, (56 - icon.size.height) / 2)];
+        }];
+        configuration.subtitle = values[index];
+        button.configuration = configuration;
+        button.accessibilityValue = values[index];
+    }
+}
+
+- (void)addSettingsCaption:(NSString *)text {
+    UILabel *caption = [self label:text style:UIFontTextStyleFootnote];
+    caption.textColor = UIColor.secondaryLabelColor;
+    [self.page addArrangedSubview:caption];
+}
+
+- (void)addApplicationsRow {
+    UIButtonConfiguration *configuration = UIButtonConfiguration.grayButtonConfiguration;
+    configuration.title = @"Приложения";
+    configuration.image = [UIImage systemImageNamed:@"chevron.right"];
+    configuration.imagePlacement = NSDirectionalRectEdgeTrailing;
+    configuration.imagePadding = 12;
+    configuration.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
+    configuration.contentInsets = NSDirectionalEdgeInsetsMake(12, 18, 12, 18);
+    UIButton *row = [UIButton buttonWithConfiguration:configuration primaryAction:nil];
+    row.contentHorizontalAlignment = UIControlContentHorizontalAlignmentFill;
+    [row addTarget:self action:@selector(showApplicationsScope) forControlEvents:UIControlEventTouchUpInside];
+    [self.page addArrangedSubview:row];
+    [self addSettingsCaption:@"Здесь можно посмотреть, где действует эффект."];
+}
+
+- (void)showApplicationsScope {
+    NSString *scope = @"Эффект применяется внутри SpringBoard. Настройки для отдельных приложений пока недоступны.";
+    if (self.kind == LGPreviewNavigation) {
+        scope = @"Эффект применяется внутри раздела LiquidGlass16. Настройки для отдельных приложений пока недоступны.";
+    }
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Приложения" message:scope
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Готово" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)goBack {
+    [self.navigationController popViewControllerAnimated:YES];
+}
+
 - (void)glassSwitchChanged:(UISwitch *)sender {
+    self.showsLivePreview = YES;
     CFStringRef key = LGClockGlassEnabledKey();
     if (sender == self.libraryCategoriesSwitch) {
         key = LGLibraryCategoriesKey();
@@ -522,8 +694,21 @@ static void LGUpdateNavigationAppearance(UIViewController *controller, BOOL enab
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @[@"Материал", @"Часы", @"Библиотека", @"Кнопки", @"Алерты", @"Панели навигации"][self.kind];
-    self.view.backgroundColor = UIColor.systemGroupedBackgroundColor;
+    self.title = @[@"Liquid Glass", @"Часы", @"Библиотека", @"Кнопки", @"Алерты", @"Навбар и Тулбар"][self.kind];
+    self.view.backgroundColor = LGSettingsBackground();
+    self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
+    self.navigationItem.leftItemsSupplementBackButton = NO;
+    UIButton *back = [UIButton buttonWithType:UIButtonTypeSystem];
+    [back setImage:[UIImage systemImageNamed:@"chevron.left"
+                           withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:21 weight:UIImageSymbolWeightBold]]
+          forState:UIControlStateNormal];
+    back.tintColor = UIColor.labelColor;
+    back.backgroundColor = UIColor.secondarySystemGroupedBackgroundColor;
+    back.layer.cornerRadius = 20;
+    back.accessibilityLabel = @"Назад";
+    back.frame = CGRectMake(0, 0, 40, 40);
+    [back addTarget:self action:@selector(goBack) forControlEvents:UIControlEventTouchUpInside];
+    self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithCustomView:back];
     UIScrollView *scroll = [UIScrollView new];
     scroll.translatesAutoresizingMaskIntoConstraints = NO;
     [self.view addSubview:scroll];
@@ -540,11 +725,11 @@ static void LGUpdateNavigationAppearance(UIViewController *controller, BOOL enab
         [scroll.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor],
         [scroll.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor],
         [scroll.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor],
-        [self.page.topAnchor constraintEqualToAnchor:content.topAnchor constant:20],
+        [self.page.topAnchor constraintEqualToAnchor:content.topAnchor constant:38],
         [self.page.bottomAnchor constraintEqualToAnchor:content.bottomAnchor constant:-20],
-        [self.page.leadingAnchor constraintEqualToAnchor:content.leadingAnchor constant:20],
-        [self.page.trailingAnchor constraintEqualToAnchor:content.trailingAnchor constant:-20],
-        [self.page.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor constant:-40],
+        [self.page.leadingAnchor constraintEqualToAnchor:content.leadingAnchor constant:15],
+        [self.page.trailingAnchor constraintEqualToAnchor:content.trailingAnchor constant:-15],
+        [self.page.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor constant:-30],
     ]];
 
     [self addPreview];
@@ -556,20 +741,28 @@ static void LGUpdateNavigationAppearance(UIViewController *controller, BOOL enab
         self.librarySearchSwitch = [self addGlassSwitchWithTitle:@"Поиск" accessibilityLabel:@"Стекло в строке поиска"];
     }
     if (self.kind == LGPreviewButtons) {
-        self.quickActionsSwitch = [self addGlassSwitchWithTitle:@"Включить стекло"
+        self.quickActionsSwitch = [self addGlassSwitchWithTitle:@"Включить"
                                             accessibilityLabel:@"Стекло на кнопках экрана блокировки"];
     }
     if (self.kind == LGPreviewAlerts) {
-        self.alertsSwitch = [self addGlassSwitchWithTitle:@"Включить стекло"
+        self.alertsSwitch = [self addGlassSwitchWithTitle:@"Включить"
                                       accessibilityLabel:@"Стекло в системных алертах"];
     }
     if (self.kind == LGPreviewNavigation) {
-        self.navigationSwitch = [self addGlassSwitchWithTitle:@"Включить стекло"
+        self.navigationSwitch = [self addGlassSwitchWithTitle:@"Включить"
                                           accessibilityLabel:@"Стекло панелей навигации"];
+    }
+    if (self.kind == LGPreviewClock || self.kind == LGPreviewButtons ||
+        self.kind == LGPreviewAlerts || self.kind == LGPreviewNavigation) {
+        [self addSettingsCaption:[NSString stringWithFormat:@"Включает эффект Liquid Glass для раздела «%@».", self.title]];
+    }
+    if (self.kind == LGPreviewButtons || self.kind == LGPreviewAlerts || self.kind == LGPreviewNavigation) {
+        [self addApplicationsRow];
     }
     if (self.kind == LGPreviewMaterial) {
         self.levelSlider = [self addSliderWithTitle:@"Уровень стекла"];
         self.tintSlider = [self addSliderWithTitle:@"Тонировка"];
+        [self addSettingsCaption:@"Прозрачный материал пропускает больше фона. Тонировка делает стекло менее прозрачным и повышает контраст."];
     }
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(reduceTransparencyChanged:)
         name:UIAccessibilityReduceTransparencyStatusDidChangeNotification object:nil];
@@ -613,11 +806,10 @@ static void LGUpdateNavigationAppearance(UIViewController *controller, BOOL enab
 }
 
 - (void)updatePreview {
-    NSInteger appearance = self.previewAppearance.selectedSegmentIndex;
-    self.previewBackdrop.overrideUserInterfaceStyle = appearance == 1 ? UIUserInterfaceStyleLight
-        : (appearance == 2 ? UIUserInterfaceStyleDark : UIUserInterfaceStyleUnspecified);
-    BOOL opaque = self.previewTransparency.on || UIAccessibilityIsReduceTransparencyEnabled();
-    BOOL contrast = self.previewContrast.on;
+    self.previewBackdrop.overrideUserInterfaceStyle = self.previewStyle;
+    [self updateReferencePreview];
+    BOOL opaque = self.previewTransparency || UIAccessibilityIsReduceTransparencyEnabled();
+    BOOL contrast = self.previewContrast;
     BOOL navigationEnabled = self.navigationSwitch ? self.navigationSwitch.on
         : LGReadGlassEnabled(LGNavigationGlassKey());
     LGUpdateNavigationAppearance(self, navigationEnabled);
@@ -629,7 +821,7 @@ static void LGUpdateNavigationAppearance(UIViewController *controller, BOOL enab
     }];
     // CALayer stores resolved colors, so resolve against the sample's chosen style.
     UITraitCollection *traits = self.previewBackdrop.traitCollection;
-    if (appearance == 1 || appearance == 2) {
+    if (self.previewStyle != UIUserInterfaceStyleUnspecified) {
         traits = [UITraitCollection traitCollectionWithUserInterfaceStyle:
             self.previewBackdrop.overrideUserInterfaceStyle];
     }
@@ -676,6 +868,7 @@ static void LGUpdateNavigationAppearance(UIViewController *controller, BOOL enab
 }
 
 - (void)sliderChanged:(UISlider *)slider {
+    self.showsLivePreview = YES;
     if (slider == self.levelSlider) {
         self.level = slider.value / 100.0;
     } else {
@@ -724,6 +917,8 @@ static void LGUpdateNavigationAppearance(UIViewController *controller, BOOL enab
 
 - (void)viewDidLoad {
     [super viewDidLoad];
+    self.view.backgroundColor = LGSettingsBackground();
+    self.tableView.backgroundColor = LGSettingsBackground();
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(navigationTransparencyChanged:)
         name:UIAccessibilityReduceTransparencyStatusDidChangeNotification object:nil];
 }
