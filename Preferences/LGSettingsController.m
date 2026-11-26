@@ -94,6 +94,10 @@ static void LGUpdateNavigationAppearance(UIViewController *controller, BOOL enab
 @property (nonatomic, strong) NSMutableArray<UIVisualEffectView *> *surfaces;
 @property (nonatomic, strong) NSMutableArray<UIView *> *tints;
 @property (nonatomic, strong) UIStackView *page;
+@property (nonatomic, weak) UIView *previewBackdrop;
+@property (nonatomic, weak) UISegmentedControl *previewAppearance;
+@property (nonatomic, weak) UISwitch *previewTransparency;
+@property (nonatomic, weak) UISwitch *previewContrast;
 @property (nonatomic, weak) UISwitch *clockSwitch;
 @property (nonatomic, weak) UISwitch *quickActionsSwitch;
 @property (nonatomic, weak) UISwitch *alertsSwitch;
@@ -384,6 +388,7 @@ static void LGUpdateNavigationAppearance(UIViewController *controller, BOOL enab
 
 - (void)addPreview {
     LGPreviewBackdrop *background = [LGPreviewBackdrop new];
+    self.previewBackdrop = background;
     background.layer.cornerRadius = 30;
     background.layer.cornerCurve = kCACornerCurveContinuous;
     background.clipsToBounds = YES;
@@ -448,14 +453,14 @@ static void LGUpdateNavigationAppearance(UIViewController *controller, BOOL enab
     return slider;
 }
 
-- (UISwitch *)addGlassSwitchWithTitle:(NSString *)title accessibilityLabel:(NSString *)accessibilityLabel {
+- (UISwitch *)addSwitchWithTitle:(NSString *)title accessibilityLabel:(NSString *)accessibilityLabel action:(SEL)action {
     UILabel *label = [self label:title style:UIFontTextStyleBody];
     label.isAccessibilityElement = NO;
     UISwitch *toggle = [UISwitch new];
     toggle.accessibilityLabel = accessibilityLabel;
     [toggle setContentCompressionResistancePriority:UILayoutPriorityRequired
                                             forAxis:UILayoutConstraintAxisHorizontal];
-    [toggle addTarget:self action:@selector(glassSwitchChanged:) forControlEvents:UIControlEventValueChanged];
+    [toggle addTarget:self action:action forControlEvents:UIControlEventValueChanged];
 
     UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[label, toggle]];
     row.alignment = UIStackViewAlignmentCenter;
@@ -467,6 +472,31 @@ static void LGUpdateNavigationAppearance(UIViewController *controller, BOOL enab
     row.layer.cornerCurve = kCACornerCurveContinuous;
     [self.page addArrangedSubview:row];
     return toggle;
+}
+
+- (UISwitch *)addGlassSwitchWithTitle:(NSString *)title accessibilityLabel:(NSString *)accessibilityLabel {
+    return [self addSwitchWithTitle:title accessibilityLabel:accessibilityLabel action:@selector(glassSwitchChanged:)];
+}
+
+- (void)addPreviewControls {
+    [self.page addArrangedSubview:[self label:@"Режимы предпросмотра" style:UIFontTextStyleHeadline]];
+    [self.page addArrangedSubview:[self label:@"Оформление" style:UIFontTextStyleSubheadline]];
+    UISegmentedControl *appearance = [[UISegmentedControl alloc] initWithItems:@[@"Авто", @"Светлое", @"Тёмное"]];
+    appearance.accessibilityLabel = @"Оформление предпросмотра";
+    appearance.selectedSegmentIndex = 0;
+    [appearance addTarget:self action:@selector(previewModeChanged:) forControlEvents:UIControlEventValueChanged];
+    [self.page addArrangedSubview:appearance];
+    self.previewAppearance = appearance;
+    self.previewTransparency = [self addSwitchWithTitle:@"Понижение прозрачности"
+                                      accessibilityLabel:@"Понижение прозрачности в предпросмотре"
+                                                     action:@selector(previewModeChanged:)];
+    self.previewContrast = [self addSwitchWithTitle:@"Повышение контраста"
+                                  accessibilityLabel:@"Повышение контраста в предпросмотре"
+                                                 action:@selector(previewModeChanged:)];
+}
+
+- (void)previewModeChanged:(UIControl *)sender {
+    [self updatePreview];
 }
 
 - (void)glassSwitchChanged:(UISwitch *)sender {
@@ -518,6 +548,7 @@ static void LGUpdateNavigationAppearance(UIViewController *controller, BOOL enab
     ]];
 
     [self addPreview];
+    [self addPreviewControls];
     if (self.kind == LGPreviewClock) {
         self.clockSwitch = [self addGlassSwitchWithTitle:@"Включить" accessibilityLabel:@"Включить стеклянные часы"];
     } else if (self.kind == LGPreviewLibrary) {
@@ -582,15 +613,35 @@ static void LGUpdateNavigationAppearance(UIViewController *controller, BOOL enab
 }
 
 - (void)updatePreview {
-    BOOL opaque = UIAccessibilityIsReduceTransparencyEnabled();
+    NSInteger appearance = self.previewAppearance.selectedSegmentIndex;
+    self.previewBackdrop.overrideUserInterfaceStyle = appearance == 1 ? UIUserInterfaceStyleLight
+        : (appearance == 2 ? UIUserInterfaceStyleDark : UIUserInterfaceStyleUnspecified);
+    BOOL opaque = self.previewTransparency.on || UIAccessibilityIsReduceTransparencyEnabled();
+    BOOL contrast = self.previewContrast.on;
     BOOL navigationEnabled = self.navigationSwitch ? self.navigationSwitch.on
         : LGReadGlassEnabled(LGNavigationGlassKey());
     LGUpdateNavigationAppearance(self, navigationEnabled);
+
+    UIColor *outline = [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *traits) {
+        BOOL dark = traits.userInterfaceStyle == UIUserInterfaceStyleDark;
+        return [(dark ? UIColor.whiteColor : UIColor.blackColor)
+            colorWithAlphaComponent:contrast ? 0.88 : 0.35];
+    }];
+    // CALayer stores resolved colors, so resolve against the sample's chosen style.
+    UITraitCollection *traits = self.previewBackdrop.traitCollection;
+    if (appearance == 1 || appearance == 2) {
+        traits = [UITraitCollection traitCollectionWithUserInterfaceStyle:
+            self.previewBackdrop.overrideUserInterfaceStyle];
+    }
+    UIColor *borderColor = [outline resolvedColorWithTraitCollection:traits];
+
     if (self.previewNavigationBar && self.previewToolbar) {
         BOOL glass = navigationEnabled && !opaque;
         for (UIVisualEffectView *bar in @[self.previewNavigationBar, self.previewToolbar]) {
             bar.effect = glass ? [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterial] : nil;
             bar.backgroundColor = glass ? UIColor.clearColor : UIColor.secondarySystemGroupedBackgroundColor;
+            bar.layer.borderColor = borderColor.CGColor;
+            bar.layer.borderWidth = contrast ? 2 : 0;
         }
     }
     self.alertPreview.backgroundColor = self.alertsSwitch.on ? UIColor.clearColor : UIColor.systemBackgroundColor;
@@ -605,10 +656,22 @@ static void LGUpdateNavigationAppearance(UIViewController *controller, BOOL enab
             ? UIBlurEffectStyleSystemUltraThinMaterial : UIBlurEffectStyleSystemMaterial];
     }
     CGFloat opacity = opaque ? 1 : 1 - self.level * (0.86 - 0.62 * self.tint);
+    if (contrast && !opaque) {
+        opacity = MAX(opacity, 0.78);
+    }
     for (UIView *tint in self.tints) {
         tint.hidden = ![self isGlassEnabledForSurface:tint.superview];
-        tint.superview.layer.borderWidth = tint.hidden ? 0 : 1;
+        tint.superview.layer.borderColor = borderColor.CGColor;
+        tint.superview.layer.borderWidth = tint.hidden ? 0 : (contrast ? 2 : 1);
         tint.backgroundColor = [UIColor.systemBackgroundColor colorWithAlphaComponent:opacity];
+    }
+}
+
+- (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection {
+    [super traitCollectionDidChange:previousTraitCollection];
+    if (self.previewBackdrop &&
+        [self.traitCollection hasDifferentColorAppearanceComparedToTraitCollection:previousTraitCollection]) {
+        [self updatePreview];
     }
 }
 
