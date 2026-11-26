@@ -4,6 +4,7 @@
 #import <Preferences/PSViewController.h>
 #import <Preferences/PSSpecifier.h>
 #import <notify.h>
+#import <objc/runtime.h>
 #import "../GlassPreferences.h"
 
 typedef NS_ENUM(NSInteger, LGPreviewKind) {
@@ -12,7 +13,47 @@ typedef NS_ENUM(NSInteger, LGPreviewKind) {
     LGPreviewLibrary,
     LGPreviewButtons,
     LGPreviewAlerts,
+    LGPreviewNavigation,
 };
+
+static CFStringRef LGNavigationGlassKey(void) {
+    return CFSTR("NavigationGlassEnabled");
+}
+
+static void LGUpdateNavigationAppearance(UIViewController *controller, BOOL enabled) {
+    static char originalAppearancesKey;
+    UINavigationItem *item = controller.navigationItem;
+    NSArray<NSString *> *keys = @[@"standardAppearance", @"scrollEdgeAppearance",
+                                 @"compactAppearance", @"compactScrollEdgeAppearance"];
+    NSDictionary *originals = objc_getAssociatedObject(item, &originalAppearancesKey);
+    if (!enabled || UIAccessibilityIsReduceTransparencyEnabled()) {
+        for (NSString *key in originals) {
+            id original = originals[key];
+            [item setValue:original == NSNull.null ? nil : original forKey:key];
+        }
+        objc_setAssociatedObject(item, &originalAppearancesKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return;
+    }
+    if (originals) {
+        return;
+    }
+
+    NSMutableDictionary *saved = [NSMutableDictionary dictionary];
+    UINavigationBar *bar = controller.navigationController.navigationBar;
+    for (NSString *key in keys) {
+        UINavigationBarAppearance *original = [item valueForKey:key];
+        saved[key] = original ?: NSNull.null;
+        UINavigationBarAppearance *appearance = [original ?: [bar valueForKey:key] ?: bar.standardAppearance copy];
+        if (!appearance) {
+            appearance = [UINavigationBarAppearance new];
+        }
+        appearance.backgroundColor = UIColor.clearColor;
+        appearance.backgroundImage = nil;
+        appearance.backgroundEffect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterial];
+        [item setValue:appearance forKey:key];
+    }
+    objc_setAssociatedObject(item, &originalAppearancesKey, saved, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
 
 @interface LGPreviewBackdrop : UIView
 @end
@@ -56,6 +97,11 @@ typedef NS_ENUM(NSInteger, LGPreviewKind) {
 @property (nonatomic, weak) UISwitch *clockSwitch;
 @property (nonatomic, weak) UISwitch *quickActionsSwitch;
 @property (nonatomic, weak) UISwitch *alertsSwitch;
+@property (nonatomic, weak) UISwitch *navigationSwitch;
+@property (nonatomic, weak) UIScrollView *navigationPreviewScroll;
+@property (nonatomic, weak) UIVisualEffectView *previewNavigationBar;
+@property (nonatomic, weak) UIVisualEffectView *previewToolbar;
+@property (nonatomic, strong) NSArray<UILabel *> *navigationCards;
 @property (nonatomic, weak) UIView *alertPreview;
 @property (nonatomic, weak) UILabel *alertTitle;
 @property (nonatomic, weak) UIButton *reopenAlertButton;
@@ -225,6 +271,117 @@ typedef NS_ENUM(NSInteger, LGPreviewKind) {
     UIAccessibilityPostNotification(UIAccessibilityLayoutChangedNotification, self.alertTitle);
 }
 
+- (void)filterNavigationPreview:(UISearchTextField *)search {
+    for (UILabel *card in self.navigationCards) {
+        card.superview.hidden = search.text.length && ![card.text localizedCaseInsensitiveContainsString:search.text];
+    }
+}
+
+- (UIVisualEffectView *)navigationPreviewBarWithContent:(UIView *)content {
+    UIVisualEffectView *bar = [UIVisualEffectView new];
+    bar.translatesAutoresizingMaskIntoConstraints = NO;
+    bar.layer.cornerRadius = 18;
+    bar.layer.cornerCurve = kCACornerCurveContinuous;
+    bar.clipsToBounds = YES;
+    content.translatesAutoresizingMaskIntoConstraints = NO;
+    [bar.contentView addSubview:content];
+    [NSLayoutConstraint activateConstraints:@[
+        [content.leadingAnchor constraintEqualToAnchor:bar.contentView.leadingAnchor constant:12],
+        [content.trailingAnchor constraintEqualToAnchor:bar.contentView.trailingAnchor constant:-12],
+        [content.topAnchor constraintEqualToAnchor:bar.contentView.topAnchor constant:8],
+        [content.bottomAnchor constraintEqualToAnchor:bar.contentView.bottomAnchor constant:-8],
+        [bar.heightAnchor constraintGreaterThanOrEqualToConstant:44],
+    ]];
+    return bar;
+}
+
+- (void)addNavigationPreviewToStack:(UIStackView *)sample {
+    UIView *frame = [UIView new];
+    [sample addArrangedSubview:frame];
+
+    UIScrollView *previewScroll = [UIScrollView new];
+    self.navigationPreviewScroll = previewScroll;
+    previewScroll.translatesAutoresizingMaskIntoConstraints = NO;
+    previewScroll.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
+    previewScroll.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
+    [frame addSubview:previewScroll];
+
+    UILabel *title = [self label:@"Маршруты" style:UIFontTextStyleHeadline];
+    title.textAlignment = NSTextAlignmentCenter;
+    title.accessibilityTraits |= UIAccessibilityTraitHeader;
+    UISearchTextField *search = [UISearchTextField new];
+    search.placeholder = @"Поиск";
+    search.accessibilityLabel = @"Поиск по маршрутам в превью";
+    [search addTarget:self action:@selector(filterNavigationPreview:) forControlEvents:UIControlEventEditingChanged];
+    UIVisualEffectView *top = [self navigationPreviewBarWithContent:title];
+    UIVisualEffectView *bottom = [self navigationPreviewBarWithContent:search];
+    self.previewNavigationBar = top;
+    self.previewToolbar = bottom;
+    [frame addSubview:top];
+    [frame addSubview:bottom];
+
+    UIStackView *cards = [UIStackView new];
+    cards.axis = UILayoutConstraintAxisVertical;
+    cards.spacing = 10;
+    cards.translatesAutoresizingMaskIntoConstraints = NO;
+    [previewScroll addSubview:cards];
+    NSArray *names = @[@"Северный берег", @"Сосновая тропа", @"Речной маршрут", @"Каменный мыс"];
+    NSArray *colors = @[UIColor.systemTealColor, UIColor.systemGreenColor,
+                        UIColor.systemIndigoColor, UIColor.systemOrangeColor];
+    NSMutableArray *labels = [NSMutableArray array];
+    for (NSUInteger index = 0; index < names.count; index++) {
+        UILabel *label = [self label:names[index] style:UIFontTextStyleTitle2];
+        label.textColor = UIColor.whiteColor;
+        UIStackView *card = [[UIStackView alloc] initWithArrangedSubviews:@[label]];
+        card.axis = UILayoutConstraintAxisVertical;
+        card.layoutMargins = UIEdgeInsetsMake(20, 14, 20, 14);
+        card.layoutMarginsRelativeArrangement = YES;
+        card.backgroundColor = [colors[index] colorWithAlphaComponent:0.88];
+        card.layer.cornerRadius = 16;
+        card.layer.cornerCurve = kCACornerCurveContinuous;
+        [cards addArrangedSubview:card];
+        [labels addObject:label];
+    }
+    self.navigationCards = labels;
+
+    UILayoutGuide *content = previewScroll.contentLayoutGuide;
+    [NSLayoutConstraint activateConstraints:@[
+        [frame.heightAnchor constraintGreaterThanOrEqualToConstant:260],
+        [previewScroll.topAnchor constraintEqualToAnchor:frame.topAnchor],
+        [previewScroll.bottomAnchor constraintEqualToAnchor:frame.bottomAnchor],
+        [previewScroll.leadingAnchor constraintEqualToAnchor:frame.leadingAnchor],
+        [previewScroll.trailingAnchor constraintEqualToAnchor:frame.trailingAnchor],
+        [cards.topAnchor constraintEqualToAnchor:content.topAnchor],
+        [cards.bottomAnchor constraintEqualToAnchor:content.bottomAnchor],
+        [cards.leadingAnchor constraintEqualToAnchor:content.leadingAnchor],
+        [cards.trailingAnchor constraintEqualToAnchor:content.trailingAnchor],
+        [cards.widthAnchor constraintEqualToAnchor:previewScroll.frameLayoutGuide.widthAnchor],
+        [top.topAnchor constraintEqualToAnchor:frame.topAnchor],
+        [top.leadingAnchor constraintEqualToAnchor:frame.leadingAnchor],
+        [top.trailingAnchor constraintEqualToAnchor:frame.trailingAnchor],
+        [bottom.bottomAnchor constraintEqualToAnchor:frame.bottomAnchor],
+        [bottom.leadingAnchor constraintEqualToAnchor:frame.leadingAnchor],
+        [bottom.trailingAnchor constraintEqualToAnchor:frame.trailingAnchor],
+        [bottom.topAnchor constraintGreaterThanOrEqualToAnchor:top.bottomAnchor constant:80],
+    ]];
+}
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    UIScrollView *scroll = self.navigationPreviewScroll;
+    if (scroll && self.previewNavigationBar && self.previewToolbar) {
+        UIEdgeInsets insets = UIEdgeInsetsMake(CGRectGetHeight(self.previewNavigationBar.bounds) + 10, 0,
+                                              CGRectGetHeight(self.previewToolbar.bounds) + 10, 0);
+        if (!UIEdgeInsetsEqualToEdgeInsets(scroll.contentInset, insets)) {
+            BOOL initialLayout = UIEdgeInsetsEqualToEdgeInsets(scroll.contentInset, UIEdgeInsetsZero);
+            scroll.contentInset = insets;
+            if (initialLayout) {
+                scroll.contentOffset = CGPointMake(0, -insets.top);
+            }
+        }
+    }
+}
+
 - (void)addPreview {
     LGPreviewBackdrop *background = [LGPreviewBackdrop new];
     background.layer.cornerRadius = 30;
@@ -252,7 +409,9 @@ typedef NS_ENUM(NSInteger, LGPreviewKind) {
         [sample.trailingAnchor constraintEqualToAnchor:background.trailingAnchor constant:-20],
     ]];
 
-    if (self.kind == LGPreviewAlerts) {
+    if (self.kind == LGPreviewNavigation) {
+        [self addNavigationPreviewToStack:sample];
+    } else if (self.kind == LGPreviewAlerts) {
         [self addAlertPreviewToStack:sample];
     } else if (self.kind == LGPreviewButtons) {
         [self addQuickActionsPreviewToStack:sample];
@@ -273,7 +432,7 @@ typedef NS_ENUM(NSInteger, LGPreviewKind) {
         [sample addArrangedSubview:[self surfaceWithText:@"Образец материала" height:106 style:UIFontTextStyleTitle2]];
         [sample addArrangedSubview:[self surfaceWithText:@"Поиск" height:46 style:UIFontTextStyleBody]];
     }
-    background.isAccessibilityElement = self.kind != LGPreviewButtons && self.kind != LGPreviewAlerts;
+    background.isAccessibilityElement = self.kind != LGPreviewButtons && self.kind != LGPreviewAlerts && self.kind != LGPreviewNavigation;
     background.accessibilityLabel = [@"Предпросмотр: " stringByAppendingString:self.title];
 }
 
@@ -320,10 +479,12 @@ typedef NS_ENUM(NSInteger, LGPreviewKind) {
         key = LGQuickActionsGlassKey();
     } else if (sender == self.alertsSwitch) {
         key = LGAlertsGlassKey();
+    } else if (sender == self.navigationSwitch) {
+        key = LGNavigationGlassKey();
     }
     CFStringRef domain = LGGlassPreferencesDomain();
     CFPreferencesSetAppValue(key, sender.on ? kCFBooleanTrue : kCFBooleanFalse, domain);
-    if (CFPreferencesAppSynchronize(domain)) {
+    if (CFPreferencesAppSynchronize(domain) && !CFEqual(key, LGNavigationGlassKey())) {
         notify_post(LGGlassPreferencesChanged);
     }
     [self updatePreview];
@@ -331,7 +492,7 @@ typedef NS_ENUM(NSInteger, LGPreviewKind) {
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @[@"Материал", @"Часы", @"Библиотека", @"Кнопки", @"Алерты"][self.kind];
+    self.title = @[@"Материал", @"Часы", @"Библиотека", @"Кнопки", @"Алерты", @"Панели навигации"][self.kind];
     self.view.backgroundColor = UIColor.systemGroupedBackgroundColor;
     UIScrollView *scroll = [UIScrollView new];
     scroll.translatesAutoresizingMaskIntoConstraints = NO;
@@ -371,6 +532,10 @@ typedef NS_ENUM(NSInteger, LGPreviewKind) {
         self.alertsSwitch = [self addGlassSwitchWithTitle:@"Включить стекло"
                                       accessibilityLabel:@"Стекло в системных алертах"];
     }
+    if (self.kind == LGPreviewNavigation) {
+        self.navigationSwitch = [self addGlassSwitchWithTitle:@"Включить стекло"
+                                          accessibilityLabel:@"Стекло панелей навигации"];
+    }
     if (self.kind == LGPreviewMaterial) {
         self.levelSlider = [self addSliderWithTitle:@"Уровень стекла"];
         self.tintSlider = [self addSliderWithTitle:@"Тонировка"];
@@ -384,6 +549,7 @@ typedef NS_ENUM(NSInteger, LGPreviewKind) {
     CFPreferencesAppSynchronize(LGGlassPreferencesDomain());
     self.level = LGReadGlassPreference(CFSTR("GlassLevel"));
     self.tint = LGReadGlassPreference(CFSTR("GlassTint"));
+    self.navigationSwitch.on = LGReadGlassEnabled(LGNavigationGlassKey());
     self.alertsSwitch.on = LGReadGlassEnabled(LGAlertsGlassKey());
     self.quickActionsSwitch.on = LGReadGlassEnabled(LGQuickActionsGlassKey());
     self.clockSwitch.on = LGReadGlassEnabled(LGClockGlassEnabledKey());
@@ -417,6 +583,16 @@ typedef NS_ENUM(NSInteger, LGPreviewKind) {
 
 - (void)updatePreview {
     BOOL opaque = UIAccessibilityIsReduceTransparencyEnabled();
+    BOOL navigationEnabled = self.navigationSwitch ? self.navigationSwitch.on
+        : LGReadGlassEnabled(LGNavigationGlassKey());
+    LGUpdateNavigationAppearance(self, navigationEnabled);
+    if (self.previewNavigationBar && self.previewToolbar) {
+        BOOL glass = navigationEnabled && !opaque;
+        for (UIVisualEffectView *bar in @[self.previewNavigationBar, self.previewToolbar]) {
+            bar.effect = glass ? [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterial] : nil;
+            bar.backgroundColor = glass ? UIColor.clearColor : UIColor.secondarySystemGroupedBackgroundColor;
+        }
+    }
     self.alertPreview.backgroundColor = self.alertsSwitch.on ? UIColor.clearColor : UIColor.systemBackgroundColor;
     for (LGQuickActionPreviewButton *button in self.quickActionButtons) {
         button.showsGlass = self.quickActionsSwitch.on && !opaque && self.level > 0;
@@ -476,6 +652,22 @@ typedef NS_ENUM(NSInteger, LGPreviewKind) {
 - (void)openLibrary { [self openPreview:LGPreviewLibrary]; }
 - (void)openButtons { [self openPreview:LGPreviewButtons]; }
 - (void)openAlerts { [self openPreview:LGPreviewAlerts]; }
+- (void)openNavigation { [self openPreview:LGPreviewNavigation]; }
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    LGUpdateNavigationAppearance(self, LGReadGlassEnabled(LGNavigationGlassKey()));
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(navigationTransparencyChanged:)
+        name:UIAccessibilityReduceTransparencyStatusDidChangeNotification object:nil];
+}
+
+- (void)navigationTransparencyChanged:(NSNotification *)notification {
+    LGUpdateNavigationAppearance(self, LGReadGlassEnabled(LGNavigationGlassKey()));
+}
 
 - (void)openPreview:(LGPreviewKind)kind {
     [self pushController:[[LGPreviewController alloc] initWithKind:kind]];
