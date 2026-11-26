@@ -918,7 +918,6 @@ static void LGUpdateNavigationAppearance(UIViewController *controller, BOOL enab
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.view.backgroundColor = LGSettingsBackground();
-    self.tableView.backgroundColor = LGSettingsBackground();
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(navigationTransparencyChanged:)
         name:UIAccessibilityReduceTransparencyStatusDidChangeNotification object:nil];
 }
