@@ -11,6 +11,7 @@ typedef NS_ENUM(NSInteger, LGPreviewKind) {
     LGPreviewClock,
     LGPreviewLibrary,
     LGPreviewButtons,
+    LGPreviewAlerts,
 };
 
 @interface LGPreviewBackdrop : UIView
@@ -54,6 +55,10 @@ typedef NS_ENUM(NSInteger, LGPreviewKind) {
 @property (nonatomic, strong) UIStackView *page;
 @property (nonatomic, weak) UISwitch *clockSwitch;
 @property (nonatomic, weak) UISwitch *quickActionsSwitch;
+@property (nonatomic, weak) UISwitch *alertsSwitch;
+@property (nonatomic, weak) UIView *alertPreview;
+@property (nonatomic, weak) UILabel *alertTitle;
+@property (nonatomic, weak) UIButton *reopenAlertButton;
 @property (nonatomic, strong) NSArray<LGQuickActionPreviewButton *> *quickActionButtons;
 @property (nonatomic, weak) UISwitch *librarySearchSwitch;
 @property (nonatomic, weak) UISwitch *libraryCategoriesSwitch;
@@ -156,6 +161,70 @@ typedef NS_ENUM(NSInteger, LGPreviewKind) {
     ];
 }
 
+- (UIButton *)alertPreviewButtonWithTitle:(NSString *)title action:(SEL)action prominent:(BOOL)prominent {
+    UIButtonConfiguration *configuration = prominent ? UIButtonConfiguration.filledButtonConfiguration
+        : UIButtonConfiguration.tintedButtonConfiguration;
+    configuration.title = title;
+    configuration.cornerStyle = UIButtonConfigurationCornerStyleLarge;
+    UIButton *button = [UIButton buttonWithConfiguration:configuration primaryAction:nil];
+    [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    NSLayoutConstraint *minimumHeight = [button.heightAnchor constraintGreaterThanOrEqualToConstant:44];
+    minimumHeight.priority = UILayoutPriorityRequired - 1;
+    minimumHeight.active = YES;
+    return button;
+}
+
+- (void)addAlertPreviewToStack:(UIStackView *)sample {
+    UIView *dialog = [self surfaceWithText:@"" height:0 style:UIFontTextStyleBody];
+    self.alertPreview = dialog;
+    UILabel *title = [self label:@"Сохранить изменения?" style:UIFontTextStyleHeadline];
+    title.accessibilityTraits |= UIAccessibilityTraitHeader;
+    self.alertTitle = title;
+    UILabel *message = [self label:@"Демонстрационный диалог" style:UIFontTextStyleSubheadline];
+
+    UIButton *cancel = [self alertPreviewButtonWithTitle:@"Отмена" action:@selector(closeAlertPreview) prominent:NO];
+    UIButton *save = [self alertPreviewButtonWithTitle:@"Сохранить" action:@selector(closeAlertPreview) prominent:YES];
+    UIStackView *actions = [[UIStackView alloc] initWithArrangedSubviews:@[cancel, save]];
+    actions.spacing = 8;
+    actions.distribution = UIStackViewDistributionFillEqually;
+    if (UIContentSizeCategoryIsAccessibilityCategory(self.traitCollection.preferredContentSizeCategory)) {
+        actions.axis = UILayoutConstraintAxisVertical;
+    }
+
+    UIStackView *contents = [[UIStackView alloc] initWithArrangedSubviews:@[title, message, actions]];
+    contents.axis = UILayoutConstraintAxisVertical;
+    contents.spacing = 12;
+    contents.translatesAutoresizingMaskIntoConstraints = NO;
+    [dialog addSubview:contents];
+    NSLayoutConstraint *bottom = [contents.bottomAnchor constraintEqualToAnchor:dialog.bottomAnchor constant:-16];
+    // A hidden arranged subview collapses to zero height.
+    bottom.priority = UILayoutPriorityRequired - 1;
+    [NSLayoutConstraint activateConstraints:@[
+        [contents.topAnchor constraintEqualToAnchor:dialog.topAnchor constant:16],
+        bottom,
+        [contents.leadingAnchor constraintEqualToAnchor:dialog.leadingAnchor constant:16],
+        [contents.trailingAnchor constraintEqualToAnchor:dialog.trailingAnchor constant:-16],
+    ]];
+
+    UIButton *reopen = [self alertPreviewButtonWithTitle:@"Показать снова" action:@selector(reopenAlertPreview) prominent:YES];
+    [sample addArrangedSubview:dialog];
+    [sample addArrangedSubview:reopen];
+    reopen.hidden = YES;
+    self.reopenAlertButton = reopen;
+}
+
+- (void)closeAlertPreview {
+    self.alertPreview.hidden = YES;
+    self.reopenAlertButton.hidden = NO;
+    UIAccessibilityPostNotification(UIAccessibilityLayoutChangedNotification, self.reopenAlertButton);
+}
+
+- (void)reopenAlertPreview {
+    self.reopenAlertButton.hidden = YES;
+    self.alertPreview.hidden = NO;
+    UIAccessibilityPostNotification(UIAccessibilityLayoutChangedNotification, self.alertTitle);
+}
+
 - (void)addPreview {
     LGPreviewBackdrop *background = [LGPreviewBackdrop new];
     background.layer.cornerRadius = 30;
@@ -183,7 +252,9 @@ typedef NS_ENUM(NSInteger, LGPreviewKind) {
         [sample.trailingAnchor constraintEqualToAnchor:background.trailingAnchor constant:-20],
     ]];
 
-    if (self.kind == LGPreviewButtons) {
+    if (self.kind == LGPreviewAlerts) {
+        [self addAlertPreviewToStack:sample];
+    } else if (self.kind == LGPreviewButtons) {
         [self addQuickActionsPreviewToStack:sample];
     } else if (self.kind == LGPreviewClock) {
         [sample addArrangedSubview:[self surfaceWithText:@"9:41" height:124 style:UIFontTextStyleLargeTitle]];
@@ -202,7 +273,7 @@ typedef NS_ENUM(NSInteger, LGPreviewKind) {
         [sample addArrangedSubview:[self surfaceWithText:@"Образец материала" height:106 style:UIFontTextStyleTitle2]];
         [sample addArrangedSubview:[self surfaceWithText:@"Поиск" height:46 style:UIFontTextStyleBody]];
     }
-    background.isAccessibilityElement = self.kind != LGPreviewButtons;
+    background.isAccessibilityElement = self.kind != LGPreviewButtons && self.kind != LGPreviewAlerts;
     background.accessibilityLabel = [@"Предпросмотр: " stringByAppendingString:self.title];
 }
 
@@ -247,6 +318,8 @@ typedef NS_ENUM(NSInteger, LGPreviewKind) {
         key = LGLibrarySearchKey();
     } else if (sender == self.quickActionsSwitch) {
         key = LGQuickActionsGlassKey();
+    } else if (sender == self.alertsSwitch) {
+        key = LGAlertsGlassKey();
     }
     CFStringRef domain = LGGlassPreferencesDomain();
     CFPreferencesSetAppValue(key, sender.on ? kCFBooleanTrue : kCFBooleanFalse, domain);
@@ -258,7 +331,7 @@ typedef NS_ENUM(NSInteger, LGPreviewKind) {
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @[@"Материал", @"Часы", @"Библиотека", @"Кнопки"][self.kind];
+    self.title = @[@"Материал", @"Часы", @"Библиотека", @"Кнопки", @"Алерты"][self.kind];
     self.view.backgroundColor = UIColor.systemGroupedBackgroundColor;
     UIScrollView *scroll = [UIScrollView new];
     scroll.translatesAutoresizingMaskIntoConstraints = NO;
@@ -294,6 +367,10 @@ typedef NS_ENUM(NSInteger, LGPreviewKind) {
         self.quickActionsSwitch = [self addGlassSwitchWithTitle:@"Включить стекло"
                                             accessibilityLabel:@"Стекло на кнопках экрана блокировки"];
     }
+    if (self.kind == LGPreviewAlerts) {
+        self.alertsSwitch = [self addGlassSwitchWithTitle:@"Включить стекло"
+                                      accessibilityLabel:@"Стекло в системных алертах"];
+    }
     if (self.kind == LGPreviewMaterial) {
         self.levelSlider = [self addSliderWithTitle:@"Уровень стекла"];
         self.tintSlider = [self addSliderWithTitle:@"Тонировка"];
@@ -307,6 +384,7 @@ typedef NS_ENUM(NSInteger, LGPreviewKind) {
     CFPreferencesAppSynchronize(LGGlassPreferencesDomain());
     self.level = LGReadGlassPreference(CFSTR("GlassLevel"));
     self.tint = LGReadGlassPreference(CFSTR("GlassTint"));
+    self.alertsSwitch.on = LGReadGlassEnabled(LGAlertsGlassKey());
     self.quickActionsSwitch.on = LGReadGlassEnabled(LGQuickActionsGlassKey());
     self.clockSwitch.on = LGReadGlassEnabled(LGClockGlassEnabledKey());
     self.libraryCategoriesSwitch.on = LGReadGlassEnabled(LGLibraryCategoriesKey());
@@ -331,11 +409,15 @@ typedef NS_ENUM(NSInteger, LGPreviewKind) {
     if (self.kind == LGPreviewLibrary) {
         return surface == self.librarySearchSurface ? self.librarySearchSwitch.on : self.libraryCategoriesSwitch.on;
     }
+    if (self.kind == LGPreviewAlerts) {
+        return self.alertsSwitch.on;
+    }
     return self.kind != LGPreviewButtons || self.quickActionsSwitch.on;
 }
 
 - (void)updatePreview {
     BOOL opaque = UIAccessibilityIsReduceTransparencyEnabled();
+    self.alertPreview.backgroundColor = self.alertsSwitch.on ? UIColor.clearColor : UIColor.systemBackgroundColor;
     for (LGQuickActionPreviewButton *button in self.quickActionButtons) {
         button.showsGlass = self.quickActionsSwitch.on && !opaque && self.level > 0;
         button.superview.backgroundColor = button.showsGlass ? UIColor.clearColor
@@ -393,6 +475,7 @@ typedef NS_ENUM(NSInteger, LGPreviewKind) {
 - (void)openClock { [self openPreview:LGPreviewClock]; }
 - (void)openLibrary { [self openPreview:LGPreviewLibrary]; }
 - (void)openButtons { [self openPreview:LGPreviewButtons]; }
+- (void)openAlerts { [self openPreview:LGPreviewAlerts]; }
 
 - (void)openPreview:(LGPreviewKind)kind {
     [self pushController:[[LGPreviewController alloc] initWithKind:kind]];

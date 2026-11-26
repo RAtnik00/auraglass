@@ -44,6 +44,14 @@
 			<key>action</key>
 			<string>openButtons</string>
 		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>Алерты</string>
+			<key>action</key>
+			<string>openAlerts</string>
+		</dict>
 	</array>
 </dict>
 </plist>

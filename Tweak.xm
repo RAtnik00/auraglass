@@ -15,6 +15,7 @@ static BOOL LGClockGlassEnabled = YES;
 static BOOL LGLibraryCategoriesGlassEnabled = YES;
 static BOOL LGLibrarySearchGlassEnabled = YES;
 static BOOL LGQuickActionsGlassEnabled = YES;
+static BOOL LGAlertsGlassEnabled = YES;
 static NSHashTable<UIView *> *LGGlassViews;
 
 @interface SBDockView : UIView
@@ -2285,6 +2286,9 @@ static BOOL LGSurfaceGlassShouldApply(UIView *owner, BOOL enabled) {
 
 - (void)layoutSubviews {
     %orig;
+    if (!LGSurfaceGlassShouldApply(self, LGAlertsGlassEnabled)) {
+        return;
+    }
     LGStyleSystemChrome(self, LGMaterialBackground(self, self.bounds.size, 2), 14.0, LGHostIdentifierAlerts);
 }
 
@@ -2312,6 +2316,7 @@ static void LGReadLiveRendererStatus(int token) {
         LGLibraryCategoriesGlassEnabled = LGReadGlassEnabled(LGLibraryCategoriesKey());
         LGLibrarySearchGlassEnabled = LGReadGlassEnabled(LGLibrarySearchKey());
         LGQuickActionsGlassEnabled = LGReadGlassEnabled(LGQuickActionsGlassKey());
+        LGAlertsGlassEnabled = LGReadGlassEnabled(LGAlertsGlassKey());
         LGGlassViews = [NSHashTable weakObjectsHashTable];
         int rendererToken;
         if (notify_register_dispatch(LGRendererStatusNotification, &rendererToken, dispatch_get_main_queue(), ^(int changedToken) {
@@ -2328,11 +2333,13 @@ static void LGReadLiveRendererStatus(int token) {
             BOOL categoriesEnabled = LGReadGlassEnabled(LGLibraryCategoriesKey());
             BOOL searchEnabled = LGReadGlassEnabled(LGLibrarySearchKey());
             BOOL quickActionsEnabled = LGReadGlassEnabled(LGQuickActionsGlassKey());
+            BOOL alertsEnabled = LGReadGlassEnabled(LGAlertsGlassKey());
             if (level == LGCurrentGlassLevel && tint == LGGlassTintAmount &&
                 clockEnabled == LGClockGlassEnabled &&
                 categoriesEnabled == LGLibraryCategoriesGlassEnabled &&
                 searchEnabled == LGLibrarySearchGlassEnabled &&
-                quickActionsEnabled == LGQuickActionsGlassEnabled) {
+                quickActionsEnabled == LGQuickActionsGlassEnabled &&
+                alertsEnabled == LGAlertsGlassEnabled) {
                 return;
             }
 
@@ -2342,6 +2349,7 @@ static void LGReadLiveRendererStatus(int token) {
             LGLibraryCategoriesGlassEnabled = categoriesEnabled;
             LGLibrarySearchGlassEnabled = searchEnabled;
             LGQuickActionsGlassEnabled = quickActionsEnabled;
+            LGAlertsGlassEnabled = alertsEnabled;
             NSLog(@"[LiquidGlass16] Glass level: %.0f tint: %.0f", level * 100.0, tint * 100.0);
             [LGGlassViews.allObjects makeObjectsPerformSelector:@selector(setNeedsLayout)];
         });
