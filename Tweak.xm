@@ -1,3 +1,4 @@
+#import "LGGlassView.h"
 #import <UIKit/UIKit.h>
 #import <UIKit/UIGestureRecognizerSubclass.h>
 #import <QuartzCore/QuartzCore.h>
@@ -23,6 +24,8 @@ static NSHashTable<UIView *> *LGGlassViews;
 @end
 
 static char DockRimKey;
+static char DockBaseGlassViewKey;
+static const CGFloat LGDockFallbackCornerRatio = 0.32;
 
 @protocol LGWallpaperController <NSObject>
 + (instancetype)sharedInstance;
@@ -480,12 +483,11 @@ static void LGShowDockGlass(UIView *background, CALayer *rim, CGFloat level, NSU
     });
 }
 
-static void LGLogDockRenderState(UIView *dock, UIView *background, CGFloat level, BOOL live) {
+static void LGLogDockRenderState(UIView *dock, UIView *background, CGFloat level, NSString *path) {
     if (!dock.window) {
         return;
     }
 
-    NSString *path = level <= 0.0 ? @"solid" : (live ? @"live filter attached" : @"wallpaper fallback");
     NSString *state = [NSString stringWithFormat:@"path=%@ level=%.2f tintAlpha=%.3f nativeView=%@ nativeAlpha=%.2f",
         path, level, LGGlassTintOpacity(level), NSStringFromClass(background.class), background.alpha];
     if ([state isEqualToString:objc_getAssociatedObject(dock, &DockDiagnosticStateKey)]) {
@@ -520,44 +522,61 @@ static void LGLogDockRenderState(UIView *dock, UIView *background, CGFloat level
         return;
     }
 
+    CGFloat radius = background.layer.cornerRadius;
+    if (radius <= 0.0) {
+        radius = MIN(CGRectGetWidth(background.bounds), CGRectGetHeight(background.bounds)) * LGDockFallbackCornerRatio;
+    }
+
+    LGGlassView *glass = objc_getAssociatedObject(self, &DockBaseGlassViewKey);
+    if (level > 0.0 && !UIAccessibilityIsReduceTransparencyEnabled()) {
+        if (!glass) {
+            glass = [[LGGlassView alloc] initWithFrame:CGRectZero];
+            objc_setAssociatedObject(self, &DockBaseGlassViewKey, glass, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+
+        CALayer *solid = objc_getAssociatedObject(background, &DockSolidLayerKey);
+        [solid removeFromSuperlayer];
+        [objc_getAssociatedObject(background, &DockRimKey) removeFromSuperlayer];
+        objc_setAssociatedObject(background, &DockGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+        UIView *container = background.superview;
+        if (glass.superview != container) {
+            [container insertSubview:glass aboveSubview:background];
+        }
+        glass.frame = [background convertRect:background.bounds toView:container];
+        glass.alpha = level;
+        [glass updateCornerRadius:radius];
+        LGLogDockRenderState(self, background, level,
+            glass.isUsingBackdropFilters ? @"base backdrop filters" : @"base system blur");
+        return;
+    }
+
+    [glass removeFromSuperview];
+    if (level > 0.0) {
+        [objc_getAssociatedObject(background, &DockSolidLayerKey) removeFromSuperlayer];
+        [objc_getAssociatedObject(background, &DockRimKey) removeFromSuperlayer];
+        return;
+    }
+
+    // Keep the existing level-zero solid mode independent of the glass material.
     LGGlassEdge *rim = objc_getAssociatedObject(background, &DockRimKey);
     if (!rim) {
         rim = [LGGlassEdge layer];
         objc_setAssociatedObject(background, &DockRimKey, rim, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-
     if (rim.superlayer != background.layer) {
         [background.layer addSublayer:rim];
     }
-
-    CGFloat radius = background.layer.cornerRadius;
-    CALayerCornerCurve curve = background.layer.cornerCurve;
-    if (radius <= 0.0) {
-        radius = MIN(CGRectGetWidth(background.bounds), CGRectGetHeight(background.bounds)) * 0.32;
-        curve = kCACornerCurveContinuous;
-    }
     rim.cornerRadius = radius;
-    rim.cornerCurve = curve;
-    [rim updateForBounds:background.bounds radius:radius cornerCurve:curve level:0.72 * level];
-    [rim setMaterialTint:LGGlassTintColor(background, level)];
+    rim.cornerCurve = kCACornerCurveContinuous;
+    [rim updateForBounds:background.bounds radius:radius cornerCurve:kCACornerCurveContinuous level:0.0];
+    [rim setMaterialTint:nil];
     LGUpdateDockFill(background, rim, level);
-    BOOL live = LGUpdateLiveBackdrop(background.layer, rim, background.traitCollection, LGHostIdentifierDock,
-                                     radius, curve, level);
-    LGLogDockRenderState(self, background, level, live);
-    if (live) {
-        CALayer *snapshot = objc_getAssociatedObject(background, &DockGlassLayerKey);
-        [snapshot removeFromSuperlayer];
-        objc_setAssociatedObject(background, &DockGlassLayerKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        objc_setAssociatedObject(background, &DockGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-
     [CATransaction commit];
-    if (!live) {
-        LGShowDockGlass(background, rim, level);
-    }
+    LGLogDockRenderState(self, background, level, @"solid");
+    LGShowDockGlass(background, rim, level);
 }
 
 - (void)didMoveToWindow {
