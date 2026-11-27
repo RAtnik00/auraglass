@@ -44,6 +44,7 @@ static char DockGlassLayerKey;
 static char DockSolidLayerKey;
 static char DockTintKey;
 static char DockReportedSolidKey;
+static char DockDiagnosticStateKey;
 static NSString *const LGBuildStamp = @(__DATE__ " " __TIME__);
 
 static BOOL LGHomeScreenIsVisible(UIView *dock) {
@@ -479,6 +480,21 @@ static void LGShowDockGlass(UIView *background, CALayer *rim, CGFloat level, NSU
     });
 }
 
+static void LGLogDockRenderState(UIView *dock, UIView *background, CGFloat level, BOOL live) {
+    if (!dock.window) {
+        return;
+    }
+
+    NSString *path = level <= 0.0 ? @"solid" : (live ? @"live filter attached" : @"wallpaper fallback");
+    NSString *state = [NSString stringWithFormat:@"path=%@ level=%.2f tintAlpha=%.3f nativeView=%@ nativeAlpha=%.2f",
+        path, level, LGGlassTintOpacity(level), NSStringFromClass(background.class), background.alpha];
+    if ([state isEqualToString:objc_getAssociatedObject(dock, &DockDiagnosticStateKey)]) {
+        return;
+    }
+    objc_setAssociatedObject(dock, &DockDiagnosticStateKey, state, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    NSLog(@"[LiquidGlass16] Dock %@", state);
+}
+
 %hook SBDockView
 
 - (void)layoutSubviews {
@@ -530,6 +546,7 @@ static void LGShowDockGlass(UIView *background, CALayer *rim, CGFloat level, NSU
     LGUpdateDockFill(background, rim, level);
     BOOL live = LGUpdateLiveBackdrop(background.layer, rim, background.traitCollection, LGHostIdentifierDock,
                                      radius, curve, level);
+    LGLogDockRenderState(self, background, level, live);
     if (live) {
         CALayer *snapshot = objc_getAssociatedObject(background, &DockGlassLayerKey);
         [snapshot removeFromSuperlayer];
