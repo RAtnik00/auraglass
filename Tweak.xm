@@ -398,7 +398,7 @@ static void LGShowDockGlass(UIView *background, CALayer *rim, CGFloat level, NSU
         }
     }
 
-    preview.opacity = 0.72 * level;
+    preview.opacity = 0.95 * level;
     CGFloat tintAmount = level > 0.0 ? LGGlassTintAmount : 0.0;
     NSArray *request = @[@(level), @(tintAmount)];
     if (!background.window || [request isEqual:objc_getAssociatedObject(background, &DockGlassKey)]) {
@@ -473,7 +473,7 @@ static void LGShowDockGlass(UIView *background, CALayer *rim, CGFloat level, NSU
         preview.cornerRadius = rim.cornerRadius;
         preview.cornerCurve = rim.cornerCurve;
         preview.masksToBounds = YES;
-        preview.opacity = 0.72 * level;
+        preview.opacity = 0.95 * level;
         preview.contents = (__bridge id)image.CGImage;
         [background.layer insertSublayer:preview below:rim];
         NSLog(@"[LiquidGlass16] Dock glass installed");

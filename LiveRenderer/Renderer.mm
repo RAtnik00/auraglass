@@ -546,7 +546,7 @@ float4 liquidGlassPixel(texture2d<float, access::sample> src,
         edgeOpacity = clamp(1.0 - max(0.0, signedDistance), 0.0, 1.0);
     }
 
-    if (!u.controlCenterOptics && R < shortest * 0.45 && distFromSide >= bezel) {
+    if (!u.controlCenterOptics && !u.dockOptics && R < shortest * 0.45 && distFromSide >= bezel) {
         float4 flat = src.sample(s, captureUV);
         flat.rgb = mix(flat.rgb, u.tintColor.rgb, u.tintColor.a);
         return flat;
@@ -620,6 +620,11 @@ float4 liquidGlassPixel(texture2d<float, access::sample> src,
     }
 
     float3 outRGB = bg.rgb;
+    if (u.dockOptics) {
+        // Recover midtone detail in the center without washing out the optical rim.
+        float center = smoothstep(0.15, 1.0, bezelRatio);
+        outRGB = mix(outRGB, pow(saturate(outRGB), float3(0.68)), center);
+    }
     if (u.controlCenterOptics) {
         // Retain the color of the backdrop through the clear center and model a light-facing rim.
         float luma = dot(outRGB, float3(0.2126, 0.7152, 0.0722));
