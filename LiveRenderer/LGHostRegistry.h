@@ -30,7 +30,7 @@ typedef struct {
     X(Default,        "io.github.ratnik00.liquidglass16.live.refraction",   "Default",       28.0f / 220.0f, (28.0f / 220.0f) * 1.8f,       18.0f, 2.6f, 1.85f, 1.0f, 1.0f,  0.0f, "#FFFFFF1A", "#00000000") \
     X(FolderIcon,     "io.github.ratnik00.liquidglass16.live.folder",       "FolderIcon",    28.0f / 220.0f, (28.0f / 220.0f) * 1.8f,       18.0f, 2.6f, 1.85f, 1.0f, 1.0f,  0.0f, "#FFFFFF0D", "#00000000") \
     X(OpenFolder,     "io.github.ratnik00.liquidglass16.live.openfolder",   "OpenFolder",    28.0f / 220.0f, 36.0f / 288.0f,                28.0f, 2.6f, 1.80f, 0.0f, 1.0f,  0.0f, "#FFFFFF08", "#00000000") \
-    X(Dock,           "io.github.ratnik00.liquidglass16.live.dock",         "Dock",          0.35f,          (28.0f / 220.0f) * 1.44f,      20.0f, 2.5f, 1.60f, 3.0f, 1.0f,  0.0f, "#FFFFFF0D", "#00000000") \
+    X(Dock,           "io.github.ratnik00.liquidglass16.live.dock",         "Dock",          0.35f,          (28.0f / 220.0f) * 1.44f,      20.0f, 2.5f, 1.60f, 2.0f, 0.80f,  0.0f, "#FFFFFF0D", "#00000000") \
     X(Banner,         "io.github.ratnik00.liquidglass16.live.banner",       "Banner",        28.0f / 220.0f, 0.25f,                         22.0f, 1.6f, 1.60f, 3.0f, 1.0f,  0.0f, "#FFFFFF99", "#00000080") \
     X(Notification,   "io.github.ratnik00.liquidglass16.live.notification", "Notification",  28.0f / 220.0f, 0.25f,                         22.0f, 1.6f, 1.60f, 3.0f, 1.0f,  0.0f, "#FFFFFF00", "#00000000") \
     X(ControlCenter,  "io.github.ratnik00.liquidglass16.live.cc",           "ControlCenter", 28.0f / 220.0f, 0.17f,                         20.0f, 2.2f, 1.60f, 2.3f, 1.0f,  0.0f, "#FFFFFF00", "#00000000") \

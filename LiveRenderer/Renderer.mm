@@ -1082,6 +1082,9 @@ static void ourCustomRender13(void *self, void *filter, void *layer, void *ctx,
     lu.refractiveIndex    = hp->refractiveIndex;
     lu.dispersionStrength = hp->dispersionStrength;
     lu.fresnelGlareStrength = g_fresnelGlareStrength;
+    if (strcmp(hp->prefPrefix, kLGHostRegistry[LGHostIdentifierDock].preferencePrefix) == 0) {
+        lu.fresnelGlareStrength *= kLGHostRegistry[LGHostIdentifierDock].specularOpacity;
+    }
     lu.controlCenterOptics = strcmp(hp->prefPrefix, "ControlCenter") == 0;
     lu.diffusionRadius     = fminf(fmaxf(hp->blur, 0.0f), shortestF * 0.045f);
     lu.tintColor          = darkTint ? simd_make_float4(hp->darkTintR, hp->darkTintG, hp->darkTintB, hp->darkTintStrength)
