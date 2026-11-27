@@ -108,6 +108,7 @@ typedef struct {
     simd_float4 tintColor;
     uint32_t    controlCenterOptics;
     float       diffusionRadius;
+    uint32_t    dockOptics;
 } LGUniforms;
 
 typedef void (*Render13Fn)(void*,
@@ -239,6 +240,7 @@ struct Uniforms {
     float4 tintColor;
     uint   controlCenterOptics;
     float  diffusionRadius;
+    uint   dockOptics;
 };
 
 float surfaceConvexSquircle(float x) {
@@ -554,6 +556,11 @@ float4 liquidGlassPixel(texture2d<float, access::sample> src,
     float normDisp   = (distFromSide < bezel) ?
         displacementAtRatio(bezelRatio, u.glassThickness, bezel, eta) : 0.0;
 
+    float dockEdgeWeight = u.dockOptics ? 1.0 - smoothstep(0.20, 1.0, bezelRatio) : 0.0;
+    if (u.dockOptics) {
+        normDisp *= dockEdgeWeight;
+    }
+
     float2 textureDir = dir;
     if (isCoverSheet && coverOrientation == 2.0) {
 
@@ -572,8 +579,11 @@ float4 liquidGlassPixel(texture2d<float, access::sample> src,
     float greenScale = dispersionOffsetScale(kDispersionGreenIndex, dispersion);
     float2 greenUV = backdropSampleUV(capturePx, px, dispPx * greenScale,
                                       isCoverSheet, u);
-    float4 greenSample = u.controlCenterOptics
-        ? sampleDiffusedBackdrop(src, s, greenUV, u.diffusionRadius * mix(0.45, 1.0, bezelRatio))
+    float diffusion = u.controlCenterOptics
+        ? u.diffusionRadius * mix(0.45, 1.0, bezelRatio)
+        : u.diffusionRadius * dockEdgeWeight;
+    float4 greenSample = diffusion > 0.0
+        ? sampleDiffusedBackdrop(src, s, greenUV, diffusion)
         : src.sample(s, greenUV);
 
     float4 fallback = float4(0.0);
@@ -1082,7 +1092,8 @@ static void ourCustomRender13(void *self, void *filter, void *layer, void *ctx,
     lu.refractiveIndex    = hp->refractiveIndex;
     lu.dispersionStrength = hp->dispersionStrength;
     lu.fresnelGlareStrength = g_fresnelGlareStrength;
-    if (strcmp(hp->prefPrefix, kLGHostRegistry[LGHostIdentifierDock].preferencePrefix) == 0) {
+    lu.dockOptics = strcmp(hp->prefPrefix, kLGHostRegistry[LGHostIdentifierDock].preferencePrefix) == 0;
+    if (lu.dockOptics) {
         lu.fresnelGlareStrength *= kLGHostRegistry[LGHostIdentifierDock].specularOpacity;
     }
     lu.controlCenterOptics = strcmp(hp->prefPrefix, "ControlCenter") == 0;
