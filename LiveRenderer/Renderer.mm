@@ -644,6 +644,12 @@ float4 liquidGlassPixel(texture2d<float, access::sample> src,
     float luminance = dot(outRGB, float3(0.2126, 0.7152, 0.0722));
     float glare = clamp(fresnel * 0.70 * mix(0.40, 1.0, luminance), 0.0, 0.18)
                 * clamp(u.fresnelGlareStrength, 0.0, 1.0);
+    if (u.dockOptics) {
+        // Directional rim lighting inspired by DnV1eX/LiquidGlassKit (2eb41c5).
+        float facing = saturate(dot(dir, float2(-0.6, -0.8)));
+        float rim = 1.0 - smoothstep(0.0, 0.35, bezelRatio);
+        glare *= mix(0.45, 1.0, facing * facing) * rim;
+    }
     outRGB = 1.0 - (1.0 - outRGB) * (1.0 - glare);
     return float4(outRGB, edgeOpacity);
 }
