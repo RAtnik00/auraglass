@@ -680,16 +680,25 @@ static __weak LGGlassView *LGDockMotionGlass;
 static CGPoint LGDockMotionOffset;
 static NSUInteger LGDockMotionGeneration;
 
-static BOOL LGDockCanAnimateLighting(LGGlassView *glass) {
+static NSString *LGDockMotionBlockReason(LGGlassView *glass) {
     UIApplication *application = UIApplication.sharedApplication;
-    if (!glass.window.isKeyWindow || application.applicationState != UIApplicationStateActive ||
-        UIAccessibilityIsReduceMotionEnabled() || UIAccessibilityIsReduceTransparencyEnabled()) {
-        return NO;
-    }
+    if (!glass.window) return @"no Dock window";
+    if (!glass.window.isKeyWindow) return @"Dock window is not key";
+    if (application.applicationState != UIApplicationStateActive) return @"SpringBoard is not active";
+    if (UIAccessibilityIsReduceMotionEnabled()) return @"Reduce Motion is enabled";
+    if (UIAccessibilityIsReduceTransparencyEnabled()) return @"Reduce Transparency is enabled";
     if ([application respondsToSelector:@selector(isShowingHomescreen)] && ![application isShowingHomescreen]) {
-        return NO;
+        return @"SpringBoard reports Home Screen hidden";
     }
-    return LGHomeScreenIsVisible(glass);
+    return LGHomeScreenIsVisible(glass) ? nil : @"Dock is not visible";
+}
+
+static void LGReportDockMotionGate(NSString *reason) {
+    static NSString *lastState;
+    NSString *state = reason ?: @"ready";
+    if ([lastState isEqualToString:state]) return;
+    lastState = state;
+    NSLog(@"[LiquidGlass16] Dock motion gate: %@", state);
 }
 
 static void LGStopDockMotionLighting(void) {
@@ -705,7 +714,9 @@ static void LGStopDockMotionLighting(void) {
 }
 
 static void LGUpdateDockMotionLighting(LGGlassView *glass) {
-    if (!LGDockCanAnimateLighting(glass)) {
+    NSString *reason = LGDockMotionBlockReason(glass);
+    if (reason) {
+        LGReportDockMotionGate(reason);
         if (LGDockMotionGlass == glass) {
             LGStopDockMotionLighting();
         }
@@ -720,8 +731,10 @@ static void LGUpdateDockMotionLighting(LGGlassView *glass) {
         LGDockMotionManager.deviceMotionUpdateInterval = LGDockMotionInterval;
     }
     if (!LGDockMotionManager.deviceMotionAvailable) {
+        LGReportDockMotionGate(@"device motion unavailable");
         return;
     }
+    LGReportDockMotionGate(nil);
 
     LGDockMotionGlass = glass;
     NSUInteger generation = ++LGDockMotionGeneration;
@@ -736,7 +749,9 @@ static void LGUpdateDockMotionLighting(LGGlassView *glass) {
             if (error) {
                 NSLog(@"[LiquidGlass16] Dock motion error: %@ (%ld)", error.domain, (long)error.code);
             }
-            if (!target || error || !LGDockCanAnimateLighting(target)) {
+            NSString *stopReason = error ? @"CoreMotion error" : LGDockMotionBlockReason(target);
+            if (stopReason) {
+                LGReportDockMotionGate(stopReason);
                 LGStopDockMotionLighting();
                 return;
             }
@@ -830,6 +845,9 @@ static void LGUpdateDockMotionLighting(LGGlassView *glass) {
     }
 
     LGSetDockTouchGlass(self, nil);
+    if (self.window) {
+        LGReportDockMotionGate(level <= 0.0 ? @"glass level is zero" : @"Reduce Transparency is enabled");
+    }
     if (glass && LGDockMotionGlass == glass) LGStopDockMotionLighting();
     [glass removeFromSuperview];
     if (level > 0.0) {
