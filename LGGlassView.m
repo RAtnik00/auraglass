@@ -43,7 +43,7 @@ static id LGConfiguredFilter(Class<LGMaterialFilterFactory> factory, NSString *t
 @property (nonatomic, strong) UIView *glassContent;
 @property (nonatomic, strong) CALayer *backdropLayer;
 @property (nonatomic, strong) CAGradientLayer *rim;
-@property (nonatomic, strong) CAShapeLayer *rimMask;
+@property (nonatomic, strong) CALayer *rimMask;
 @property (nonatomic, strong) CAGradientLayer *topGlow;
 @property (nonatomic) CGFloat requestedCornerRadius;
 @property (nonatomic) CGFloat laidOutCornerRadius;
@@ -106,10 +106,10 @@ static id LGConfiguredFilter(Class<LGMaterialFilterFactory> factory, NSString *t
         (__bridge id)[UIColor colorWithWhite:1.0 alpha:LGRimDimAlpha].CGColor,
     ];
     self.rim.locations = @[@0.0, @0.34, @1.0];
-    self.rimMask = [CAShapeLayer layer];
-    self.rimMask.fillColor = nil;
-    self.rimMask.strokeColor = UIColor.whiteColor.CGColor;
-    self.rimMask.lineWidth = LGRimWidth;
+    self.rimMask = [CALayer layer];
+    self.rimMask.cornerCurve = kCACornerCurveContinuous;
+    self.rimMask.borderColor = UIColor.whiteColor.CGColor;
+    self.rimMask.borderWidth = LGRimWidth;
     self.rim.mask = self.rimMask;
     [self.glassContent.layer addSublayer:self.rim];
 }
@@ -176,10 +176,8 @@ static id LGConfiguredFilter(Class<LGMaterialFilterFactory> factory, NSString *t
     self.rim.frame = contentBounds;
     self.rimMask.frame = self.rim.bounds;
 
-    // The stroke and shadow use an explicit rounded outline. The actual material keeps its continuous curve.
-    CGRect strokeBounds = CGRectInset(self.rimMask.bounds, LGRimWidth * 0.5, LGRimWidth * 0.5);
-    self.rimMask.path = CGRectIsEmpty(strokeBounds) ? NULL :
-        [UIBezierPath bezierPathWithRoundedRect:strokeBounds cornerRadius:MAX(0.0, radius - LGRimWidth * 0.5)].CGPath;
+    // Use Core Animation's continuous corner geometry for both the rim and the glass clip.
+    self.rimMask.cornerRadius = radius;
     self.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:bounds cornerRadius:radius].CGPath;
     [CATransaction commit];
 }
