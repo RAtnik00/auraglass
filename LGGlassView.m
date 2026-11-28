@@ -187,6 +187,14 @@ static id LGConfiguredFilter(Class<LGMaterialFilterFactory> factory, NSString *t
     [CATransaction commit];
 }
 
+- (void)updateRimIntensity:(CGFloat)intensity {
+    if (self.rim.opacity == (float)intensity) return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    self.rim.opacity = intensity;
+    [CATransaction commit];
+}
+
 - (void)updateCornerRadius:(CGFloat)radius {
     if (_requestedCornerRadius != radius) {
         _requestedCornerRadius = radius;

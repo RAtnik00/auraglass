@@ -7,6 +7,7 @@
 // A live backdrop can be inserted immediately below this layer.
 @property (nonatomic, readonly) CALayer *opticalOverlayAnchor;
 - (void)setLiveRefractionActive:(BOOL)active;
+- (void)updateRimIntensity:(CGFloat)intensity;
 - (void)updateCornerRadius:(CGFloat)radius;
 - (void)beginPressAtPoint:(CGPoint)point;
 - (void)movePressToPoint:(CGPoint)point;
