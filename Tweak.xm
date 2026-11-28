@@ -671,8 +671,8 @@ static void LGSetDockTouchGlass(UIView *dock, LGGlassView *glass) {
 
 static const NSTimeInterval LGDockMotionInterval = 1.0 / 20.0;
 static const CGFloat LGDockMotionBlend = 0.30;
-static const CGFloat LGDockMotionMaxOffsetX = 0.12;
-static const CGFloat LGDockMotionMaxOffsetY = 0.18;
+static const CGFloat LGDockMotionMaxOffsetX = 0.24;
+static const CGFloat LGDockMotionMaxOffsetY = 0.36;
 static const CGFloat LGDockMotionDeadZone = 0.002;
 
 static CMMotionManager *LGDockMotionManager;
@@ -698,6 +698,7 @@ static void LGStopDockMotionLighting(void) {
     }
     ++LGDockMotionGeneration;
     [LGDockMotionManager stopDeviceMotionUpdates];
+    NSLog(@"[LiquidGlass16] Dock motion stopped");
     [LGDockMotionGlass updateRimLightingOffset:CGPointZero];
     LGDockMotionGlass = nil;
     LGDockMotionOffset = CGPointZero;
@@ -724,12 +725,17 @@ static void LGUpdateDockMotionLighting(LGGlassView *glass) {
 
     LGDockMotionGlass = glass;
     NSUInteger generation = ++LGDockMotionGeneration;
+    __block BOOL reportedFirstSample = NO;
+    NSLog(@"[LiquidGlass16] Dock motion start requested (%.0f Hz)", 1.0 / LGDockMotionInterval);
     [LGDockMotionManager startDeviceMotionUpdatesToQueue:NSOperationQueue.mainQueue
         withHandler:^(CMDeviceMotion *motion, NSError *error) {
             if (generation != LGDockMotionGeneration) {
                 return;
             }
             LGGlassView *target = LGDockMotionGlass;
+            if (error) {
+                NSLog(@"[LiquidGlass16] Dock motion error: %@ (%ld)", error.domain, (long)error.code);
+            }
             if (!target || error || !LGDockCanAnimateLighting(target)) {
                 LGStopDockMotionLighting();
                 return;
@@ -739,6 +745,11 @@ static void LGUpdateDockMotionLighting(LGGlassView *glass) {
             }
 
             CMAcceleration gravity = motion.gravity;
+            if (!reportedFirstSample) {
+                reportedFirstSample = YES;
+                NSLog(@"[LiquidGlass16] Dock motion first sample: gravity=(%.3f, %.3f, %.3f)",
+                      gravity.x, gravity.y, gravity.z);
+            }
             CGPoint desired = CGPointMake(gravity.x * LGDockMotionMaxOffsetX,
                                           -gravity.y * LGDockMotionMaxOffsetY);
             LGDockMotionOffset.x += (desired.x - LGDockMotionOffset.x) * LGDockMotionBlend;
