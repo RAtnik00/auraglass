@@ -11,6 +11,8 @@ static const CGFloat LGRimWidth = 0.8;
 static const CGFloat LGRimBrightAlpha = 0.52;
 static const CGFloat LGRimMiddleAlpha = 0.16;
 static const CGFloat LGRimDimAlpha = 0.04;
+static const CGPoint LGRimStart = {0.03, 0.0};
+static const CGPoint LGRimEnd = {0.97, 1.0};
 static const CGFloat LGTopGlowHeight = 8.0;
 static const CGFloat LGTopGlowAlpha = 0.14;
 static const CGFloat LGShadowOpacity = 0.20;
@@ -124,8 +126,8 @@ static id LGConfiguredFilter(Class<LGMaterialFilterFactory> factory, NSString *t
     [self.glassContent.layer addSublayer:self.topGlow];
 
     self.rim = [CAGradientLayer layer];
-    self.rim.startPoint = CGPointMake(0.03, 0.0);
-    self.rim.endPoint = CGPointMake(0.97, 1.0);
+    self.rim.startPoint = LGRimStart;
+    self.rim.endPoint = LGRimEnd;
     self.rim.colors = @[
         (__bridge id)[UIColor colorWithWhite:1.0 alpha:LGRimBrightAlpha].CGColor,
         (__bridge id)[UIColor colorWithWhite:1.0 alpha:LGRimMiddleAlpha].CGColor,
@@ -219,6 +221,21 @@ static id LGConfiguredFilter(Class<LGMaterialFilterFactory> factory, NSString *t
     if (transition) {
         [self.adaptiveTint addAnimation:transition forKey:@"adaptiveTint"];
     }
+    [CATransaction commit];
+}
+
+- (void)updateRimLightingOffset:(CGPoint)offset {
+    CGPoint start = CGPointMake(fmax(0.0, fmin(1.0, LGRimStart.x + offset.x)),
+                                fmax(0.0, fmin(1.0, LGRimStart.y + offset.y)));
+    CGPoint end = CGPointMake(fmax(0.0, fmin(1.0, LGRimEnd.x + offset.x)),
+                              fmax(0.0, fmin(1.0, LGRimEnd.y + offset.y)));
+    if (CGPointEqualToPoint(self.rim.startPoint, start) && CGPointEqualToPoint(self.rim.endPoint, end)) {
+        return;
+    }
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    self.rim.startPoint = start;
+    self.rim.endPoint = end;
     [CATransaction commit];
 }
 

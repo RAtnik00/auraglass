@@ -11,5 +11,6 @@
 - (void)beginPressAtPoint:(CGPoint)point;
 - (void)movePressToPoint:(CGPoint)point;
 - (void)endPress;
+- (void)updateRimLightingOffset:(CGPoint)offset;
 - (void)updateBackdropLuma:(CGFloat)luma tintStrength:(CGFloat)strength;
 @end

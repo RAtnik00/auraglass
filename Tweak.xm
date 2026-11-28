@@ -1,4 +1,5 @@
 #import "LGGlassView.h"
+#import <CoreMotion/CoreMotion.h>
 #import <UIKit/UIGestureRecognizerSubclass.h>
 #import <UIKit/UIKit.h>
 #import <UIKit/UIGestureRecognizerSubclass.h>
@@ -668,6 +669,87 @@ static void LGSetDockTouchGlass(UIView *dock, LGGlassView *glass) {
     observer.enabled = glass != nil;
 }
 
+static const NSTimeInterval LGDockMotionInterval = 1.0 / 20.0;
+static const CGFloat LGDockMotionBlend = 0.30;
+static const CGFloat LGDockMotionMaxOffsetX = 0.12;
+static const CGFloat LGDockMotionMaxOffsetY = 0.18;
+static const CGFloat LGDockMotionDeadZone = 0.002;
+
+static CMMotionManager *LGDockMotionManager;
+static __weak LGGlassView *LGDockMotionGlass;
+static CGPoint LGDockMotionOffset;
+static NSUInteger LGDockMotionGeneration;
+
+static BOOL LGDockCanAnimateLighting(LGGlassView *glass) {
+    UIApplication *application = UIApplication.sharedApplication;
+    if (!glass.window.isKeyWindow || application.applicationState != UIApplicationStateActive ||
+        UIAccessibilityIsReduceMotionEnabled() || UIAccessibilityIsReduceTransparencyEnabled()) {
+        return NO;
+    }
+    if ([application respondsToSelector:@selector(isShowingHomescreen)] && ![application isShowingHomescreen]) {
+        return NO;
+    }
+    return LGHomeScreenIsVisible(glass);
+}
+
+static void LGStopDockMotionLighting(void) {
+    if (!LGDockMotionGlass && !LGDockMotionManager.deviceMotionActive) {
+        return;
+    }
+    ++LGDockMotionGeneration;
+    [LGDockMotionManager stopDeviceMotionUpdates];
+    [LGDockMotionGlass updateRimLightingOffset:CGPointZero];
+    LGDockMotionGlass = nil;
+    LGDockMotionOffset = CGPointZero;
+}
+
+static void LGUpdateDockMotionLighting(LGGlassView *glass) {
+    if (!LGDockCanAnimateLighting(glass)) {
+        if (LGDockMotionGlass == glass) {
+            LGStopDockMotionLighting();
+        }
+        return;
+    }
+    if (LGDockMotionGlass == glass && LGDockMotionManager.deviceMotionActive) {
+        return;
+    }
+    LGStopDockMotionLighting();
+    if (!LGDockMotionManager) {
+        LGDockMotionManager = [CMMotionManager new];
+        LGDockMotionManager.deviceMotionUpdateInterval = LGDockMotionInterval;
+    }
+    if (!LGDockMotionManager.deviceMotionAvailable) {
+        return;
+    }
+
+    LGDockMotionGlass = glass;
+    NSUInteger generation = ++LGDockMotionGeneration;
+    [LGDockMotionManager startDeviceMotionUpdatesToQueue:NSOperationQueue.mainQueue
+        withHandler:^(CMDeviceMotion *motion, NSError *error) {
+            if (generation != LGDockMotionGeneration) {
+                return;
+            }
+            LGGlassView *target = LGDockMotionGlass;
+            if (!target || error || !LGDockCanAnimateLighting(target)) {
+                LGStopDockMotionLighting();
+                return;
+            }
+            if (!motion) {
+                return;
+            }
+
+            CMAcceleration gravity = motion.gravity;
+            CGPoint desired = CGPointMake(gravity.x * LGDockMotionMaxOffsetX,
+                                          -gravity.y * LGDockMotionMaxOffsetY);
+            LGDockMotionOffset.x += (desired.x - LGDockMotionOffset.x) * LGDockMotionBlend;
+            LGDockMotionOffset.y += (desired.y - LGDockMotionOffset.y) * LGDockMotionBlend;
+            CGPoint offset = LGDockMotionOffset;
+            if (fabs(offset.x) < LGDockMotionDeadZone) offset.x = 0.0;
+            if (fabs(offset.y) < LGDockMotionDeadZone) offset.y = 0.0;
+            [target updateRimLightingOffset:offset];
+        }];
+}
+
 %hook SBDockView
 
 - (void)layoutSubviews {
@@ -729,6 +811,7 @@ static void LGSetDockTouchGlass(UIView *dock, LGGlassView *glass) {
         [CATransaction commit];
         LGUpdateDockAdaptiveTint(self, background, glass);
         LGSetDockTouchGlass(self, glass);
+        LGUpdateDockMotionLighting(glass);
         LGLogDockRenderState(self, background, level,
             live ? @"live lens attached" :
                 (glass.isUsingBackdropFilters ? @"base backdrop filters" : @"base system blur"));
@@ -736,6 +819,7 @@ static void LGSetDockTouchGlass(UIView *dock, LGGlassView *glass) {
     }
 
     LGSetDockTouchGlass(self, nil);
+    if (glass && LGDockMotionGlass == glass) LGStopDockMotionLighting();
     [glass removeFromSuperview];
     if (level > 0.0) {
         [objc_getAssociatedObject(background, &DockSolidLayerKey) removeFromSuperlayer];
@@ -768,6 +852,9 @@ static void LGSetDockTouchGlass(UIView *dock, LGGlassView *glass) {
     %orig;
     if (!self.window) {
         LGSetDockTouchGlass(self, nil);
+        if (LGDockMotionGlass == objc_getAssociatedObject(self, &DockBaseGlassViewKey)) {
+            LGStopDockMotionLighting();
+        }
     }
     objc_setAssociatedObject(self, &DockAdaptiveSampleKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [self setNeedsLayout];
@@ -2608,6 +2695,22 @@ static void LGReadLiveRendererStatus(int token) {
         if (class_getInstanceMethod(folderClass, @selector(borrowScalingView)) &&
             class_getInstanceMethod(folderClass, @selector(returnScalingView))) {
             %init(FolderTitleTransition);
+        }
+        NSNotificationCenter *motionNotifications = NSNotificationCenter.defaultCenter;
+        [motionNotifications addObserverForName:UIApplicationWillResignActiveNotification
+                                        object:nil queue:NSOperationQueue.mainQueue
+                                    usingBlock:^(__unused NSNotification *notification) {
+            LGStopDockMotionLighting();
+        }];
+        for (NSNotificationName name in @[UIApplicationDidBecomeActiveNotification,
+                                         UIAccessibilityReduceMotionStatusDidChangeNotification]) {
+            [motionNotifications addObserverForName:name object:nil queue:NSOperationQueue.mainQueue
+                                         usingBlock:^(__unused NSNotification *notification) {
+                if (UIAccessibilityIsReduceMotionEnabled()) LGStopDockMotionLighting();
+                for (UIView *view in LGGlassViews.allObjects) {
+                    if (objc_getAssociatedObject(view, &DockBaseGlassViewKey)) [view setNeedsLayout];
+                }
+            }];
         }
         Class dockClass = NSClassFromString(@"SBDockView");
         [NSNotificationCenter.defaultCenter addObserverForName:UIWindowDidBecomeKeyNotification
