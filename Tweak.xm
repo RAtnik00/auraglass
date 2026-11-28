@@ -1,4 +1,5 @@
 #import "LGGlassView.h"
+#import <UIKit/UIGestureRecognizerSubclass.h>
 #import <UIKit/UIKit.h>
 #import <UIKit/UIGestureRecognizerSubclass.h>
 #import <QuartzCore/QuartzCore.h>
@@ -25,6 +26,7 @@ static NSHashTable<UIView *> *LGGlassViews;
 
 static char DockRimKey;
 static char DockBaseGlassViewKey;
+static char DockTouchObserverKey;
 static char DockAdaptiveSampleKey;
 static const NSTimeInterval LGDockTintSampleDelay = 0.25;
 static const NSTimeInterval LGDockTintRetryInterval = 2.0;
@@ -585,6 +587,87 @@ static void LGUpdateDockAdaptiveTint(UIView *dock, UIView *background, LGGlassVi
     });
 }
 
+// This recognizer only observes touches; it never recognizes a gesture.
+@interface LGDockTouchObserver : UIGestureRecognizer
+@property (nonatomic, weak) LGGlassView *glass;
+@property (nonatomic, weak) UITouch *trackedTouch;
+- (void)stopObserving;
+@end
+
+@implementation LGDockTouchObserver
+
+- (BOOL)canPreventGestureRecognizer:(UIGestureRecognizer *)other { return NO; }
+- (BOOL)canBePreventedByGestureRecognizer:(UIGestureRecognizer *)other { return NO; }
+
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    if (self.trackedTouch) {
+        return;
+    }
+    LGGlassView *glass = self.glass;
+    if (!glass.window) {
+        self.state = UIGestureRecognizerStateFailed;
+        return;
+    }
+    for (UITouch *touch in touches) {
+        CGPoint point = [touch locationInView:glass];
+        if (CGRectContainsPoint(glass.bounds, point)) {
+            self.trackedTouch = touch;
+            [glass beginPressAtPoint:point];
+            return;
+        }
+    }
+    self.state = UIGestureRecognizerStateFailed;
+}
+
+- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    UITouch *touch = self.trackedTouch;
+    if (touch && [touches containsObject:touch]) {
+        LGGlassView *glass = self.glass;
+        [glass movePressToPoint:[touch locationInView:glass]];
+    }
+}
+
+- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    UITouch *touch = self.trackedTouch;
+    if (touch && [touches containsObject:touch]) {
+        [self stopObserving];
+        self.state = UIGestureRecognizerStateFailed;
+    }
+}
+
+- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    [self touchesEnded:touches withEvent:event];
+}
+
+- (void)stopObserving {
+    [self.glass endPress];
+    self.trackedTouch = nil;
+}
+
+- (void)reset {
+    [super reset];
+    [self stopObserving];
+}
+
+@end
+
+static void LGSetDockTouchGlass(UIView *dock, LGGlassView *glass) {
+    LGDockTouchObserver *observer = objc_getAssociatedObject(dock, &DockTouchObserverKey);
+    if (!observer && glass) {
+        observer = [[LGDockTouchObserver alloc] initWithTarget:nil action:NULL];
+        observer.cancelsTouchesInView = NO;
+        observer.delaysTouchesBegan = NO;
+        observer.delaysTouchesEnded = NO;
+        [dock addGestureRecognizer:observer];
+        objc_setAssociatedObject(dock, &DockTouchObserverKey, observer, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (observer.glass != glass) {
+        [observer stopObserving];
+        observer.glass = glass;
+    }
+    observer.enabled = glass != nil;
+}
+
 %hook SBDockView
 
 - (void)layoutSubviews {
@@ -635,11 +718,13 @@ static void LGUpdateDockAdaptiveTint(UIView *dock, UIView *background, LGGlassVi
         glass.alpha = level;
         [glass updateCornerRadius:radius];
         LGUpdateDockAdaptiveTint(self, background, glass);
+        LGSetDockTouchGlass(self, glass);
         LGLogDockRenderState(self, background, level,
             glass.isUsingBackdropFilters ? @"base backdrop filters" : @"base system blur");
         return;
     }
 
+    LGSetDockTouchGlass(self, nil);
     [glass removeFromSuperview];
     if (level > 0.0) {
         [objc_getAssociatedObject(background, &DockSolidLayerKey) removeFromSuperlayer];
@@ -670,6 +755,9 @@ static void LGUpdateDockAdaptiveTint(UIView *dock, UIView *background, LGGlassVi
 
 - (void)didMoveToWindow {
     %orig;
+    if (!self.window) {
+        LGSetDockTouchGlass(self, nil);
+    }
     objc_setAssociatedObject(self, &DockAdaptiveSampleKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [self setNeedsLayout];
 }

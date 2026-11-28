@@ -20,6 +20,12 @@ static const CGFloat LGTintNeutralLuma = 0.50;
 static const CGFloat LGTintLightenLimit = 0.18;
 static const CGFloat LGTintDarkenLimit = 0.15;
 static const NSTimeInterval LGTintTransitionDuration = 0.20;
+static const CGFloat LGPressScale = 1.035;
+static const CGFloat LGPressGlowDiameter = 104.0;
+static const CGFloat LGPressGlowAlpha = 0.23;
+static const CGFloat LGPressSpringDamping = 0.72;
+static const NSTimeInterval LGPressDuration = 0.19;
+static const NSTimeInterval LGReleaseDuration = 0.34;
 
 @protocol LGMaterialFilterFactory
 + (id)filterWithType:(NSString *)type;
@@ -47,6 +53,8 @@ static id LGConfiguredFilter(Class<LGMaterialFilterFactory> factory, NSString *t
 @property (nonatomic, strong) UIView *glassContent;
 @property (nonatomic, strong) CALayer *backdropLayer;
 @property (nonatomic, strong) CALayer *adaptiveTint;
+@property (nonatomic, strong) CAGradientLayer *pressGlow;
+@property (nonatomic) BOOL pressed;
 @property (nonatomic, strong) CAGradientLayer *rim;
 @property (nonatomic, strong) CALayer *rimMask;
 @property (nonatomic, strong) CAGradientLayer *topGlow;
@@ -90,6 +98,17 @@ static id LGConfiguredFilter(Class<LGMaterialFilterFactory> factory, NSString *t
     }
     self.adaptiveTint = [CALayer layer];
     [self.glassContent.layer addSublayer:self.adaptiveTint];
+    self.pressGlow = [CAGradientLayer layer];
+    self.pressGlow.type = kCAGradientLayerRadial;
+    self.pressGlow.startPoint = CGPointMake(0.5, 0.5);
+    self.pressGlow.endPoint = CGPointMake(1.0, 1.0);
+    self.pressGlow.bounds = CGRectMake(0, 0, LGPressGlowDiameter, LGPressGlowDiameter);
+    self.pressGlow.colors = @[
+        (__bridge id)[UIColor colorWithWhite:1.0 alpha:LGPressGlowAlpha].CGColor,
+        (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor,
+    ];
+    self.pressGlow.opacity = 0.0;
+    [self.glassContent.layer addSublayer:self.pressGlow];
     [self installOpticalEdges];
     return self;
 }
@@ -191,6 +210,61 @@ static id LGConfiguredFilter(Class<LGMaterialFilterFactory> factory, NSString *t
     [CATransaction commit];
 }
 
+- (void)beginPressAtPoint:(CGPoint)point {
+    [self movePressToPoint:point];
+    self.pressed = YES;
+    [self animatePress:YES];
+}
+
+- (void)movePressToPoint:(CGPoint)point {
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    self.pressGlow.position = CGPointMake(
+        MAX(CGRectGetMinX(self.bounds), MIN(point.x, CGRectGetMaxX(self.bounds))),
+        MAX(CGRectGetMinY(self.bounds), MIN(point.y, CGRectGetMaxY(self.bounds))));
+    [CATransaction commit];
+}
+
+- (void)endPress {
+    if (!self.pressed) {
+        return;
+    }
+    self.pressed = NO;
+    [self animatePress:NO];
+}
+
+- (void)animatePress:(BOOL)pressed {
+    BOOL reduceMotion = UIAccessibilityIsReduceMotionEnabled() || !self.window;
+    NSTimeInterval duration = pressed ? LGPressDuration : LGReleaseDuration;
+    CGAffineTransform transform = pressed && !reduceMotion
+        ? CGAffineTransformMakeScale(LGPressScale, LGPressScale) : CGAffineTransformIdentity;
+    if (reduceMotion) {
+        [self.glassContent.layer removeAllAnimations];
+        self.glassContent.transform = transform;
+    } else {
+        [UIView animateWithDuration:duration delay:0 usingSpringWithDamping:LGPressSpringDamping
+              initialSpringVelocity:0 options:UIViewAnimationOptionBeginFromCurrentState |
+              UIViewAnimationOptionAllowUserInteraction animations:^{
+            self.glassContent.transform = transform;
+        } completion:nil];
+    }
+
+    CALayer *visibleGlow = self.pressGlow.presentationLayer ?: self.pressGlow;
+    float previousOpacity = visibleGlow.opacity;
+    [self.pressGlow removeAnimationForKey:@"press"];
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    self.pressGlow.opacity = pressed ? 1.0 : 0.0;
+    if (!reduceMotion) {
+        CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
+        fade.fromValue = @(previousOpacity);
+        fade.duration = duration;
+        fade.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+        [self.pressGlow addAnimation:fade forKey:@"press"];
+    }
+    [CATransaction commit];
+}
+
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGRect bounds = self.bounds;
@@ -204,7 +278,8 @@ static id LGConfiguredFilter(Class<LGMaterialFilterFactory> factory, NSString *t
 
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    self.glassContent.frame = bounds;
+    self.glassContent.bounds = (CGRect){CGPointZero, bounds.size};
+    self.glassContent.center = CGPointMake(CGRectGetMidX(bounds), CGRectGetMidY(bounds));
     self.glassContent.layer.cornerRadius = radius;
     CGRect contentBounds = self.glassContent.bounds;
     self.backdropLayer.frame = contentBounds;
