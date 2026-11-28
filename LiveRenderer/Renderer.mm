@@ -243,6 +243,8 @@ struct Uniforms {
     uint   dockOptics;
 };
 
+constant float kDockLensFalloffStart = 0.20;
+
 float surfaceConvexSquircle(float x) {
     return pow(1.0 - pow(1.0 - x, 4.0), 0.25);
 }
@@ -556,7 +558,7 @@ float4 liquidGlassPixel(texture2d<float, access::sample> src,
     float normDisp   = (distFromSide < bezel) ?
         displacementAtRatio(bezelRatio, u.glassThickness, bezel, eta) : 0.0;
 
-    float dockEdgeWeight = u.dockOptics ? 1.0 - smoothstep(0.20, 1.0, bezelRatio) : 0.0;
+    float dockEdgeWeight = u.dockOptics ? 1.0 - smoothstep(kDockLensFalloffStart, 1.0, bezelRatio) : 0.0;
     if (u.dockOptics) {
         normDisp *= dockEdgeWeight;
     }

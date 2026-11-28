@@ -4,6 +4,9 @@
 
 @interface LGGlassView : UIView
 @property (nonatomic, readonly, getter=isUsingBackdropFilters) BOOL usingBackdropFilters;
+// A live backdrop can be inserted immediately below this layer.
+@property (nonatomic, readonly) CALayer *opticalOverlayAnchor;
+- (void)setLiveRefractionActive:(BOOL)active;
 - (void)updateCornerRadius:(CGFloat)radius;
 - (void)beginPressAtPoint:(CGPoint)point;
 - (void)movePressToPoint:(CGPoint)point;

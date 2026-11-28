@@ -173,6 +173,18 @@ static id LGConfiguredFilter(Class<LGMaterialFilterFactory> factory, NSString *t
     return self.backdropLayer != nil;
 }
 
+- (CALayer *)opticalOverlayAnchor {
+    return self.adaptiveTint;
+}
+
+- (void)setLiveRefractionActive:(BOOL)active {
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    self.backdropLayer.hidden = active;
+    self.systemBlur.hidden = active;
+    [CATransaction commit];
+}
+
 - (void)updateCornerRadius:(CGFloat)radius {
     if (_requestedCornerRadius != radius) {
         _requestedCornerRadius = radius;

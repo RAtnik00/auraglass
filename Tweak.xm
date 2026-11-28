@@ -717,10 +717,21 @@ static void LGSetDockTouchGlass(UIView *dock, LGGlassView *glass) {
         glass.frame = [background convertRect:background.bounds toView:container];
         glass.alpha = level;
         [glass updateCornerRadius:radius];
+        [glass layoutIfNeeded];
+
+        CALayer *overlay = glass.opticalOverlayAnchor;
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        BOOL live = LGUpdateLiveBackdrop(overlay.superlayer, overlay, glass.traitCollection,
+                                         LGHostIdentifierDock, overlay.superlayer.cornerRadius,
+                                         kCACornerCurveContinuous, 1.0);
+        [glass setLiveRefractionActive:live];
+        [CATransaction commit];
         LGUpdateDockAdaptiveTint(self, background, glass);
         LGSetDockTouchGlass(self, glass);
         LGLogDockRenderState(self, background, level,
-            glass.isUsingBackdropFilters ? @"base backdrop filters" : @"base system blur");
+            live ? @"live lens attached" :
+                (glass.isUsingBackdropFilters ? @"base backdrop filters" : @"base system blur"));
         return;
     }
 
