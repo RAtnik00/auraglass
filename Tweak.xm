@@ -25,6 +25,10 @@ static NSHashTable<UIView *> *LGGlassViews;
 
 static char DockRimKey;
 static char DockBaseGlassViewKey;
+static char DockAdaptiveSampleKey;
+static const NSTimeInterval LGDockTintSampleDelay = 0.25;
+static const NSTimeInterval LGDockTintRetryInterval = 2.0;
+static const CGFloat LGDockTintNeutralSample = 0.50;
 static const CGFloat LGDockFallbackCornerRatio = 0.32;
 
 @protocol LGWallpaperController <NSObject>
@@ -497,6 +501,90 @@ static void LGLogDockRenderState(UIView *dock, UIView *background, CGFloat level
     NSLog(@"[LiquidGlass16] Dock %@", state);
 }
 
+@interface LGDockAdaptiveSample : NSObject
+@property (nonatomic, weak) UIWindow *window;
+@property (nonatomic, weak) UIView *background;
+@property (nonatomic) CGRect rect;
+@property (nonatomic, strong) NSNumber *luma;
+@property (nonatomic) CFTimeInterval retryAt;
+@property (nonatomic) BOOL pending;
+@end
+
+@implementation LGDockAdaptiveSample
+@end
+
+static NSNumber *LGSampleDockBackdropLuma(UIView *background) {
+    UIImage *wallpaper = LGRenderWallpaper(background, @"Dock tint", LGHomeWallpaperScale(background),
+        ^CGImageRef(CGImageRef source, CGRect crop, CGFloat cropScale) {
+            CGRect bounds = CGRectMake(0, 0, CGImageGetWidth(source), CGImageGetHeight(source));
+            CGRect region = CGRectIntersection(bounds, crop);
+            return CGRectIsEmpty(region) ? NULL : CGImageCreateWithImageInRect(source, region);
+        }, YES);
+    if (!wallpaper.CGImage) {
+        return nil;
+    }
+    CGContextRef pixelContext = LGCreatePixelContext(1, 1);
+    if (!pixelContext) {
+        return nil;
+    }
+    CGContextSetInterpolationQuality(pixelContext, kCGInterpolationHigh);
+    CGContextDrawImage(pixelContext, CGRectMake(0, 0, 1, 1), wallpaper.CGImage);
+    const uint8_t *pixel = (const uint8_t *)CGBitmapContextGetData(pixelContext);
+    NSNumber *result = nil;
+    if (pixel && pixel[3] >= 250) {
+        CGFloat luma = (0.2126 * pixel[0] + 0.7152 * pixel[1] + 0.0722 * pixel[2]) / pixel[3];
+        result = @(luma);
+    }
+    CGContextRelease(pixelContext);
+    return result;
+}
+
+static void LGUpdateDockAdaptiveTint(UIView *dock, UIView *background, LGGlassView *glass) {
+    UIWindow *window = background.window;
+    if (!window) {
+        return;
+    }
+    CGRect rect = CGRectIntegral([background convertRect:background.bounds toView:window]);
+    LGDockAdaptiveSample *sample = objc_getAssociatedObject(dock, &DockAdaptiveSampleKey);
+    if (sample.background != background || sample.window != window || !CGRectEqualToRect(sample.rect, rect)) {
+        sample = [LGDockAdaptiveSample new];
+        sample.background = background;
+        sample.window = window;
+        sample.rect = rect;
+        objc_setAssociatedObject(dock, &DockAdaptiveSampleKey, sample, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    [glass updateBackdropLuma:sample.luma ? sample.luma.doubleValue : LGDockTintNeutralSample
+                 tintStrength:LGGlassTintAmount];
+    if (sample.luma || sample.pending || CACurrentMediaTime() < sample.retryAt) {
+        return;
+    }
+    sample.pending = YES;
+    __weak UIView *weakDock = dock;
+    __weak LGGlassView *weakGlass = glass;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, LGDockTintSampleDelay * NSEC_PER_SEC),
+                   dispatch_get_main_queue(), ^{
+        UIView *owner = weakDock;
+        LGGlassView *material = weakGlass;
+        UIView *target = sample.background;
+        sample.pending = NO;
+        if (!owner || objc_getAssociatedObject(owner, &DockAdaptiveSampleKey) != sample ||
+            !target.window || target.window != sample.window || material.window != target.window) {
+            return;
+        }
+        if (LGCurrentGlassLevel <= 0.0 || UIAccessibilityIsReduceTransparencyEnabled()) {
+            return;
+        }
+        sample.retryAt = CACurrentMediaTime() + LGDockTintRetryInterval;
+        if (!LGHomeScreenIsVisible(target)) {
+            return;
+        }
+        sample.luma = LGSampleDockBackdropLuma(target);
+        if (sample.luma) {
+            [material updateBackdropLuma:sample.luma.doubleValue tintStrength:LGGlassTintAmount];
+        }
+    });
+}
+
 %hook SBDockView
 
 - (void)layoutSubviews {
@@ -546,6 +634,7 @@ static void LGLogDockRenderState(UIView *dock, UIView *background, CGFloat level
         glass.frame = [background convertRect:background.bounds toView:container];
         glass.alpha = level;
         [glass updateCornerRadius:radius];
+        LGUpdateDockAdaptiveTint(self, background, glass);
         LGLogDockRenderState(self, background, level,
             glass.isUsingBackdropFilters ? @"base backdrop filters" : @"base system blur");
         return;
@@ -581,6 +670,7 @@ static void LGLogDockRenderState(UIView *dock, UIView *background, CGFloat level
 
 - (void)didMoveToWindow {
     %orig;
+    objc_setAssociatedObject(self, &DockAdaptiveSampleKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [self setNeedsLayout];
 }
 
@@ -2426,6 +2516,7 @@ static void LGReadLiveRendererStatus(int token) {
                                                    usingBlock:^(NSNotification *notification) {
             for (UIView *view in LGGlassViews.allObjects) {
                 if ([view isKindOfClass:dockClass] && view.window == notification.object) {
+                    objc_setAssociatedObject(view, &DockAdaptiveSampleKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                     [view setNeedsLayout];
                 }
             }

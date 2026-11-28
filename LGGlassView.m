@@ -16,6 +16,10 @@ static const CGFloat LGTopGlowAlpha = 0.14;
 static const CGFloat LGShadowOpacity = 0.20;
 static const CGFloat LGShadowRadius = 8.0;
 static const CGFloat LGShadowOffsetY = 3.0;
+static const CGFloat LGTintNeutralLuma = 0.50;
+static const CGFloat LGTintLightenLimit = 0.18;
+static const CGFloat LGTintDarkenLimit = 0.15;
+static const NSTimeInterval LGTintTransitionDuration = 0.20;
 
 @protocol LGMaterialFilterFactory
 + (id)filterWithType:(NSString *)type;
@@ -42,6 +46,7 @@ static id LGConfiguredFilter(Class<LGMaterialFilterFactory> factory, NSString *t
 @interface LGGlassView ()
 @property (nonatomic, strong) UIView *glassContent;
 @property (nonatomic, strong) CALayer *backdropLayer;
+@property (nonatomic, strong) CALayer *adaptiveTint;
 @property (nonatomic, strong) CAGradientLayer *rim;
 @property (nonatomic, strong) CALayer *rimMask;
 @property (nonatomic, strong) CAGradientLayer *topGlow;
@@ -83,6 +88,8 @@ static id LGConfiguredFilter(Class<LGMaterialFilterFactory> factory, NSString *t
         self.systemBlur.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         [self.glassContent addSubview:self.systemBlur];
     }
+    self.adaptiveTint = [CALayer layer];
+    [self.glassContent.layer addSublayer:self.adaptiveTint];
     [self installOpticalEdges];
     return self;
 }
@@ -154,6 +161,36 @@ static id LGConfiguredFilter(Class<LGMaterialFilterFactory> factory, NSString *t
     }
 }
 
+- (void)updateBackdropLuma:(CGFloat)luma tintStrength:(CGFloat)strength {
+    CGFloat delta = fmax(0.0, fmin(luma, 1.0)) - LGTintNeutralLuma;
+    BOOL lighten = delta < 0.0;
+    CGFloat distance = lighten ? -delta / LGTintNeutralLuma : delta / (1.0 - LGTintNeutralLuma);
+    CGFloat opacity = distance * distance * (3.0 - 2.0 * distance)
+        * (lighten ? LGTintLightenLimit : LGTintDarkenLimit) * fmax(0.0, fmin(strength, 1.0));
+    UIColor *target = [UIColor colorWithWhite:lighten ? 1.0 : 0.0 alpha:opacity];
+    CGColorRef previous = self.adaptiveTint.backgroundColor;
+    if (previous && CGColorEqualToColor(previous, target.CGColor)) {
+        return;
+    }
+
+    CABasicAnimation *transition = nil;
+    if (!UIAccessibilityIsReduceMotionEnabled() && self.window && previous) {
+        CGColorRef visible = self.adaptiveTint.presentationLayer.backgroundColor;
+        transition = [CABasicAnimation animationWithKeyPath:@"backgroundColor"];
+        transition.fromValue = (__bridge id)(visible ?: previous);
+        transition.duration = LGTintTransitionDuration;
+        transition.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+    }
+    [self.adaptiveTint removeAnimationForKey:@"adaptiveTint"];
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    self.adaptiveTint.backgroundColor = target.CGColor;
+    if (transition) {
+        [self.adaptiveTint addAnimation:transition forKey:@"adaptiveTint"];
+    }
+    [CATransaction commit];
+}
+
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGRect bounds = self.bounds;
@@ -171,6 +208,7 @@ static id LGConfiguredFilter(Class<LGMaterialFilterFactory> factory, NSString *t
     self.glassContent.layer.cornerRadius = radius;
     CGRect contentBounds = self.glassContent.bounds;
     self.backdropLayer.frame = contentBounds;
+    self.adaptiveTint.frame = contentBounds;
     self.topGlow.frame = CGRectMake(0.0, 0.0, CGRectGetWidth(contentBounds),
                                     MIN(LGTopGlowHeight, CGRectGetHeight(contentBounds)));
     self.rim.frame = contentBounds;
