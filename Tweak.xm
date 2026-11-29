@@ -2538,15 +2538,86 @@ static BOOL LGSurfaceGlassShouldApply(UIView *owner, BOOL enabled) {
 
 %end
 
+static char LGAppLibraryCategoryGlassKey;
+static const CGFloat LGAppLibraryCategoryFallbackRadius = 20.0;
+static const CGFloat LGAppLibraryCategoryRimWidth = 0.65;
+static const CGFloat LGAppLibraryCategoryRimIntensity = 0.72;
+
+static void LGDetachAppLibraryCategoryGlass(UIView *background) {
+    LGGlassView *material = objc_getAssociatedObject(background, &LGAppLibraryCategoryGlassKey);
+    LGRemoveLiveBackdrop(material.opticalOverlayAnchor.superlayer);
+    [material removeFromSuperview];
+}
+
+static BOOL LGApplyAppLibraryCategoryGlass(UIView *background, CGFloat radius) {
+    CGFloat level = LGCurrentGlassLevel;
+    if (!background.window || background.hidden || CGRectIsEmpty(background.bounds) ||
+        level <= 0.0 || UIAccessibilityIsReduceTransparencyEnabled() ||
+        LGLiveRendererVersion < LGRendererSystemHostsVersion) {
+        LGDetachAppLibraryCategoryGlass(background);
+        return NO;
+    }
+
+    LGGlassView *material = objc_getAssociatedObject(background, &LGAppLibraryCategoryGlassKey);
+    if (!material) {
+        material = [[LGGlassView alloc] initWithFrame:background.bounds];
+        [material updateRimWidth:LGAppLibraryCategoryRimWidth];
+        [material updateRimIntensity:LGAppLibraryCategoryRimIntensity];
+        objc_setAssociatedObject(background, &LGAppLibraryCategoryGlassKey, material,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    material.frame = background.bounds;
+    material.alpha = level;
+    [material updateCornerRadius:radius];
+    [material layoutIfNeeded];
+
+    CALayer *overlay = material.opticalOverlayAnchor;
+    CALayer *host = overlay.superlayer;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    BOOL live = LGUpdateLiveBackdrop(host, overlay, background.traitCollection,
+                                     LGHostIdentifierAppLibrary, host.cornerRadius,
+                                     kCACornerCurveContinuous, 1.0);
+    if (live) {
+        LGRemoveLiveBackdrop(objc_getAssociatedObject(background, &LGMaterialLayerKey));
+        LGRemoveMaterial(background);
+        objc_setAssociatedObject(background, &LGMaterialWallpaperKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [material setLiveRefractionActive:YES];
+        if (material.superview != background) {
+            // SpringBoard keeps the application miniatures outside this background view.
+            [background addSubview:material];
+        }
+    } else {
+        LGDetachAppLibraryCategoryGlass(background);
+    }
+    [CATransaction commit];
+    return live;
+}
+
 %hook SBHLibraryCategoryPodBackgroundView
 
 - (void)layoutSubviews {
     %orig;
     if (!LGSurfaceGlassShouldApply(self, LGLibraryCategoriesGlassEnabled)) {
+        LGDetachAppLibraryCategoryGlass(self);
         return;
     }
-    // This view owns only the category background. Its native tint would otherwise cover the glass.
-    LGStyleWallpaperMaterial(self, self, 20.0, YES, LGHostIdentifierAppLibrary, 0.68, LGCurrentGlassLevel > 0.0);
+
+    CGFloat radius = self.layer.cornerRadius ?: LGAppLibraryCategoryFallbackRadius;
+    if (!LGApplyAppLibraryCategoryGlass(self, radius)) {
+        LGStyleWallpaperMaterial(self, self, radius, YES, LGHostIdentifierAppLibrary,
+                                 0.68, LGCurrentGlassLevel > 0.0);
+    }
+}
+
+- (void)didMoveToWindow {
+    %orig;
+    if (self.window) {
+        [self setNeedsLayout];
+    } else {
+        LGDetachAppLibraryCategoryGlass(self);
+        LGSurfaceGlassShouldApply(self, NO);
+    }
 }
 
 %end

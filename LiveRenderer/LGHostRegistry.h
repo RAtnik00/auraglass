@@ -39,7 +39,7 @@ static const float LGDockLensDiffusionRadius = 1.4f;
     X(Banner,         "io.github.ratnik00.liquidglass16.live.banner",       "Banner",        28.0f / 220.0f, 0.25f,                         22.0f, 1.6f, 1.60f, 3.0f, 1.0f,  0.0f, "#FFFFFF99", "#00000080") \
     X(Notification,   "io.github.ratnik00.liquidglass16.live.notification", "Notification",  28.0f / 220.0f, 0.25f,                         22.0f, 1.6f, 1.60f, 3.0f, 1.0f,  0.0f, "#FFFFFF00", "#00000000") \
     X(ControlCenter,  "io.github.ratnik00.liquidglass16.live.cc",           "ControlCenter", 28.0f / 220.0f, 0.17f,                         20.0f, 2.2f, 1.60f, 2.3f, 1.0f,  0.0f, "#FFFFFF00", "#00000000") \
-    X(AppLibrary,     "io.github.ratnik00.liquidglass16.live.applibpod",    "AppLibrary",    28.0f / 220.0f, (28.0f / 220.0f) * 1.26f,      20.0f, 2.2f, 1.60f, 0.0f, 1.0f,  0.0f, "#FFFFFF0D", "#00000000") \
+    X(AppLibrary,     "io.github.ratnik00.liquidglass16.live.applibpod",    "AppLibrary",    28.0f / 220.0f, 36.0f / 288.0f,                20.0f, LGFolderRefractionScale, 1.80f, 0.0f, 1.0f,  0.0f, "#FFFFFF08", "#00000000") \
     X(AppLibSearch,   "io.github.ratnik00.liquidglass16.live.applibsearch", "AppLibSearch",  0.50f,          (28.0f / 220.0f) * 1.8f,       18.0f, 1.8f, 1.60f, 0.0f, 1.0f,  0.0f, "#FFFFFF1A", "#00000000") \
     X(Spotlight,      "io.github.ratnik00.liquidglass16.live.spotlight",    "Spotlight",     0.50f,          (28.0f / 220.0f) * 1.8f,       18.0f, 1.8f, 1.60f, 0.0f, 1.0f,  0.0f, "#FFFFFFCC", "#0000004d") \
     X(SearchPill,     "io.github.ratnik00.liquidglass16.live.searchpill",   "SearchPill",    0.50f,          (28.0f / 220.0f) * 1.08f,      18.0f, 1.6f, 1.70f, 1.0f, 1.0f,  0.0f, "#FFFFFF1A", "#00000000") \
