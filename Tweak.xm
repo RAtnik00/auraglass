@@ -1478,19 +1478,27 @@ static SBFloatyFolderView *LGFloatyFolderContainingView(UIView *view) {
     return nil;
 }
 
-static BOOL LGIsHomeFolderView(UIView *view, BOOL requireOpenFolder) {
+static BOOL LGIsHomeFolderView(UIView *view, BOOL requireOpenFolder, NSString **rejection = nullptr) {
     Class openFolder = NSClassFromString(@"SBFloatyFolderView");
     Class folderClip = NSClassFromString(@"SBFloatyFolderBackgroundClipView");
     Class folderIcon = NSClassFromString(@"SBFolderIconImageView");
     BOOL insideOpenFolder = NO;
     for (UIView *ancestor = view.superview; ancestor; ancestor = ancestor.superview) {
-        if ([NSStringFromClass(ancestor.class) hasPrefix:@"SBHLibrary"] ||
-            (requireOpenFolder && [ancestor isKindOfClass:folderIcon])) {
+        if ([NSStringFromClass(ancestor.class) hasPrefix:@"SBHLibrary"]) {
+            if (rejection) *rejection = @"Предок относится к Библиотеке";
+            return NO;
+        }
+        if (requireOpenFolder && [ancestor isKindOfClass:folderIcon]) {
+            if (rejection) *rejection = @"Предок относится к закрытой плитке";
             return NO;
         }
         insideOpenFolder |= [ancestor isKindOfClass:openFolder] || [ancestor isKindOfClass:folderClip];
     }
-    return !requireOpenFolder || insideOpenFolder;
+    if (requireOpenFolder && !insideOpenFolder) {
+        if (rejection) *rejection = @"Нет предка открытой папки";
+        return NO;
+    }
+    return YES;
 }
 
 static void LGRestoreFolderTint(LGFolderGlass *glass) {
@@ -1824,7 +1832,7 @@ static CGRect LGInsetFloatyFolderTitle(UITextField *title, CGRect bounds, CGRect
 
 static char OpenFolderWallpaperStatusKey;
 static char OpenFolderHookStateKey;
-static NSString *const LGOpenFolderDiagnosticTag = @"114";
+static NSString *const LGOpenFolderDiagnosticTag = @"115";
 
 static void LGReportOpenFolderHook(UIView *panel, NSString *result) {
     NSString *previous = objc_getAssociatedObject(panel, &OpenFolderHookStateKey);
@@ -1833,6 +1841,15 @@ static void LGReportOpenFolderHook(UIView *panel, NSString *result) {
     }
     objc_setAssociatedObject(panel, &OpenFolderHookStateKey, result, OBJC_ASSOCIATION_COPY_NONATOMIC);
     NSLog(@"[LiquidGlass16] Folder hook %@: %@", LGOpenFolderDiagnosticTag, result);
+}
+
+static NSString *LGOpenFolderAncestorDiagnostic(UIView *panel, NSString *reason) {
+    NSMutableArray<NSString *> *lines = [NSMutableArray arrayWithObject:
+        [NSString stringWithFormat:@"%@ · %@", LGOpenFolderDiagnosticTag, reason]];
+    for (UIView *ancestor = panel.superview; ancestor; ancestor = ancestor.superview) {
+        [lines addObject:NSStringFromClass(ancestor.class)];
+    }
+    return [lines componentsJoinedByString:@"\n"];
 }
 
 static void LGShowOpenFolderWallpaperStatus(UIView *panel, NSString *status) {
@@ -1859,10 +1876,18 @@ static void LGShowOpenFolderWallpaperStatus(UIView *panel, NSString *status) {
     }
     label.text = [status hasPrefix:LGOpenFolderDiagnosticTag]
         ? status : [NSString stringWithFormat:@"%@ · Фон ✓ · %@", LGOpenFolderDiagnosticTag, status];
-    CGFloat width = MIN(208.0, MAX(0.0, CGRectGetWidth(panel.bounds) - 16.0));
+    BOOL hierarchy = [status containsString:@"\n"];
+    label.numberOfLines = hierarchy ? 0 : 1;
+    label.lineBreakMode = hierarchy ? NSLineBreakByCharWrapping : NSLineBreakByTruncatingTail;
+    label.font = hierarchy ? [UIFont monospacedSystemFontOfSize:10.0 weight:UIFontWeightMedium]
+        : [UIFont systemFontOfSize:12.0 weight:UIFontWeightSemibold];
+    CGFloat width = MAX(0.0, CGRectGetWidth(panel.bounds) - 16.0);
+    if (!hierarchy) width = MIN(208.0, width);
+    CGFloat height = hierarchy ? MIN(MAX(0.0, CGRectGetHeight(panel.bounds) - 16.0),
+                                      ceil([label sizeThatFits:CGSizeMake(width, CGFLOAT_MAX)].height) + 8.0) : 24.0;
     label.frame = CGRectMake(CGRectGetMidX(panel.bounds) - width * 0.5,
-                             MAX(CGRectGetMinY(panel.bounds), CGRectGetMaxY(panel.bounds) - 32.0),
-                             width, 24.0);
+                             MAX(CGRectGetMinY(panel.bounds), CGRectGetMaxY(panel.bounds) - height - 8.0),
+                             width, height);
     if (panel.subviews.lastObject != label) {
         [panel bringSubviewToFront:label];
     }
@@ -2068,15 +2093,15 @@ static void LGApplyFolderBackground(UIView *owner, UIView *background, CGFloat r
         rejection = @"фон скрыт";
     } else if (CGRectIsEmpty(self.bounds)) {
         rejection = @"нет размера";
-    } else if (!LGIsHomeFolderView(self, YES)) {
-        rejection = @"не распознана папка";
+    } else {
+        LGIsHomeFolderView(self, YES, &rejection);
     }
     if (rejection) {
-        LGReportOpenFolderHook(self, rejection);
         LGDetachSharedFolderMaterial(self);
         LGRemoveFolderGlass(self);
         NSString *status = self.window && !self.hidden && !CGRectIsEmpty(self.bounds)
-            ? [NSString stringWithFormat:@"%@ · Хук: %@", LGOpenFolderDiagnosticTag, rejection] : nil;
+            ? LGOpenFolderAncestorDiagnostic(self, rejection) : nil;
+        LGReportOpenFolderHook(self, status ?: rejection);
         LGShowOpenFolderWallpaperStatus(self, status);
         return;
     }
