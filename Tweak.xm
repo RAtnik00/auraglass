@@ -1478,21 +1478,38 @@ static SBFloatyFolderView *LGFloatyFolderContainingView(UIView *view) {
     return nil;
 }
 
-static BOOL LGIsHomeFolderView(UIView *view, BOOL requireOpenFolder, NSString **rejection = nullptr) {
+static BOOL LGIsHomeFolderView(UIView *view, BOOL requireOpenFolder, NSString **rejection = nullptr,
+                               BOOL allowBorrowedBackground = NO) {
     Class openFolder = NSClassFromString(@"SBFloatyFolderView");
     Class folderClip = NSClassFromString(@"SBFloatyFolderBackgroundClipView");
     Class folderIcon = NSClassFromString(@"SBFolderIconImageView");
+    Class homeScreen = allowBorrowedBackground ? NSClassFromString(@"SBHomeScreenView") : Nil;
     BOOL insideOpenFolder = NO;
+    BOOL foundFolderClip = NO;
+    BOOL requiresHomeAncestor = NO;
+    BOOL foundHomeAncestor = NO;
     for (UIView *ancestor = view.superview; ancestor; ancestor = ancestor.superview) {
         if ([NSStringFromClass(ancestor.class) hasPrefix:@"SBHLibrary"]) {
             if (rejection) *rejection = @"Предок относится к Библиотеке";
             return NO;
         }
         if (requireOpenFolder && [ancestor isKindOfClass:folderIcon]) {
-            if (rejection) *rejection = @"Предок относится к закрытой плитке";
-            return NO;
+            if (!allowBorrowedBackground || !foundFolderClip) {
+                if (rejection) *rejection = @"Предок относится к закрытой плитке";
+                return NO;
+            }
+            // iOS 16.7.5 can leave the expanded clip inside the originating Home Screen icon.
+            requiresHomeAncestor = YES;
         }
-        insideOpenFolder |= [ancestor isKindOfClass:openFolder] || [ancestor isKindOfClass:folderClip];
+        foundFolderClip |= [ancestor isKindOfClass:folderClip];
+        insideOpenFolder |= [ancestor isKindOfClass:openFolder] || foundFolderClip;
+        if (requiresHomeAncestor && [ancestor isKindOfClass:homeScreen]) {
+            foundHomeAncestor = YES;
+        }
+    }
+    if (requiresHomeAncestor && !foundHomeAncestor) {
+        if (rejection) *rejection = @"Нет предка экрана «Домой»";
+        return NO;
     }
     if (requireOpenFolder && !insideOpenFolder) {
         if (rejection) *rejection = @"Нет предка открытой папки";
@@ -1832,7 +1849,7 @@ static CGRect LGInsetFloatyFolderTitle(UITextField *title, CGRect bounds, CGRect
 
 static char OpenFolderWallpaperStatusKey;
 static char OpenFolderHookStateKey;
-static NSString *const LGOpenFolderDiagnosticTag = @"115";
+static NSString *const LGOpenFolderDiagnosticTag = @"116";
 
 static void LGReportOpenFolderHook(UIView *panel, NSString *result) {
     NSString *previous = objc_getAssociatedObject(panel, &OpenFolderHookStateKey);
@@ -2094,7 +2111,7 @@ static void LGApplyFolderBackground(UIView *owner, UIView *background, CGFloat r
     } else if (CGRectIsEmpty(self.bounds)) {
         rejection = @"нет размера";
     } else {
-        LGIsHomeFolderView(self, YES, &rejection);
+        LGIsHomeFolderView(self, YES, &rejection, YES);
     }
     if (rejection) {
         LGDetachSharedFolderMaterial(self);
