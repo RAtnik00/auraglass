@@ -1430,14 +1430,11 @@ typedef NS_ENUM(NSUInteger, LGFolderSurface) {
 static char FolderGlassKey;
 static char SharedFolderMaterialKey;
 static const CGFloat LGClosedFolderRimWidth = 0.55;
-static const CGFloat LGClosedFolderRimIntensity = 0.65;
 static const CGFloat LGClosedFolderFallbackCornerRatio = 0.23;
-static const CGFloat LGOpenFolderRimIntensity = 0.76;
-static const CGFloat LGOpenFolderNativeBlurReduction = 0.58;
-static const CGFloat LGClosedFolderNativeBlurReduction = 0.35;
+static const CGFloat LGFolderRimIntensity = 0.76;
+static const CGFloat LGFolderNativeBlurReduction = 0.58;
 static const CGFloat LGFolderWallpaperGeometryTolerance = 2.0;
-static const CGFloat LGOpenFolderWallpaperBlurSigma = 3.0;
-static const CGFloat LGClosedFolderWallpaperBlurSigma = 1.0;
+static const CGFloat LGFolderWallpaperBlurSigma = 3.0;
 static const NSTimeInterval LGFolderWallpaperDelay = 0.18;
 static const NSTimeInterval LGFolderWallpaperRetryDelay = 0.32;
 static const CGFloat LGOpenFolderFallbackCornerRatio = 0.13;
@@ -1874,7 +1871,6 @@ static void LGCaptureFolderWallpaper(UIView *panel, LGFolderGlass *state,
         state.wallpaperCoreWindow = window;
         state.wallpaperCoreRect = CGRectIntegral([target convertRect:target.bounds toView:window]);
 
-        CGFloat blurSigma = preview ? LGClosedFolderWallpaperBlurSigma : LGOpenFolderWallpaperBlurSigma;
         NSString *surface = preview ? @"Closed folder wallpaper" : @"Open folder wallpaper";
         UIImage *image = LGRenderWallpaper(target, surface, LGHomeWallpaperScale(target),
             ^CGImageRef(CGImageRef source, CGRect crop, CGFloat cropScale) {
@@ -1885,7 +1881,7 @@ static void LGCaptureFolderWallpaper(UIView *panel, LGFolderGlass *state,
 
                 CIImage *wallpaper = [CIImage imageWithCGImage:source];
                 CIImage *softened = [wallpaper.imageByClampingToExtent
-                    imageByApplyingGaussianBlurWithSigma:blurSigma * cropScale];
+                    imageByApplyingGaussianBlurWithSigma:LGFolderWallpaperBlurSigma * cropScale];
                 // The wallpaper crop starts at the top; Core Image uses a bottom-left origin.
                 CGRect ciCrop = CGRectMake(CGRectGetMinX(crop),
                     CGRectGetHeight(bounds) - CGRectGetMaxY(crop),
@@ -1942,7 +1938,7 @@ static BOOL LGApplySharedFolderMaterial(UIView *panel, CGFloat radius, CGFloat l
                                         LGFolderSurface surface) {
     BOOL preview = surface == LGFolderSurfacePreview;
     if (level <= 0.0 || UIAccessibilityIsReduceTransparencyEnabled() ||
-        LGLiveRendererVersion < LGRendererDockAndFoldersVersion) {
+        (!preview && LGLiveRendererVersion < LGRendererDockAndFoldersVersion)) {
         LGDetachSharedFolderMaterial(panel);
         return NO;
     }
@@ -1950,7 +1946,7 @@ static BOOL LGApplySharedFolderMaterial(UIView *panel, CGFloat radius, CGFloat l
     LGGlassView *material = objc_getAssociatedObject(panel, &SharedFolderMaterialKey);
     if (!material) {
         material = [[LGGlassView alloc] initWithFrame:panel.bounds];
-        [material updateRimIntensity:preview ? LGClosedFolderRimIntensity : LGOpenFolderRimIntensity];
+        [material updateRimIntensity:LGFolderRimIntensity];
         if (preview) {
             material.compactWallpaperCore = YES;
             [material updateRimWidth:LGClosedFolderRimWidth];
@@ -1970,7 +1966,9 @@ static BOOL LGApplySharedFolderMaterial(UIView *panel, CGFloat radius, CGFloat l
     BOOL live = LGUpdateLiveBackdrop(host, overlay, panel.traitCollection,
                                      identifier, host.cornerRadius,
                                      kCACornerCurveContinuous, 1.0);
-    if (live) {
+    BOOL useSharedMaterial = live || preview;
+    if (useSharedMaterial) {
+        // Both the live path and the native-background fallback keep the same folder overlay.
         [material setLiveRefractionActive:YES];
         if (material.superview != panel) {
             [panel addSubview:material];
@@ -1985,14 +1983,17 @@ static BOOL LGApplySharedFolderMaterial(UIView *panel, CGFloat radius, CGFloat l
             objc_setAssociatedObject(panel, &FolderGlassKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
         LGUpdateFolderTint(state, panel, level);
-        CGFloat reduction = preview ? LGClosedFolderNativeBlurReduction : LGOpenFolderNativeBlurReduction;
-        LGUpdateFolderBlur(state, panel, material, level, reduction);
+        if (live) {
+            LGUpdateFolderBlur(state, panel, material, level, LGFolderNativeBlurReduction);
+        } else {
+            LGRestoreFolderBlur(state);
+        }
         LGUpdateFolderWallpaper(panel, material, state, preview);
     } else {
         LGDetachSharedFolderMaterial(panel);
     }
     [CATransaction commit];
-    return live;
+    return useSharedMaterial;
 }
 
 static void LGApplyFolderBackground(UIView *owner, UIView *background, CGFloat radius, LGFolderSurface surface) {

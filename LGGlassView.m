@@ -11,7 +11,6 @@ static const CGFloat LGRimWidth = 0.8;
 static const CGFloat LGWallpaperCoreOpacity = 0.40;
 static const CGFloat LGWallpaperCoreClearRim = 1.5;
 static const CGFloat LGWallpaperCoreFeatherWidth = 12.0;
-static const CGFloat LGCompactWallpaperCoreOpacity = 0.55;
 static const CGFloat LGCompactWallpaperCoreClearRim = 0.75;
 static const CGFloat LGCompactWallpaperCoreFeatherWidth = 4.0;
 static const NSUInteger LGWallpaperCoreFeatherBands = 12;
@@ -198,10 +197,9 @@ static id LGConfiguredFilter(Class<LGMaterialFilterFactory> factory, NSString *t
         return;
     }
 
-    CGFloat opacity = self.compactWallpaperCore ? LGCompactWallpaperCoreOpacity : LGWallpaperCoreOpacity;
     if (!self.wallpaperCore) {
         self.wallpaperCore = [CALayer layer];
-        self.wallpaperCore.opacity = opacity;
+        self.wallpaperCore.opacity = LGWallpaperCoreOpacity;
         CALayer *mask = [CALayer layer];
         CGFloat previousAlpha = 0.0;
         for (NSUInteger index = 1; index <= LGWallpaperCoreFeatherBands; index++) {
@@ -226,7 +224,7 @@ static id LGConfiguredFilter(Class<LGMaterialFilterFactory> factory, NSString *t
     if (reveal) {
         CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
         fade.fromValue = @0.0;
-        fade.toValue = @(opacity);
+        fade.toValue = @(LGWallpaperCoreOpacity);
         fade.duration = LGWallpaperCoreFadeDuration;
         [self.wallpaperCore addAnimation:fade forKey:@"wallpaperCoreAppearance"];
     }
