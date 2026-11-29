@@ -1414,6 +1414,7 @@ typedef NS_ENUM(NSUInteger, LGFolderSurface) {
 @property (nonatomic, weak) UIWindow *wallpaperCoreWindow;
 @property (nonatomic) CGRect wallpaperCoreRect;
 @property (nonatomic, strong) NSObject *wallpaperCoreRequest;
+@property (nonatomic, copy) NSString *wallpaperCoreStatus;
 @end
 
 @implementation LGFolderGlass
@@ -1817,6 +1818,38 @@ static CGRect LGInsetFloatyFolderTitle(UITextField *title, CGRect bounds, CGRect
 
 %end
 
+static char OpenFolderWallpaperStatusKey;
+
+static void LGShowOpenFolderWallpaperStatus(UIView *panel, NSString *status) {
+    UILabel *label = objc_getAssociatedObject(panel, &OpenFolderWallpaperStatusKey);
+    if (!status) {
+        [label removeFromSuperview];
+        objc_setAssociatedObject(panel, &OpenFolderWallpaperStatusKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return;
+    }
+    if (!label) {
+        label = [UILabel new];
+        label.userInteractionEnabled = NO;
+        label.isAccessibilityElement = NO;
+        label.textAlignment = NSTextAlignmentCenter;
+        label.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightSemibold];
+        label.textColor = UIColor.whiteColor;
+        label.backgroundColor = [UIColor.blackColor colorWithAlphaComponent:0.8];
+        label.layer.cornerRadius = 8.0;
+        label.clipsToBounds = YES;
+        [panel addSubview:label];
+        objc_setAssociatedObject(panel, &OpenFolderWallpaperStatusKey, label, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    label.text = status;
+    CGFloat width = MIN(208.0, MAX(0.0, CGRectGetWidth(panel.bounds) - 16.0));
+    label.frame = CGRectMake(CGRectGetMidX(panel.bounds) - width * 0.5,
+                             MAX(CGRectGetMinY(panel.bounds), CGRectGetMaxY(panel.bounds) - 32.0),
+                             width, 24.0);
+    if (panel.subviews.lastObject != label) {
+        [panel bringSubviewToFront:label];
+    }
+}
+
 static void LGCaptureOpenFolderWallpaper(UIView *panel, LGGlassView *material, LGFolderGlass *state,
                                          NSObject *request, BOOL retry) {
     __weak UIView *weakPanel = panel;
@@ -1841,9 +1874,14 @@ static void LGCaptureOpenFolderWallpaper(UIView *panel, LGGlassView *material, L
             }, YES);
         if (image.CGImage) {
             [glass setWallpaperCoreImage:image];
+            state.wallpaperCoreStatus = @"Снимок показан";
         } else if (!retry) {
             LGCaptureOpenFolderWallpaper(target, glass, state, request, YES);
+            return;
+        } else {
+            state.wallpaperCoreStatus = @"Снимок недоступен";
         }
+        LGShowOpenFolderWallpaperStatus(target, state.wallpaperCoreStatus);
     });
 }
 
@@ -1852,10 +1890,13 @@ static void LGUpdateOpenFolderWallpaper(UIView *panel, LGGlassView *material, LG
     CGRect rect = CGRectIntegral([panel convertRect:panel.bounds toView:window]);
     if (state.wallpaperCoreRequest && state.wallpaperCoreWindow == window &&
         CGRectEqualToRect(state.wallpaperCoreRect, rect)) {
+        LGShowOpenFolderWallpaperStatus(panel, state.wallpaperCoreStatus);
         return;
     }
 
     [material setWallpaperCoreImage:nil];
+    state.wallpaperCoreStatus = @"Снимок ожидается";
+    LGShowOpenFolderWallpaperStatus(panel, state.wallpaperCoreStatus);
     state.wallpaperCoreWindow = window;
     state.wallpaperCoreRect = rect;
     state.wallpaperCoreRequest = [NSObject new];
@@ -1975,6 +2016,7 @@ static void LGApplyFolderBackground(UIView *owner, UIView *background, CGFloat r
 - (void)layoutSubviews {
     %orig;
     if (!self.window || self.hidden || CGRectIsEmpty(self.bounds) || !LGIsHomeFolderView(self, YES)) {
+        LGShowOpenFolderWallpaperStatus(self, nil);
         LGDetachSharedFolderMaterial(self);
         LGRemoveFolderGlass(self);
         return;
@@ -1984,6 +2026,10 @@ static void LGApplyFolderBackground(UIView *owner, UIView *background, CGFloat r
         radius = MIN(CGRectGetWidth(self.bounds), CGRectGetHeight(self.bounds)) * LGOpenFolderFallbackCornerRatio;
     }
     LGApplyFolderBackground(self, self, radius, LGFolderSurfacePanel);
+    LGFolderGlass *state = objc_getAssociatedObject(self, &FolderGlassKey);
+    if (!state.wallpaperCoreRequest) {
+        LGShowOpenFolderWallpaperStatus(self, @"Снимок недоступен");
+    }
 }
 
 - (void)didMoveToWindow {
@@ -1991,6 +2037,7 @@ static void LGApplyFolderBackground(UIView *owner, UIView *background, CGFloat r
     if (self.window) {
         [self setNeedsLayout];
     } else {
+        LGShowOpenFolderWallpaperStatus(self, nil);
         LGDetachSharedFolderMaterial(self);
         LGRemoveFolderGlass(self);
     }
