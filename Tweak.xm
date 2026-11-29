@@ -1414,6 +1414,8 @@ typedef NS_ENUM(NSUInteger, LGFolderSurface) {
 @property (nonatomic, weak) UIWindow *wallpaperCoreWindow;
 @property (nonatomic) CGRect wallpaperCoreRect;
 @property (nonatomic, strong) NSObject *wallpaperCoreRequest;
+@property (nonatomic) BOOL wallpaperCorePending;
+@property (nonatomic) BOOL wallpaperCoreShown;
 @property (nonatomic, copy) NSString *wallpaperCoreStatus;
 @end
 
@@ -1427,6 +1429,7 @@ static const CGFloat LGClosedFolderRimIntensity = 0.65;
 static const CGFloat LGClosedFolderFallbackCornerRatio = 0.23;
 static const CGFloat LGOpenFolderRimIntensity = 0.76;
 static const CGFloat LGOpenFolderNativeBlurReduction = 0.46;
+static const CGFloat LGOpenFolderWallpaperGeometryTolerance = 2.0;
 static const NSTimeInterval LGOpenFolderWallpaperDelay = 0.18;
 static const NSTimeInterval LGOpenFolderWallpaperRetryDelay = 0.32;
 static const CGFloat LGOpenFolderFallbackCornerRatio = 0.13;
@@ -1832,6 +1835,8 @@ static void LGShowOpenFolderWallpaperStatus(UIView *panel, NSString *status) {
         label.userInteractionEnabled = NO;
         label.isAccessibilityElement = NO;
         label.textAlignment = NSTextAlignmentCenter;
+        label.adjustsFontSizeToFitWidth = YES;
+        label.minimumScaleFactor = 0.75;
         label.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightSemibold];
         label.textColor = UIColor.whiteColor;
         label.backgroundColor = [UIColor.blackColor colorWithAlphaComponent:0.8];
@@ -1859,13 +1864,20 @@ static void LGCaptureOpenFolderWallpaper(UIView *panel, LGGlassView *material, L
                    dispatch_get_main_queue(), ^{
         UIView *target = weakPanel;
         LGGlassView *glass = weakMaterial;
-        UIWindow *window = state.wallpaperCoreWindow;
-        if (!target || !window || target.window != window || glass.superview != target ||
-            objc_getAssociatedObject(target, &FolderGlassKey) != state ||
-            state.wallpaperCoreRequest != request || !LGIsHomeFolderView(target, YES) ||
-            !CGRectEqualToRect(state.wallpaperCoreRect, CGRectIntegral([target convertRect:target.bounds toView:window]))) {
+        if (!target || objc_getAssociatedObject(target, &FolderGlassKey) != state ||
+            state.wallpaperCoreRequest != request) {
             return;
         }
+
+        UIWindow *window = target.window;
+        if (!window || window != state.wallpaperCoreWindow || glass.superview != target ||
+            !LGIsHomeFolderView(target, YES)) {
+            state.wallpaperCorePending = NO;
+            state.wallpaperCoreStatus = @"Снимок отменён: фон сменился";
+            LGShowOpenFolderWallpaperStatus(target, state.wallpaperCoreStatus);
+            return;
+        }
+        state.wallpaperCoreRect = CGRectIntegral([target convertRect:target.bounds toView:window]);
 
         UIImage *image = LGRenderWallpaper(target, @"Open folder wallpaper", LGHomeWallpaperScale(target),
             ^CGImageRef(CGImageRef source, CGRect crop, CGFloat cropScale) {
@@ -1874,13 +1886,15 @@ static void LGCaptureOpenFolderWallpaper(UIView *panel, LGGlassView *material, L
             }, YES);
         if (image.CGImage) {
             [glass setWallpaperCoreImage:image];
+            state.wallpaperCoreShown = YES;
             state.wallpaperCoreStatus = @"Снимок показан";
         } else if (!retry) {
             LGCaptureOpenFolderWallpaper(target, glass, state, request, YES);
             return;
         } else {
-            state.wallpaperCoreStatus = @"Снимок недоступен";
+            state.wallpaperCoreStatus = @"Обои недоступны для захвата";
         }
+        state.wallpaperCorePending = NO;
         LGShowOpenFolderWallpaperStatus(target, state.wallpaperCoreStatus);
     });
 }
@@ -1888,13 +1902,18 @@ static void LGCaptureOpenFolderWallpaper(UIView *panel, LGGlassView *material, L
 static void LGUpdateOpenFolderWallpaper(UIView *panel, LGGlassView *material, LGFolderGlass *state) {
     UIWindow *window = panel.window;
     CGRect rect = CGRectIntegral([panel convertRect:panel.bounds toView:window]);
+    CGFloat tolerance = LGOpenFolderWallpaperGeometryTolerance;
+    BOOL sameGeometry = CGRectContainsRect(CGRectInset(state.wallpaperCoreRect, -tolerance, -tolerance), rect) &&
+                        CGRectContainsRect(CGRectInset(rect, -tolerance, -tolerance), state.wallpaperCoreRect);
     if (state.wallpaperCoreRequest && state.wallpaperCoreWindow == window &&
-        CGRectEqualToRect(state.wallpaperCoreRect, rect)) {
+        (state.wallpaperCorePending || !state.wallpaperCoreShown || sameGeometry)) {
         LGShowOpenFolderWallpaperStatus(panel, state.wallpaperCoreStatus);
         return;
     }
 
     [material setWallpaperCoreImage:nil];
+    state.wallpaperCorePending = YES;
+    state.wallpaperCoreShown = NO;
     state.wallpaperCoreStatus = @"Снимок ожидается";
     LGShowOpenFolderWallpaperStatus(panel, state.wallpaperCoreStatus);
     state.wallpaperCoreWindow = window;
