@@ -1823,6 +1823,17 @@ static CGRect LGInsetFloatyFolderTitle(UITextField *title, CGRect bounds, CGRect
 %end
 
 static char OpenFolderWallpaperStatusKey;
+static char OpenFolderHookStateKey;
+static NSString *const LGOpenFolderDiagnosticTag = @"114";
+
+static void LGReportOpenFolderHook(UIView *panel, NSString *result) {
+    NSString *previous = objc_getAssociatedObject(panel, &OpenFolderHookStateKey);
+    if ([previous isEqualToString:result]) {
+        return;
+    }
+    objc_setAssociatedObject(panel, &OpenFolderHookStateKey, result, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    NSLog(@"[LiquidGlass16] Folder hook %@: %@", LGOpenFolderDiagnosticTag, result);
+}
 
 static void LGShowOpenFolderWallpaperStatus(UIView *panel, NSString *status) {
     UILabel *label = objc_getAssociatedObject(panel, &OpenFolderWallpaperStatusKey);
@@ -1846,7 +1857,8 @@ static void LGShowOpenFolderWallpaperStatus(UIView *panel, NSString *status) {
         [panel addSubview:label];
         objc_setAssociatedObject(panel, &OpenFolderWallpaperStatusKey, label, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    label.text = status;
+    label.text = [status hasPrefix:LGOpenFolderDiagnosticTag]
+        ? status : [NSString stringWithFormat:@"%@ · Фон ✓ · %@", LGOpenFolderDiagnosticTag, status];
     CGFloat width = MIN(208.0, MAX(0.0, CGRectGetWidth(panel.bounds) - 16.0));
     label.frame = CGRectMake(CGRectGetMidX(panel.bounds) - width * 0.5,
                              MAX(CGRectGetMinY(panel.bounds), CGRectGetMaxY(panel.bounds) - 32.0),
@@ -2044,13 +2056,31 @@ static void LGApplyFolderBackground(UIView *owner, UIView *background, CGFloat r
 %hook SBFolderBackgroundView
 
 - (void)layoutSubviews {
+    if (!objc_getAssociatedObject(self, &OpenFolderHookStateKey)) {
+        LGReportOpenFolderHook(self, @"layout entered");
+    }
     %orig;
-    if (!self.window || self.hidden || CGRectIsEmpty(self.bounds) || !LGIsHomeFolderView(self, YES)) {
-        LGShowOpenFolderWallpaperStatus(self, nil);
+
+    NSString *rejection = nil;
+    if (!self.window) {
+        rejection = @"нет окна";
+    } else if (self.hidden) {
+        rejection = @"фон скрыт";
+    } else if (CGRectIsEmpty(self.bounds)) {
+        rejection = @"нет размера";
+    } else if (!LGIsHomeFolderView(self, YES)) {
+        rejection = @"не распознана папка";
+    }
+    if (rejection) {
+        LGReportOpenFolderHook(self, rejection);
         LGDetachSharedFolderMaterial(self);
         LGRemoveFolderGlass(self);
+        NSString *status = self.window && !self.hidden && !CGRectIsEmpty(self.bounds)
+            ? [NSString stringWithFormat:@"%@ · Хук: %@", LGOpenFolderDiagnosticTag, rejection] : nil;
+        LGShowOpenFolderWallpaperStatus(self, status);
         return;
     }
+    LGReportOpenFolderHook(self, @"background accepted");
     CGFloat radius = [self respondsToSelector:@selector(continuousCornerRadius)] ? self.continuousCornerRadius : 0.0;
     if (radius <= 0.0) {
         radius = MIN(CGRectGetWidth(self.bounds), CGRectGetHeight(self.bounds)) * LGOpenFolderFallbackCornerRatio;
