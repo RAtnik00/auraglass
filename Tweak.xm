@@ -1417,7 +1417,6 @@ typedef NS_ENUM(NSUInteger, LGFolderSurface) {
 @property (nonatomic) BOOL wallpaperCorePending;
 @property (nonatomic) BOOL wallpaperCoreShown;
 @property (nonatomic, strong) UIImage *wallpaperCoreImage;
-@property (nonatomic, copy) NSString *wallpaperCoreStatus;
 @end
 
 @implementation LGFolderGlass
@@ -1478,8 +1477,7 @@ static SBFloatyFolderView *LGFloatyFolderContainingView(UIView *view) {
     return nil;
 }
 
-static BOOL LGIsHomeFolderView(UIView *view, BOOL requireOpenFolder, NSString **rejection = nullptr,
-                               BOOL allowBorrowedBackground = NO) {
+static BOOL LGIsHomeFolderView(UIView *view, BOOL requireOpenFolder, BOOL allowBorrowedBackground = NO) {
     Class openFolder = NSClassFromString(@"SBFloatyFolderView");
     Class folderClip = NSClassFromString(@"SBFloatyFolderBackgroundClipView");
     Class folderIcon = NSClassFromString(@"SBFolderIconImageView");
@@ -1490,12 +1488,10 @@ static BOOL LGIsHomeFolderView(UIView *view, BOOL requireOpenFolder, NSString **
     BOOL foundHomeAncestor = NO;
     for (UIView *ancestor = view.superview; ancestor; ancestor = ancestor.superview) {
         if ([NSStringFromClass(ancestor.class) hasPrefix:@"SBHLibrary"]) {
-            if (rejection) *rejection = @"Предок относится к Библиотеке";
             return NO;
         }
         if (requireOpenFolder && [ancestor isKindOfClass:folderIcon]) {
             if (!allowBorrowedBackground || !foundFolderClip) {
-                if (rejection) *rejection = @"Предок относится к закрытой плитке";
                 return NO;
             }
             // iOS 16.7.5 can leave the expanded clip inside the originating Home Screen icon.
@@ -1508,11 +1504,9 @@ static BOOL LGIsHomeFolderView(UIView *view, BOOL requireOpenFolder, NSString **
         }
     }
     if (requiresHomeAncestor && !foundHomeAncestor) {
-        if (rejection) *rejection = @"Нет предка экрана «Домой»";
         return NO;
     }
     if (requireOpenFolder && !insideOpenFolder) {
-        if (rejection) *rejection = @"Нет предка открытой папки";
         return NO;
     }
     return YES;
@@ -1847,69 +1841,6 @@ static CGRect LGInsetFloatyFolderTitle(UITextField *title, CGRect bounds, CGRect
 
 %end
 
-static char OpenFolderWallpaperStatusKey;
-static char OpenFolderHookStateKey;
-static NSString *const LGOpenFolderDiagnosticTag = @"116";
-
-static void LGReportOpenFolderHook(UIView *panel, NSString *result) {
-    NSString *previous = objc_getAssociatedObject(panel, &OpenFolderHookStateKey);
-    if ([previous isEqualToString:result]) {
-        return;
-    }
-    objc_setAssociatedObject(panel, &OpenFolderHookStateKey, result, OBJC_ASSOCIATION_COPY_NONATOMIC);
-    NSLog(@"[LiquidGlass16] Folder hook %@: %@", LGOpenFolderDiagnosticTag, result);
-}
-
-static NSString *LGOpenFolderAncestorDiagnostic(UIView *panel, NSString *reason) {
-    NSMutableArray<NSString *> *lines = [NSMutableArray arrayWithObject:
-        [NSString stringWithFormat:@"%@ · %@", LGOpenFolderDiagnosticTag, reason]];
-    for (UIView *ancestor = panel.superview; ancestor; ancestor = ancestor.superview) {
-        [lines addObject:NSStringFromClass(ancestor.class)];
-    }
-    return [lines componentsJoinedByString:@"\n"];
-}
-
-static void LGShowOpenFolderWallpaperStatus(UIView *panel, NSString *status) {
-    UILabel *label = objc_getAssociatedObject(panel, &OpenFolderWallpaperStatusKey);
-    if (!status) {
-        [label removeFromSuperview];
-        objc_setAssociatedObject(panel, &OpenFolderWallpaperStatusKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        return;
-    }
-    if (!label) {
-        label = [UILabel new];
-        label.userInteractionEnabled = NO;
-        label.isAccessibilityElement = NO;
-        label.textAlignment = NSTextAlignmentCenter;
-        label.adjustsFontSizeToFitWidth = YES;
-        label.minimumScaleFactor = 0.75;
-        label.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightSemibold];
-        label.textColor = UIColor.whiteColor;
-        label.backgroundColor = [UIColor.blackColor colorWithAlphaComponent:0.8];
-        label.layer.cornerRadius = 8.0;
-        label.clipsToBounds = YES;
-        [panel addSubview:label];
-        objc_setAssociatedObject(panel, &OpenFolderWallpaperStatusKey, label, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    label.text = [status hasPrefix:LGOpenFolderDiagnosticTag]
-        ? status : [NSString stringWithFormat:@"%@ · Фон ✓ · %@", LGOpenFolderDiagnosticTag, status];
-    BOOL hierarchy = [status containsString:@"\n"];
-    label.numberOfLines = hierarchy ? 0 : 1;
-    label.lineBreakMode = hierarchy ? NSLineBreakByCharWrapping : NSLineBreakByTruncatingTail;
-    label.font = hierarchy ? [UIFont monospacedSystemFontOfSize:10.0 weight:UIFontWeightMedium]
-        : [UIFont systemFontOfSize:12.0 weight:UIFontWeightSemibold];
-    CGFloat width = MAX(0.0, CGRectGetWidth(panel.bounds) - 16.0);
-    if (!hierarchy) width = MIN(208.0, width);
-    CGFloat height = hierarchy ? MIN(MAX(0.0, CGRectGetHeight(panel.bounds) - 16.0),
-                                      ceil([label sizeThatFits:CGSizeMake(width, CGFLOAT_MAX)].height) + 8.0) : 24.0;
-    label.frame = CGRectMake(CGRectGetMidX(panel.bounds) - width * 0.5,
-                             MAX(CGRectGetMinY(panel.bounds), CGRectGetMaxY(panel.bounds) - height - 8.0),
-                             width, height);
-    if (panel.subviews.lastObject != label) {
-        [panel bringSubviewToFront:label];
-    }
-}
-
 static void LGCaptureOpenFolderWallpaper(UIView *panel, LGFolderGlass *state,
                                          NSObject *request, BOOL retry) {
     __weak UIView *weakPanel = panel;
@@ -1929,8 +1860,6 @@ static void LGCaptureOpenFolderWallpaper(UIView *panel, LGFolderGlass *state,
                 return;
             }
             state.wallpaperCorePending = NO;
-            state.wallpaperCoreStatus = @"Нет окна для съёмки";
-            LGShowOpenFolderWallpaperStatus(target, state.wallpaperCoreStatus);
             return;
         }
         state.wallpaperCoreWindow = window;
@@ -1943,16 +1872,12 @@ static void LGCaptureOpenFolderWallpaper(UIView *panel, LGFolderGlass *state,
             }, YES);
         if (image.CGImage) {
             state.wallpaperCoreImage = image;
-            state.wallpaperCoreStatus = @"Снимок готов, ждёт стекло";
             [target setNeedsLayout];
         } else if (!retry) {
             LGCaptureOpenFolderWallpaper(target, state, request, YES);
             return;
-        } else {
-            state.wallpaperCoreStatus = @"Обои недоступны для захвата";
         }
         state.wallpaperCorePending = NO;
-        LGShowOpenFolderWallpaperStatus(target, state.wallpaperCoreStatus);
     });
 }
 
@@ -1969,9 +1894,7 @@ static void LGUpdateOpenFolderWallpaper(UIView *panel, LGGlassView *material, LG
             material.superview == panel) {
             [material setWallpaperCoreImage:state.wallpaperCoreImage];
             state.wallpaperCoreShown = YES;
-            state.wallpaperCoreStatus = @"Снимок показан";
         }
-        LGShowOpenFolderWallpaperStatus(panel, state.wallpaperCoreStatus);
         return;
     }
 
@@ -1979,8 +1902,6 @@ static void LGUpdateOpenFolderWallpaper(UIView *panel, LGGlassView *material, LG
     state.wallpaperCorePending = YES;
     state.wallpaperCoreShown = NO;
     state.wallpaperCoreImage = nil;
-    state.wallpaperCoreStatus = @"Снимок ожидается";
-    LGShowOpenFolderWallpaperStatus(panel, state.wallpaperCoreStatus);
     state.wallpaperCoreWindow = window;
     state.wallpaperCoreRect = rect;
     state.wallpaperCoreRequest = [NSObject new];
@@ -2098,40 +2019,17 @@ static void LGApplyFolderBackground(UIView *owner, UIView *background, CGFloat r
 %hook SBFolderBackgroundView
 
 - (void)layoutSubviews {
-    if (!objc_getAssociatedObject(self, &OpenFolderHookStateKey)) {
-        LGReportOpenFolderHook(self, @"layout entered");
-    }
     %orig;
-
-    NSString *rejection = nil;
-    if (!self.window) {
-        rejection = @"нет окна";
-    } else if (self.hidden) {
-        rejection = @"фон скрыт";
-    } else if (CGRectIsEmpty(self.bounds)) {
-        rejection = @"нет размера";
-    } else {
-        LGIsHomeFolderView(self, YES, &rejection, YES);
-    }
-    if (rejection) {
+    if (!self.window || self.hidden || CGRectIsEmpty(self.bounds) || !LGIsHomeFolderView(self, YES, YES)) {
         LGDetachSharedFolderMaterial(self);
         LGRemoveFolderGlass(self);
-        NSString *status = self.window && !self.hidden && !CGRectIsEmpty(self.bounds)
-            ? LGOpenFolderAncestorDiagnostic(self, rejection) : nil;
-        LGReportOpenFolderHook(self, status ?: rejection);
-        LGShowOpenFolderWallpaperStatus(self, status);
         return;
     }
-    LGReportOpenFolderHook(self, @"background accepted");
     CGFloat radius = [self respondsToSelector:@selector(continuousCornerRadius)] ? self.continuousCornerRadius : 0.0;
     if (radius <= 0.0) {
         radius = MIN(CGRectGetWidth(self.bounds), CGRectGetHeight(self.bounds)) * LGOpenFolderFallbackCornerRatio;
     }
     LGApplyFolderBackground(self, self, radius, LGFolderSurfacePanel);
-    LGFolderGlass *state = objc_getAssociatedObject(self, &FolderGlassKey);
-    if (!state.wallpaperCoreRequest) {
-        LGShowOpenFolderWallpaperStatus(self, @"Снимок недоступен");
-    }
 }
 
 - (void)didMoveToWindow {
@@ -2139,7 +2037,6 @@ static void LGApplyFolderBackground(UIView *owner, UIView *background, CGFloat r
     if (self.window) {
         [self setNeedsLayout];
     } else {
-        LGShowOpenFolderWallpaperStatus(self, nil);
         LGDetachSharedFolderMaterial(self);
         LGRemoveFolderGlass(self);
     }

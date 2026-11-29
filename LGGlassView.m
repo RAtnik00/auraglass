@@ -8,8 +8,9 @@ static const CGFloat LGBaseSaturation = 1.22;
 static const CGFloat LGBaseBrightness = 0.04;
 static const CGFloat LGBackdropCaptureScale = 0.5;
 static const CGFloat LGRimWidth = 0.8;
-static const CGFloat LGWallpaperCoreFeatherStart = 0.60;
-static const CGFloat LGWallpaperCoreFeatherEnd = 0.93;
+static const CGFloat LGWallpaperCoreClearRim = 3.0;
+static const CGFloat LGWallpaperCoreFeatherWidth = 12.0;
+static const NSUInteger LGWallpaperCoreFeatherBands = 12;
 static const NSTimeInterval LGWallpaperCoreFadeDuration = 0.14;
 static const CGFloat LGRimBrightAlpha = 0.52;
 static const CGFloat LGRimMiddleAlpha = 0.16;
@@ -195,16 +196,23 @@ static id LGConfiguredFilter(Class<LGMaterialFilterFactory> factory, NSString *t
 
     if (!self.wallpaperCore) {
         self.wallpaperCore = [CALayer layer];
-        CAGradientLayer *mask = [CAGradientLayer layer];
-        mask.type = kCAGradientLayerRadial;
-        mask.startPoint = CGPointMake(0.5, 0.5);
-        mask.endPoint = CGPointMake(1.0, 1.0);
-        mask.colors = @[(__bridge id)UIColor.whiteColor.CGColor, (__bridge id)UIColor.clearColor.CGColor];
-        mask.locations = @[@(LGWallpaperCoreFeatherStart), @(LGWallpaperCoreFeatherEnd)];
+        CALayer *mask = [CALayer layer];
+        CGFloat previousAlpha = 0.0;
+        for (NSUInteger index = 1; index <= LGWallpaperCoreFeatherBands; index++) {
+            CGFloat progress = (CGFloat)index / LGWallpaperCoreFeatherBands;
+            CGFloat alpha = progress * progress * (3.0 - 2.0 * progress);
+            CALayer *band = [CALayer layer];
+            band.cornerCurve = kCACornerCurveContinuous;
+            // Each inset band composites over the previous bands.
+            band.backgroundColor = [UIColor colorWithWhite:1.0
+                alpha:(alpha - previousAlpha) / (1.0 - previousAlpha)].CGColor;
+            [mask addSublayer:band];
+            previousAlpha = alpha;
+        }
         self.wallpaperCore.mask = mask;
         [self.glassContent.layer insertSublayer:self.wallpaperCore below:self.adaptiveTint];
         self.wallpaperCore.frame = self.glassContent.bounds;
-        mask.frame = self.wallpaperCore.bounds;
+        [self layoutWallpaperCoreMaskWithRadius:self.glassContent.layer.cornerRadius];
     }
 
     BOOL reveal = self.wallpaperCore.contents == nil && !UIAccessibilityIsReduceMotionEnabled();
@@ -217,6 +225,22 @@ static id LGConfiguredFilter(Class<LGMaterialFilterFactory> factory, NSString *t
         [self.wallpaperCore addAnimation:fade forKey:@"wallpaperCoreAppearance"];
     }
     [CATransaction commit];
+}
+
+- (void)layoutWallpaperCoreMaskWithRadius:(CGFloat)radius {
+    CALayer *mask = self.wallpaperCore.mask;
+    mask.frame = self.wallpaperCore.bounds;
+    CGRect bounds = mask.bounds;
+    CGFloat shortSide = MIN(CGRectGetWidth(bounds), CGRectGetHeight(bounds));
+    CGFloat maxInset = shortSide * 0.25;
+    CGFloat clearRim = MIN(LGWallpaperCoreClearRim, maxInset);
+    CGFloat feather = MIN(LGWallpaperCoreFeatherWidth, maxInset - clearRim);
+    [mask.sublayers enumerateObjectsUsingBlock:^(CALayer *band, NSUInteger index, BOOL *stop) {
+        CGFloat fraction = (CGFloat)index / (LGWallpaperCoreFeatherBands - 1);
+        CGFloat inset = clearRim + feather * fraction;
+        band.frame = CGRectInset(bounds, inset, inset);
+        band.cornerRadius = MAX(0.0, radius - inset);
+    }];
 }
 
 - (void)setLiveRefractionActive:(BOOL)active {
@@ -369,7 +393,7 @@ static id LGConfiguredFilter(Class<LGMaterialFilterFactory> factory, NSString *t
     self.backdropLayer.frame = contentBounds;
     self.adaptiveTint.frame = contentBounds;
     self.wallpaperCore.frame = contentBounds;
-    self.wallpaperCore.mask.frame = self.wallpaperCore.bounds;
+    [self layoutWallpaperCoreMaskWithRadius:radius];
     self.topGlow.frame = CGRectMake(0.0, 0.0, CGRectGetWidth(contentBounds),
                                     MIN(LGTopGlowHeight, CGRectGetHeight(contentBounds)));
     self.rim.frame = contentBounds;
