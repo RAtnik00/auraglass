@@ -109,6 +109,7 @@ typedef struct {
     uint32_t    controlCenterOptics;
     float       diffusionRadius;
     uint32_t    dockOptics;
+    uint32_t    openFolderOptics;
 } LGUniforms;
 
 typedef void (*Render13Fn)(void*,
@@ -241,9 +242,12 @@ struct Uniforms {
     uint   controlCenterOptics;
     float  diffusionRadius;
     uint   dockOptics;
+    uint   openFolderOptics;
 };
 
 constant float kDockLensFalloffStart = 0.20;
+constant float kOpenFolderRimLift = 0.14;
+constant float kOpenFolderRimLiftRange = 0.55;
 
 float surfaceConvexSquircle(float x) {
     return pow(1.0 - pow(1.0 - x, 4.0), 0.25);
@@ -622,6 +626,12 @@ float4 liquidGlassPixel(texture2d<float, access::sample> src,
     }
 
     float3 outRGB = bg.rgb;
+    if (u.openFolderOptics) {
+        float edge = 1.0 - smoothstep(0.0, kOpenFolderRimLiftRange, bezelRatio);
+        float3 color = saturate(outRGB);
+        // Lift the edge midtones without adding a white overlay to the material.
+        outRGB += kOpenFolderRimLift * edge * edgeOpacity * color * (1.0 - color);
+    }
     if (u.dockOptics) {
         // Recover midtone detail in the center without washing out the optical rim.
         float center = smoothstep(0.15, 1.0, bezelRatio);
@@ -1110,6 +1120,8 @@ static void ourCustomRender13(void *self, void *filter, void *layer, void *ctx,
         lu.fresnelGlareStrength *= kLGHostRegistry[LGHostIdentifierDock].specularOpacity;
     }
     lu.controlCenterOptics = strcmp(hp->prefPrefix, "ControlCenter") == 0;
+    lu.openFolderOptics = strcmp(hp->prefPrefix,
+                                kLGHostRegistry[LGHostIdentifierOpenFolder].preferencePrefix) == 0;
     lu.diffusionRadius     = fminf(fmaxf(hp->blur, 0.0f), shortestF * 0.045f);
     lu.tintColor          = darkTint ? simd_make_float4(hp->darkTintR, hp->darkTintG, hp->darkTintB, hp->darkTintStrength)
                                   : simd_make_float4(hp->tintR, hp->tintG, hp->tintB, hp->tintStrength);
