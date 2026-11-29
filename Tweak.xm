@@ -1411,6 +1411,9 @@ typedef NS_ENUM(NSUInteger, LGFolderSurface) {
 @property (nonatomic, weak) CALayer *nativeBlurLayer;
 @property (nonatomic) float nativeBlurOpacity;
 @property (nonatomic) float appliedBlurOpacity;
+@property (nonatomic, weak) UIWindow *wallpaperCoreWindow;
+@property (nonatomic) CGRect wallpaperCoreRect;
+@property (nonatomic, strong) NSObject *wallpaperCoreRequest;
 @end
 
 @implementation LGFolderGlass
@@ -1423,6 +1426,8 @@ static const CGFloat LGClosedFolderRimIntensity = 0.65;
 static const CGFloat LGClosedFolderFallbackCornerRatio = 0.23;
 static const CGFloat LGOpenFolderRimIntensity = 0.76;
 static const CGFloat LGOpenFolderNativeBlurReduction = 0.46;
+static const NSTimeInterval LGOpenFolderWallpaperDelay = 0.18;
+static const NSTimeInterval LGOpenFolderWallpaperRetryDelay = 0.32;
 static const CGFloat LGOpenFolderFallbackCornerRatio = 0.13;
 static char FolderTitleLayoutKey;
 
@@ -1812,9 +1817,55 @@ static CGRect LGInsetFloatyFolderTitle(UITextField *title, CGRect bounds, CGRect
 
 %end
 
+static void LGCaptureOpenFolderWallpaper(UIView *panel, LGGlassView *material, LGFolderGlass *state,
+                                         NSObject *request, BOOL retry) {
+    __weak UIView *weakPanel = panel;
+    __weak LGGlassView *weakMaterial = material;
+    NSTimeInterval delay = retry ? LGOpenFolderWallpaperRetryDelay : LGOpenFolderWallpaperDelay;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        UIView *target = weakPanel;
+        LGGlassView *glass = weakMaterial;
+        UIWindow *window = state.wallpaperCoreWindow;
+        if (!target || !window || target.window != window || glass.superview != target ||
+            objc_getAssociatedObject(target, &FolderGlassKey) != state ||
+            state.wallpaperCoreRequest != request || !LGIsHomeFolderView(target, YES) ||
+            !CGRectEqualToRect(state.wallpaperCoreRect, CGRectIntegral([target convertRect:target.bounds toView:window]))) {
+            return;
+        }
+
+        UIImage *image = LGRenderWallpaper(target, @"Open folder wallpaper", LGHomeWallpaperScale(target),
+            ^CGImageRef(CGImageRef source, CGRect crop, CGFloat cropScale) {
+                CGRect bounds = CGRectMake(0, 0, CGImageGetWidth(source), CGImageGetHeight(source));
+                return CGRectContainsRect(bounds, crop) ? CGImageCreateWithImageInRect(source, crop) : NULL;
+            }, YES);
+        if (image.CGImage) {
+            [glass setWallpaperCoreImage:image];
+        } else if (!retry) {
+            LGCaptureOpenFolderWallpaper(target, glass, state, request, YES);
+        }
+    });
+}
+
+static void LGUpdateOpenFolderWallpaper(UIView *panel, LGGlassView *material, LGFolderGlass *state) {
+    UIWindow *window = panel.window;
+    CGRect rect = CGRectIntegral([panel convertRect:panel.bounds toView:window]);
+    if (state.wallpaperCoreRequest && state.wallpaperCoreWindow == window &&
+        CGRectEqualToRect(state.wallpaperCoreRect, rect)) {
+        return;
+    }
+
+    [material setWallpaperCoreImage:nil];
+    state.wallpaperCoreWindow = window;
+    state.wallpaperCoreRect = rect;
+    state.wallpaperCoreRequest = [NSObject new];
+    LGCaptureOpenFolderWallpaper(panel, material, state, state.wallpaperCoreRequest, NO);
+}
+
 static void LGDetachSharedFolderMaterial(UIView *panel) {
     LGGlassView *material = objc_getAssociatedObject(panel, &SharedFolderMaterialKey);
     LGRemoveLiveBackdrop(material.opticalOverlayAnchor.superlayer);
+    [material setWallpaperCoreImage:nil];
     [material removeFromSuperview];
 }
 
@@ -1866,9 +1917,10 @@ static BOOL LGApplySharedFolderMaterial(UIView *panel, CGFloat radius, CGFloat l
         LGUpdateFolderTint(state, panel, level);
         if (!preview) {
             LGUpdateOpenFolderBlur(state, panel, material, level);
+            LGUpdateOpenFolderWallpaper(panel, material, state);
         }
     } else {
-        [material removeFromSuperview];
+        LGDetachSharedFolderMaterial(panel);
     }
     [CATransaction commit];
     return live;

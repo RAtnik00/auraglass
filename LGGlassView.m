@@ -8,6 +8,9 @@ static const CGFloat LGBaseSaturation = 1.22;
 static const CGFloat LGBaseBrightness = 0.04;
 static const CGFloat LGBackdropCaptureScale = 0.5;
 static const CGFloat LGRimWidth = 0.8;
+static const CGFloat LGWallpaperCoreFeatherStart = 0.60;
+static const CGFloat LGWallpaperCoreFeatherEnd = 0.93;
+static const NSTimeInterval LGWallpaperCoreFadeDuration = 0.14;
 static const CGFloat LGRimBrightAlpha = 0.52;
 static const CGFloat LGRimMiddleAlpha = 0.16;
 static const CGFloat LGRimDimAlpha = 0.04;
@@ -55,6 +58,7 @@ static id LGConfiguredFilter(Class<LGMaterialFilterFactory> factory, NSString *t
 @property (nonatomic, strong) UIView *glassContent;
 @property (nonatomic, strong) CALayer *backdropLayer;
 @property (nonatomic, strong) CALayer *adaptiveTint;
+@property (nonatomic, strong) CALayer *wallpaperCore;
 @property (nonatomic, strong) CAGradientLayer *pressGlow;
 @property (nonatomic) BOOL pressed;
 @property (nonatomic, strong) CAGradientLayer *rim;
@@ -176,7 +180,43 @@ static id LGConfiguredFilter(Class<LGMaterialFilterFactory> factory, NSString *t
 }
 
 - (CALayer *)opticalOverlayAnchor {
-    return self.adaptiveTint;
+    return self.wallpaperCore ?: self.adaptiveTint;
+}
+
+- (void)setWallpaperCoreImage:(UIImage *)image {
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    if (!image.CGImage) {
+        [self.wallpaperCore removeAnimationForKey:@"wallpaperCoreAppearance"];
+        self.wallpaperCore.contents = nil;
+        [CATransaction commit];
+        return;
+    }
+
+    if (!self.wallpaperCore) {
+        self.wallpaperCore = [CALayer layer];
+        CAGradientLayer *mask = [CAGradientLayer layer];
+        mask.type = kCAGradientLayerRadial;
+        mask.startPoint = CGPointMake(0.5, 0.5);
+        mask.endPoint = CGPointMake(1.0, 1.0);
+        mask.colors = @[(__bridge id)UIColor.whiteColor.CGColor, (__bridge id)UIColor.clearColor.CGColor];
+        mask.locations = @[@(LGWallpaperCoreFeatherStart), @(LGWallpaperCoreFeatherEnd)];
+        self.wallpaperCore.mask = mask;
+        [self.glassContent.layer insertSublayer:self.wallpaperCore below:self.adaptiveTint];
+        self.wallpaperCore.frame = self.glassContent.bounds;
+        mask.frame = self.wallpaperCore.bounds;
+    }
+
+    BOOL reveal = self.wallpaperCore.contents == nil && !UIAccessibilityIsReduceMotionEnabled();
+    self.wallpaperCore.contents = (__bridge id)image.CGImage;
+    if (reveal) {
+        CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
+        fade.fromValue = @0.0;
+        fade.toValue = @1.0;
+        fade.duration = LGWallpaperCoreFadeDuration;
+        [self.wallpaperCore addAnimation:fade forKey:@"wallpaperCoreAppearance"];
+    }
+    [CATransaction commit];
 }
 
 - (void)setLiveRefractionActive:(BOOL)active {
@@ -328,6 +368,8 @@ static id LGConfiguredFilter(Class<LGMaterialFilterFactory> factory, NSString *t
     CGRect contentBounds = self.glassContent.bounds;
     self.backdropLayer.frame = contentBounds;
     self.adaptiveTint.frame = contentBounds;
+    self.wallpaperCore.frame = contentBounds;
+    self.wallpaperCore.mask.frame = self.wallpaperCore.bounds;
     self.topGlow.frame = CGRectMake(0.0, 0.0, CGRectGetWidth(contentBounds),
                                     MIN(LGTopGlowHeight, CGRectGetHeight(contentBounds)));
     self.rim.frame = contentBounds;
