@@ -2524,16 +2524,56 @@ static BOOL LGSurfaceGlassShouldApply(UIView *owner, BOOL enabled) {
     return enabled;
 }
 
+static const NSTimeInterval LGAppLibraryDiagnosticScanInterval = 0.35;
+static char LGAppLibraryHierarchyScanTimeKey;
+
+static UIView *LGConfirmedAppLibraryAnchor(UIView *search) {
+    Class anchorClass = NSClassFromString(@"_SBHLibraryFrozenSafeAreaInsetsView");
+    for (UIView *view = search.superview; view; view = view.superview) {
+        if ([view isKindOfClass:anchorClass]) return view;
+    }
+    return nil;
+}
+
+static void LGCollectAppLibraryBackgroundCandidates(UIView *view, UIView *root, CGPoint point,
+                                                    CGFloat barWidth, NSUInteger depth,
+                                                    NSMutableDictionary<NSString *, NSNumber *> *scores) {
+    if (depth > 28 || view.hidden || view.alpha < 0.01) return;
+
+    CGRect frame = [view convertRect:view.bounds toView:root];
+    BOOL containsPoint = CGRectContainsPoint(frame, point);
+    if (!containsPoint && view.clipsToBounds) return;
+    CGFloat width = CGRectGetWidth(frame) / barWidth;
+    CGFloat height = CGRectGetHeight(frame) / barWidth;
+    if (containsPoint && width > 0.27 && width < 0.65 && height > 0.23 && height < 0.74) {
+        NSString *viewClass = NSStringFromClass(view.class);
+        NSString *name = [viewClass isEqualToString:@"UIView"]
+            ? [NSString stringWithFormat:@"%@ / %@", viewClass, NSStringFromClass(view.layer.class)] : viewClass;
+        CGFloat score = 1.0 - fabs(width - 0.47) - fabs(height - 0.47);
+        if ([name localizedCaseInsensitiveContainsString:@"background"]) score += 0.65;
+        if ([name localizedCaseInsensitiveContainsString:@"category"] ||
+            [name localizedCaseInsensitiveContainsString:@"pod"]) score += 0.25;
+        NSNumber *previous = scores[name];
+        if (!previous || score > previous.doubleValue) scores[name] = @(score);
+    }
+    for (UIView *child in view.subviews) {
+        LGCollectAppLibraryBackgroundCandidates(child, root, point, barWidth, depth + 1, scores);
+    }
+}
+
 static char LGAppLibraryHierarchyLabelKey;
 
 static void LGRemoveAppLibraryHierarchyDiagnostic(UIView *search) {
     UILabel *label = objc_getAssociatedObject(search, &LGAppLibraryHierarchyLabelKey);
     [label removeFromSuperview];
     objc_setAssociatedObject(search, &LGAppLibraryHierarchyLabelKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(search, &LGAppLibraryHierarchyScanTimeKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
 static void LGShowAppLibraryHierarchyDiagnostic(UIView *search) {
-    if (!search.window || search.hidden || CGRectIsEmpty(search.bounds)) {
+    UIWindow *window = search.window;
+    UIView *anchor = LGConfirmedAppLibraryAnchor(search);
+    if (!window || !anchor || search.hidden || CGRectIsEmpty(search.bounds)) {
         LGRemoveAppLibraryHierarchyDiagnostic(search);
         return;
     }
@@ -2555,17 +2595,37 @@ static void LGShowAppLibraryHierarchyDiagnostic(UIView *search) {
         objc_setAssociatedObject(search, &LGAppLibraryHierarchyLabelKey, label, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 
-    NSMutableArray<NSString *> *lines = [NSMutableArray arrayWithObject:
-        [NSString stringWithFormat:@"131 · %@", NSStringFromClass(search.class)]];
-    for (UIView *ancestor = search.superview; ancestor && lines.count < 4; ancestor = ancestor.superview) {
-        [lines addObject:NSStringFromClass(ancestor.class)];
+    label.frame = CGRectInset(search.bounds, 6.0, 1.0);
+    CFTimeInterval now = CACurrentMediaTime();
+    NSNumber *previousScan = objc_getAssociatedObject(search, &LGAppLibraryHierarchyScanTimeKey);
+    if (previousScan && now - previousScan.doubleValue < LGAppLibraryDiagnosticScanInterval) return;
+    objc_setAssociatedObject(search, &LGAppLibraryHierarchyScanTimeKey, @(now), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+    CGRect bar = [search convertRect:search.bounds toView:window];
+    CGFloat width = CGRectGetWidth(bar);
+    if (width <= 0.0) return;
+    CGPoint point = CGPointMake(CGRectGetMinX(bar) + width * 0.24,
+                                CGRectGetMaxY(bar) + width * 0.32);
+    UIView *root = anchor;
+    while (root.superview && root.superview != window) root = root.superview;
+
+    NSMutableDictionary<NSString *, NSNumber *> *scores = [NSMutableDictionary dictionary];
+    LGCollectAppLibraryBackgroundCandidates(root, window, point, width, 0, scores);
+    NSArray<NSString *> *ranked = [scores.allKeys sortedArrayUsingComparator:^NSComparisonResult(NSString *left, NSString *right) {
+        NSComparisonResult order = [scores[right] compare:scores[left]];
+        return order == NSOrderedSame ? [left compare:right] : order;
+    }];
+    NSMutableArray<NSString *> *lines = [NSMutableArray arrayWithObject:@"132 · Первая карточка"];
+    for (NSString *name in ranked) {
+        if (lines.count == 4) break;
+        [lines addObject:name];
     }
+    if (ranked.count == 0) [lines addObject:@"Кандидаты не найдены"];
     NSString *status = [lines componentsJoinedByString:@"\n"];
     if (![label.text isEqualToString:status]) {
         label.text = status;
-        NSLog(@"[LiquidGlass16] App Library search hierarchy: %@", status);
+        NSLog(@"[LiquidGlass16] App Library card candidates: %@", [ranked componentsJoinedByString:@", "]);
     }
-    label.frame = CGRectInset(search.bounds, 6.0, 1.0);
 }
 
 %hook SBHSearchTextField
