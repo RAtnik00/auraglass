@@ -2524,16 +2524,139 @@ static BOOL LGSurfaceGlassShouldApply(UIView *owner, BOOL enabled) {
     return enabled;
 }
 
+static char LGAppLibraryHierarchyLabelKey;
+
+static UIView *LGAppLibraryDiagnosticRoot(UIView *search) {
+    for (UIView *ancestor = search.superview; ancestor && ancestor != search.window;
+         ancestor = ancestor.superview) {
+        if ([NSStringFromClass(ancestor.class) hasPrefix:@"SBHLibrary"]) {
+            return ancestor;
+        }
+    }
+    if ([search isKindOfClass:UITextField.class]) {
+        NSString *placeholder = ((UITextField *)search).placeholder;
+        if ([placeholder localizedCaseInsensitiveContainsString:@"библиотека приложений"] ||
+            [placeholder localizedCaseInsensitiveContainsString:@"app library"]) {
+            return search.window;
+        }
+    }
+    return nil;
+}
+
+static void LGCollectAppLibraryCardClasses(UIView *view, UIView *root, CGPoint point, CGFloat barWidth,
+                                          NSMutableOrderedSet<NSString *> *classes, NSUInteger depth) {
+    if (depth > 22 || classes.count >= 9 || view.hidden || view.alpha < 0.01) {
+        return;
+    }
+    CGRect frame = [view convertRect:view.bounds toView:root];
+    if (!CGRectContainsPoint(frame, point) && view.clipsToBounds) {
+        return;
+    }
+    // Include non-interactive background views, which are skipped by hit-testing.
+    for (UIView *child in view.subviews) {
+        LGCollectAppLibraryCardClasses(child, root, point, barWidth, classes, depth + 1);
+    }
+    CGFloat width = CGRectGetWidth(frame);
+    if (classes.count < 9 && width >= barWidth * 0.12 && CGRectContainsPoint(frame, point)) {
+        NSString *name = NSStringFromClass(view.class);
+        if (![name isEqualToString:@"UIView"] && ![name isEqualToString:@"UILabel"]) {
+            [classes addObject:name];
+        }
+    }
+}
+
+static void LGRemoveAppLibraryHierarchyDiagnostic(UIView *search) {
+    UILabel *label = objc_getAssociatedObject(search, &LGAppLibraryHierarchyLabelKey);
+    [label removeFromSuperview];
+    objc_setAssociatedObject(search, &LGAppLibraryHierarchyLabelKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+static void LGShowAppLibraryHierarchyDiagnostic(UIView *search) {
+    if (!search.window || CGRectIsEmpty(search.bounds)) {
+        LGRemoveAppLibraryHierarchyDiagnostic(search);
+        return;
+    }
+    UIView *identifiedRoot = LGAppLibraryDiagnosticRoot(search);
+    if (!identifiedRoot) {
+        LGRemoveAppLibraryHierarchyDiagnostic(search);
+        return;
+    }
+
+    // Place the diagnostic in the Library container, above both the cards and their icons.
+    UIView *root = identifiedRoot;
+    if (root != search.window) {
+        for (UIView *ancestor = root.superview; ancestor && ancestor != search.window;
+             ancestor = ancestor.superview) {
+            if ([NSStringFromClass(ancestor.class) hasPrefix:@"SBHLibrary"]) {
+                root = ancestor;
+            }
+        }
+    }
+    UILabel *label = objc_getAssociatedObject(search, &LGAppLibraryHierarchyLabelKey);
+    if (label.superview == root) {
+        return;
+    }
+    LGRemoveAppLibraryHierarchyDiagnostic(search);
+
+    CGRect bar = [search convertRect:search.bounds toView:root];
+    CGFloat width = CGRectGetWidth(bar);
+    CGPoint point = CGPointMake(CGRectGetMinX(bar) + width * 0.24,
+                                CGRectGetMaxY(bar) + width * 0.32);
+    NSMutableOrderedSet<NSString *> *classes = [NSMutableOrderedSet orderedSet];
+    LGCollectAppLibraryCardClasses(root, root, point, width, classes, 0);
+    if (!classes.count && root != search.window) {
+        UIView *window = search.window;
+        CGPoint windowPoint = [root convertPoint:point toView:window];
+        LGCollectAppLibraryCardClasses(window, window, windowPoint, width, classes, 0);
+    }
+    NSString *chain = classes.count ? [classes.array componentsJoinedByString:@"\n"] : @"Карточка не найдена";
+    NSString *diagnostic = [NSString stringWithFormat:@"130 · %@\n%@", NSStringFromClass(identifiedRoot.class), chain];
+    NSLog(@"[LiquidGlass16] App Library hierarchy: %@", diagnostic);
+
+    label = [UILabel new];
+    label.userInteractionEnabled = NO;
+    label.isAccessibilityElement = NO;
+    label.numberOfLines = 0;
+    label.textAlignment = NSTextAlignmentCenter;
+    label.lineBreakMode = NSLineBreakByCharWrapping;
+    label.font = [UIFont monospacedSystemFontOfSize:10.0 weight:UIFontWeightMedium];
+    label.textColor = UIColor.whiteColor;
+    label.backgroundColor = [UIColor.blackColor colorWithAlphaComponent:0.88];
+    label.layer.cornerRadius = 8.0;
+    label.layer.zPosition = 100.0;
+    label.clipsToBounds = YES;
+    label.text = diagnostic;
+    CGFloat height = ceil([label sizeThatFits:CGSizeMake(width, CGFLOAT_MAX)].height) + 10.0;
+    label.frame = CGRectMake(CGRectGetMinX(bar), CGRectGetMaxY(bar) + 6.0, width, height);
+    [root addSubview:label];
+    objc_setAssociatedObject(search, &LGAppLibraryHierarchyLabelKey, label, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
 %hook SBHSearchTextField
 
 - (void)layoutSubviews {
     %orig;
+    __weak UIView *weakSearch = self;
+    if (!objc_getAssociatedObject(self, &LGAppLibraryHierarchyLabelKey)) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            LGShowAppLibraryHierarchyDiagnostic(weakSearch);
+        });
+    }
     if (!LGSurfaceGlassShouldApply(self, LGLibrarySearchGlassEnabled)) {
         return;
     }
     UIView *background = LGViewFromIvar(self, "_backgroundView");
     LGStyleWallpaperMaterial(self, background, CGRectGetHeight(background.bounds) * 0.5, YES,
                              LGHostIdentifierAppLibSearch);
+}
+
+- (void)didMoveToWindow {
+    %orig;
+    if (!self.window) {
+        LGRemoveAppLibraryHierarchyDiagnostic(self);
+    } else {
+        [self setNeedsLayout];
+    }
 }
 
 %end
