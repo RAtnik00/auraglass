@@ -2594,20 +2594,73 @@ static BOOL LGApplyAppLibraryCategoryGlass(UIView *background, CGFloat radius) {
     return live;
 }
 
+static __weak UIView *LGAppLibraryDiagnosticCard;
+static UILabel *LGAppLibraryDiagnosticLabel;
+
+static void LGClearAppLibraryDiagnostic(UIView *background) {
+    if (LGAppLibraryDiagnosticCard != background) {
+        return;
+    }
+    [LGAppLibraryDiagnosticLabel removeFromSuperview];
+    LGAppLibraryDiagnosticLabel = nil;
+    LGAppLibraryDiagnosticCard = nil;
+}
+
+static void LGShowAppLibraryDiagnostic(UIView *background, BOOL live) {
+    CGRect rect = LGVisibleMaterialRect(background);
+    if (CGRectIsNull(rect) || background.hidden) {
+        LGClearAppLibraryDiagnostic(background);
+        return;
+    }
+    UIView *previous = LGAppLibraryDiagnosticCard;
+    if (previous && previous != background && !previous.hidden &&
+        !CGRectIsNull(LGVisibleMaterialRect(previous))) {
+        return;
+    }
+    if (previous != background) {
+        [LGAppLibraryDiagnosticLabel removeFromSuperview];
+        LGAppLibraryDiagnosticLabel = nil;
+    }
+    LGAppLibraryDiagnosticCard = background;
+    if (!LGAppLibraryDiagnosticLabel) {
+        UILabel *label = [UILabel new];
+        label.userInteractionEnabled = NO;
+        label.isAccessibilityElement = NO;
+        label.textAlignment = NSTextAlignmentCenter;
+        label.font = [UIFont systemFontOfSize:10.0 weight:UIFontWeightSemibold];
+        label.textColor = UIColor.whiteColor;
+        label.backgroundColor = [UIColor.blackColor colorWithAlphaComponent:0.85];
+        label.layer.cornerRadius = 6.0;
+        label.layer.zPosition = 1.0;
+        label.clipsToBounds = YES;
+        LGAppLibraryDiagnosticLabel = label;
+        [background addSubview:label];
+    }
+    UILabel *label = LGAppLibraryDiagnosticLabel;
+    label.text = live ? @"129 · Живой фильтр" : @"129 · Запасной материал";
+    CGRect bounds = background.bounds;
+    CGFloat width = MIN(150.0, MAX(0.0, CGRectGetWidth(bounds) - 8.0));
+    label.frame = CGRectMake(CGRectGetMidX(bounds) - width * 0.5,
+                             CGRectGetMaxY(bounds) - 22.0, width, 18.0);
+}
+
 %hook SBHLibraryCategoryPodBackgroundView
 
 - (void)layoutSubviews {
     %orig;
     if (!LGSurfaceGlassShouldApply(self, LGLibraryCategoriesGlassEnabled)) {
+        LGClearAppLibraryDiagnostic(self);
         LGDetachAppLibraryCategoryGlass(self);
         return;
     }
 
     CGFloat radius = self.layer.cornerRadius ?: LGAppLibraryCategoryFallbackRadius;
-    if (!LGApplyAppLibraryCategoryGlass(self, radius)) {
+    BOOL live = LGApplyAppLibraryCategoryGlass(self, radius);
+    if (!live) {
         LGStyleWallpaperMaterial(self, self, radius, YES, LGHostIdentifierAppLibrary,
                                  0.68, LGCurrentGlassLevel > 0.0);
     }
+    LGShowAppLibraryDiagnostic(self, live);
 }
 
 - (void)didMoveToWindow {
@@ -2615,6 +2668,7 @@ static BOOL LGApplyAppLibraryCategoryGlass(UIView *background, CGFloat radius) {
     if (self.window) {
         [self setNeedsLayout];
     } else {
+        LGClearAppLibraryDiagnostic(self);
         LGDetachAppLibraryCategoryGlass(self);
         LGSurfaceGlassShouldApply(self, NO);
     }
