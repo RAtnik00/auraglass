@@ -11,6 +11,9 @@ static const CGFloat LGRimWidth = 0.8;
 static const CGFloat LGWallpaperCoreOpacity = 0.40;
 static const CGFloat LGWallpaperCoreClearRim = 1.5;
 static const CGFloat LGWallpaperCoreFeatherWidth = 12.0;
+static const CGFloat LGCompactWallpaperCoreOpacity = 0.55;
+static const CGFloat LGCompactWallpaperCoreClearRim = 0.75;
+static const CGFloat LGCompactWallpaperCoreFeatherWidth = 4.0;
 static const NSUInteger LGWallpaperCoreFeatherBands = 12;
 static const NSTimeInterval LGWallpaperCoreFadeDuration = 0.14;
 static const CGFloat LGRimBrightAlpha = 0.52;
@@ -195,9 +198,10 @@ static id LGConfiguredFilter(Class<LGMaterialFilterFactory> factory, NSString *t
         return;
     }
 
+    CGFloat opacity = self.compactWallpaperCore ? LGCompactWallpaperCoreOpacity : LGWallpaperCoreOpacity;
     if (!self.wallpaperCore) {
         self.wallpaperCore = [CALayer layer];
-        self.wallpaperCore.opacity = LGWallpaperCoreOpacity;
+        self.wallpaperCore.opacity = opacity;
         CALayer *mask = [CALayer layer];
         CGFloat previousAlpha = 0.0;
         for (NSUInteger index = 1; index <= LGWallpaperCoreFeatherBands; index++) {
@@ -222,7 +226,7 @@ static id LGConfiguredFilter(Class<LGMaterialFilterFactory> factory, NSString *t
     if (reveal) {
         CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
         fade.fromValue = @0.0;
-        fade.toValue = @(LGWallpaperCoreOpacity);
+        fade.toValue = @(opacity);
         fade.duration = LGWallpaperCoreFadeDuration;
         [self.wallpaperCore addAnimation:fade forKey:@"wallpaperCoreAppearance"];
     }
@@ -235,8 +239,9 @@ static id LGConfiguredFilter(Class<LGMaterialFilterFactory> factory, NSString *t
     CGRect bounds = mask.bounds;
     CGFloat shortSide = MIN(CGRectGetWidth(bounds), CGRectGetHeight(bounds));
     CGFloat maxInset = shortSide * 0.25;
-    CGFloat clearRim = MIN(LGWallpaperCoreClearRim, maxInset);
-    CGFloat feather = MIN(LGWallpaperCoreFeatherWidth, maxInset - clearRim);
+    CGFloat clearRim = MIN(self.compactWallpaperCore ? LGCompactWallpaperCoreClearRim : LGWallpaperCoreClearRim, maxInset);
+    CGFloat feather = MIN(self.compactWallpaperCore ? LGCompactWallpaperCoreFeatherWidth : LGWallpaperCoreFeatherWidth,
+                          maxInset - clearRim);
     [mask.sublayers enumerateObjectsUsingBlock:^(CALayer *band, NSUInteger index, BOOL *stop) {
         CGFloat fraction = (CGFloat)index / (LGWallpaperCoreFeatherBands - 1);
         CGFloat inset = clearRim + feather * fraction;

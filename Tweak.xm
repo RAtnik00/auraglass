@@ -1435,10 +1435,11 @@ static const CGFloat LGClosedFolderFallbackCornerRatio = 0.23;
 static const CGFloat LGOpenFolderRimIntensity = 0.76;
 static const CGFloat LGOpenFolderNativeBlurReduction = 0.58;
 static const CGFloat LGClosedFolderNativeBlurReduction = 0.35;
-static const CGFloat LGOpenFolderWallpaperGeometryTolerance = 2.0;
+static const CGFloat LGFolderWallpaperGeometryTolerance = 2.0;
 static const CGFloat LGOpenFolderWallpaperBlurSigma = 3.0;
-static const NSTimeInterval LGOpenFolderWallpaperDelay = 0.18;
-static const NSTimeInterval LGOpenFolderWallpaperRetryDelay = 0.32;
+static const CGFloat LGClosedFolderWallpaperBlurSigma = 1.0;
+static const NSTimeInterval LGFolderWallpaperDelay = 0.18;
+static const NSTimeInterval LGFolderWallpaperRetryDelay = 0.32;
 static const CGFloat LGOpenFolderFallbackCornerRatio = 0.13;
 static char FolderTitleLayoutKey;
 
@@ -1849,10 +1850,10 @@ static CGRect LGInsetFloatyFolderTitle(UITextField *title, CGRect bounds, CGRect
 
 %end
 
-static void LGCaptureOpenFolderWallpaper(UIView *panel, LGFolderGlass *state,
-                                         NSObject *request, BOOL retry) {
+static void LGCaptureFolderWallpaper(UIView *panel, LGFolderGlass *state,
+                                         NSObject *request, BOOL preview, BOOL retry) {
     __weak UIView *weakPanel = panel;
-    NSTimeInterval delay = retry ? LGOpenFolderWallpaperRetryDelay : LGOpenFolderWallpaperDelay;
+    NSTimeInterval delay = retry ? LGFolderWallpaperRetryDelay : LGFolderWallpaperDelay;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         UIView *target = weakPanel;
@@ -1864,7 +1865,7 @@ static void LGCaptureOpenFolderWallpaper(UIView *panel, LGFolderGlass *state,
         UIWindow *window = target.window;
         if (!window) {
             if (!retry) {
-                LGCaptureOpenFolderWallpaper(target, state, request, YES);
+                LGCaptureFolderWallpaper(target, state, request, preview, YES);
                 return;
             }
             state.wallpaperCorePending = NO;
@@ -1873,7 +1874,9 @@ static void LGCaptureOpenFolderWallpaper(UIView *panel, LGFolderGlass *state,
         state.wallpaperCoreWindow = window;
         state.wallpaperCoreRect = CGRectIntegral([target convertRect:target.bounds toView:window]);
 
-        UIImage *image = LGRenderWallpaper(target, @"Open folder wallpaper", LGHomeWallpaperScale(target),
+        CGFloat blurSigma = preview ? LGClosedFolderWallpaperBlurSigma : LGOpenFolderWallpaperBlurSigma;
+        NSString *surface = preview ? @"Closed folder wallpaper" : @"Open folder wallpaper";
+        UIImage *image = LGRenderWallpaper(target, surface, LGHomeWallpaperScale(target),
             ^CGImageRef(CGImageRef source, CGRect crop, CGFloat cropScale) {
                 CGRect bounds = CGRectMake(0, 0, CGImageGetWidth(source), CGImageGetHeight(source));
                 if (!CGRectContainsRect(bounds, crop)) {
@@ -1882,7 +1885,7 @@ static void LGCaptureOpenFolderWallpaper(UIView *panel, LGFolderGlass *state,
 
                 CIImage *wallpaper = [CIImage imageWithCGImage:source];
                 CIImage *softened = [wallpaper.imageByClampingToExtent
-                    imageByApplyingGaussianBlurWithSigma:LGOpenFolderWallpaperBlurSigma * cropScale];
+                    imageByApplyingGaussianBlurWithSigma:blurSigma * cropScale];
                 // The wallpaper crop starts at the top; Core Image uses a bottom-left origin.
                 CGRect ciCrop = CGRectMake(CGRectGetMinX(crop),
                     CGRectGetHeight(bounds) - CGRectGetMaxY(crop),
@@ -1894,17 +1897,17 @@ static void LGCaptureOpenFolderWallpaper(UIView *panel, LGFolderGlass *state,
             state.wallpaperCoreImage = image;
             [target setNeedsLayout];
         } else if (!retry) {
-            LGCaptureOpenFolderWallpaper(target, state, request, YES);
+            LGCaptureFolderWallpaper(target, state, request, preview, YES);
             return;
         }
         state.wallpaperCorePending = NO;
     });
 }
 
-static void LGUpdateOpenFolderWallpaper(UIView *panel, LGGlassView *material, LGFolderGlass *state) {
+static void LGUpdateFolderWallpaper(UIView *panel, LGGlassView *material, LGFolderGlass *state, BOOL preview) {
     UIWindow *window = panel.window;
     CGRect rect = CGRectIntegral([panel convertRect:panel.bounds toView:window]);
-    CGFloat tolerance = LGOpenFolderWallpaperGeometryTolerance;
+    CGFloat tolerance = LGFolderWallpaperGeometryTolerance;
     BOOL sameGeometry = CGRectContainsRect(CGRectInset(state.wallpaperCoreRect, -tolerance, -tolerance), rect) &&
                         CGRectContainsRect(CGRectInset(rect, -tolerance, -tolerance), state.wallpaperCoreRect);
     if (state.wallpaperCorePending ||
@@ -1925,7 +1928,7 @@ static void LGUpdateOpenFolderWallpaper(UIView *panel, LGGlassView *material, LG
     state.wallpaperCoreWindow = window;
     state.wallpaperCoreRect = rect;
     state.wallpaperCoreRequest = [NSObject new];
-    LGCaptureOpenFolderWallpaper(panel, state, state.wallpaperCoreRequest, NO);
+    LGCaptureFolderWallpaper(panel, state, state.wallpaperCoreRequest, preview, NO);
 }
 
 static void LGDetachSharedFolderMaterial(UIView *panel) {
@@ -1949,6 +1952,7 @@ static BOOL LGApplySharedFolderMaterial(UIView *panel, CGFloat radius, CGFloat l
         material = [[LGGlassView alloc] initWithFrame:panel.bounds];
         [material updateRimIntensity:preview ? LGClosedFolderRimIntensity : LGOpenFolderRimIntensity];
         if (preview) {
+            material.compactWallpaperCore = YES;
             [material updateRimWidth:LGClosedFolderRimWidth];
         }
         objc_setAssociatedObject(panel, &SharedFolderMaterialKey, material, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -1983,9 +1987,7 @@ static BOOL LGApplySharedFolderMaterial(UIView *panel, CGFloat radius, CGFloat l
         LGUpdateFolderTint(state, panel, level);
         CGFloat reduction = preview ? LGClosedFolderNativeBlurReduction : LGOpenFolderNativeBlurReduction;
         LGUpdateFolderBlur(state, panel, material, level, reduction);
-        if (!preview) {
-            LGUpdateOpenFolderWallpaper(panel, material, state);
-        }
+        LGUpdateFolderWallpaper(panel, material, state, preview);
     } else {
         LGDetachSharedFolderMaterial(panel);
     }
