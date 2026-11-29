@@ -323,13 +323,18 @@ static CGFloat LGHomeWallpaperScale(UIView *target) {
     return CGSizeEqualToSize(target.window.bounds.size, CGSizeMake(375.0, 812.0)) ? 0.912 : 1.0;
 }
 
-static CGImageRef LGCreateDiffusedRefraction(CGImageRef source, CGRect crop, CGFloat radius,
-                                             CGFloat level, CGFloat sigma, CGFloat centerOpacity) {
+static CIContext *LGWallpaperImageContext(void) {
     static CIContext *context;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         context = [CIContext contextWithOptions:@{kCIContextCacheIntermediates: @NO}];
     });
+    return context;
+}
+
+static CGImageRef LGCreateDiffusedRefraction(CGImageRef source, CGRect crop, CGFloat radius,
+                                             CGFloat level, CGFloat sigma, CGFloat centerOpacity) {
+    CIContext *context = LGWallpaperImageContext();
     CIImage *original = [CIImage imageWithCGImage:source];
     CIImage *softened = [original.imageByClampingToExtent imageByApplyingGaussianBlurWithSigma:sigma];
     CGImageRef blurred = [context createCGImage:softened fromRect:original.extent];
@@ -1430,6 +1435,7 @@ static const CGFloat LGClosedFolderFallbackCornerRatio = 0.23;
 static const CGFloat LGOpenFolderRimIntensity = 0.76;
 static const CGFloat LGOpenFolderNativeBlurReduction = 0.46;
 static const CGFloat LGOpenFolderWallpaperGeometryTolerance = 2.0;
+static const CGFloat LGOpenFolderWallpaperBlurSigma = 3.0;
 static const NSTimeInterval LGOpenFolderWallpaperDelay = 0.18;
 static const NSTimeInterval LGOpenFolderWallpaperRetryDelay = 0.32;
 static const CGFloat LGOpenFolderFallbackCornerRatio = 0.13;
@@ -1868,7 +1874,19 @@ static void LGCaptureOpenFolderWallpaper(UIView *panel, LGFolderGlass *state,
         UIImage *image = LGRenderWallpaper(target, @"Open folder wallpaper", LGHomeWallpaperScale(target),
             ^CGImageRef(CGImageRef source, CGRect crop, CGFloat cropScale) {
                 CGRect bounds = CGRectMake(0, 0, CGImageGetWidth(source), CGImageGetHeight(source));
-                return CGRectContainsRect(bounds, crop) ? CGImageCreateWithImageInRect(source, crop) : NULL;
+                if (!CGRectContainsRect(bounds, crop)) {
+                    return NULL;
+                }
+
+                CIImage *wallpaper = [CIImage imageWithCGImage:source];
+                CIImage *softened = [wallpaper.imageByClampingToExtent
+                    imageByApplyingGaussianBlurWithSigma:LGOpenFolderWallpaperBlurSigma * cropScale];
+                // The wallpaper crop starts at the top; Core Image uses a bottom-left origin.
+                CGRect ciCrop = CGRectMake(CGRectGetMinX(crop),
+                    CGRectGetHeight(bounds) - CGRectGetMaxY(crop),
+                    CGRectGetWidth(crop), CGRectGetHeight(crop));
+                CGImageRef image = [LGWallpaperImageContext() createCGImage:softened fromRect:ciCrop];
+                return image ?: CGImageCreateWithImageInRect(source, crop);
             }, YES);
         if (image.CGImage) {
             state.wallpaperCoreImage = image;
