@@ -1434,6 +1434,7 @@ static const CGFloat LGClosedFolderRimIntensity = 0.65;
 static const CGFloat LGClosedFolderFallbackCornerRatio = 0.23;
 static const CGFloat LGOpenFolderRimIntensity = 0.76;
 static const CGFloat LGOpenFolderNativeBlurReduction = 0.58;
+static const CGFloat LGClosedFolderNativeBlurReduction = 0.35;
 static const CGFloat LGOpenFolderWallpaperGeometryTolerance = 2.0;
 static const CGFloat LGOpenFolderWallpaperBlurSigma = 3.0;
 static const NSTimeInterval LGOpenFolderWallpaperDelay = 0.18;
@@ -1556,7 +1557,7 @@ static void LGUpdateFolderTint(LGFolderGlass *glass, UIView *panel, CGFloat leve
     LGSetFolderTintOpacity(glass, tint.layer, (1.0 - level) * (1.0 - 0.35 * level));
 }
 
-static void LGRestoreOpenFolderBlur(LGFolderGlass *glass) {
+static void LGRestoreFolderBlur(LGFolderGlass *glass) {
     CALayer *blur = glass.nativeBlurLayer;
     if (blur && blur.opacity == glass.appliedBlurOpacity) {
         blur.opacity = glass.nativeBlurOpacity;
@@ -1564,27 +1565,28 @@ static void LGRestoreOpenFolderBlur(LGFolderGlass *glass) {
     glass.nativeBlurLayer = nil;
 }
 
-static void LGUpdateOpenFolderBlur(LGFolderGlass *glass, UIView *panel, LGGlassView *material, CGFloat level) {
+static void LGUpdateFolderBlur(LGFolderGlass *glass, UIView *panel, LGGlassView *material,
+                               CGFloat level, CGFloat reduction) {
     UIView *blur = LGViewFromIvar(panel, "_blurView");
     UIView *tint = LGViewFromIvar(panel, "_tintView");
     if (!blur || blur == panel || blur == tint || blur.hidden ||
         ![blur isDescendantOfView:panel] || [material isDescendantOfView:blur] ||
         [blur isDescendantOfView:material] ||
         (tint && ([blur isDescendantOfView:tint] || [tint isDescendantOfView:blur]))) {
-        LGRestoreOpenFolderBlur(glass);
+        LGRestoreFolderBlur(glass);
         return;
     }
 
     CALayer *layer = blur.layer;
     if (layer != glass.nativeBlurLayer) {
-        LGRestoreOpenFolderBlur(glass);
+        LGRestoreFolderBlur(glass);
         glass.nativeBlurLayer = layer;
         glass.nativeBlurOpacity = layer.opacity;
     } else if (layer.opacity != glass.appliedBlurOpacity) {
         // SpringBoard may change the original opacity during a transition.
         glass.nativeBlurOpacity = layer.opacity;
     }
-    glass.appliedBlurOpacity = glass.nativeBlurOpacity * (1.0 - LGOpenFolderNativeBlurReduction * level);
+    glass.appliedBlurOpacity = glass.nativeBlurOpacity * (1.0 - reduction * level);
     layer.opacity = glass.appliedBlurOpacity;
 }
 
@@ -1614,7 +1616,7 @@ static void LGRemoveFolderGlass(UIView *background) {
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     LGRestoreFolderTint(glass);
-    LGRestoreOpenFolderBlur(glass);
+    LGRestoreFolderBlur(glass);
     [glass.surface removeFromSuperlayer];
     [CATransaction commit];
     objc_setAssociatedObject(background, &FolderGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -1979,8 +1981,9 @@ static BOOL LGApplySharedFolderMaterial(UIView *panel, CGFloat radius, CGFloat l
             objc_setAssociatedObject(panel, &FolderGlassKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
         LGUpdateFolderTint(state, panel, level);
+        CGFloat reduction = preview ? LGClosedFolderNativeBlurReduction : LGOpenFolderNativeBlurReduction;
+        LGUpdateFolderBlur(state, panel, material, level, reduction);
         if (!preview) {
-            LGUpdateOpenFolderBlur(state, panel, material, level);
             LGUpdateOpenFolderWallpaper(panel, material, state);
         }
     } else {
