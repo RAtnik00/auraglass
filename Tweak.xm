@@ -1414,7 +1414,10 @@ typedef NS_ENUM(NSUInteger, LGFolderSurface) {
 @end
 
 static char FolderGlassKey;
-static char OpenFolderMaterialKey;
+static char SharedFolderMaterialKey;
+static const CGFloat LGClosedFolderRimWidth = 0.55;
+static const CGFloat LGClosedFolderRimIntensity = 0.65;
+static const CGFloat LGClosedFolderFallbackCornerRatio = 0.23;
 static const CGFloat LGOpenFolderRimIntensity = 0.76;
 static const CGFloat LGOpenFolderFallbackCornerRatio = 0.13;
 static char FolderTitleLayoutKey;
@@ -1772,52 +1775,29 @@ static CGRect LGInsetFloatyFolderTitle(UITextField *title, CGRect bounds, CGRect
 
 %end
 
-%hook SBFolderIconImageView
-
-- (void)layoutSubviews {
-    %orig;
-    UIView *background = LGViewFromIvar(self, "_backgroundView");
-    if (![background isDescendantOfView:self] || !LGIsHomeFolderView(self, NO)) {
-        LGRemoveFolderGlass(background);
-        return;
-    }
-
-    CGFloat radius = background.layer.cornerRadius;
-    if (radius <= 0.0) {
-        radius = MIN(CGRectGetWidth(background.bounds), CGRectGetHeight(background.bounds)) * 0.23;
-    }
-    LGApplyFolderGlass(self, background, radius, LGFolderSurfacePreview);
-}
-
-- (void)didMoveToWindow {
-    %orig;
-    if (self.window) {
-        [self setNeedsLayout];
-    } else {
-        LGRemoveFolderGlass(LGViewFromIvar(self, "_backgroundView"));
-    }
-}
-
-%end
-
-static void LGDetachOpenFolderMaterial(UIView *panel) {
-    LGGlassView *material = objc_getAssociatedObject(panel, &OpenFolderMaterialKey);
+static void LGDetachSharedFolderMaterial(UIView *panel) {
+    LGGlassView *material = objc_getAssociatedObject(panel, &SharedFolderMaterialKey);
     LGRemoveLiveBackdrop(material.opticalOverlayAnchor.superlayer);
     [material removeFromSuperview];
 }
 
-static BOOL LGApplyOpenFolderMaterial(UIView *panel, CGFloat radius, CGFloat level) {
+static BOOL LGApplySharedFolderMaterial(UIView *panel, CGFloat radius, CGFloat level,
+                                        LGFolderSurface surface) {
+    BOOL preview = surface == LGFolderSurfacePreview;
     if (level <= 0.0 || UIAccessibilityIsReduceTransparencyEnabled() ||
         LGLiveRendererVersion < LGRendererDockAndFoldersVersion) {
-        LGDetachOpenFolderMaterial(panel);
+        LGDetachSharedFolderMaterial(panel);
         return NO;
     }
 
-    LGGlassView *material = objc_getAssociatedObject(panel, &OpenFolderMaterialKey);
+    LGGlassView *material = objc_getAssociatedObject(panel, &SharedFolderMaterialKey);
     if (!material) {
         material = [[LGGlassView alloc] initWithFrame:panel.bounds];
-        [material updateRimIntensity:LGOpenFolderRimIntensity];
-        objc_setAssociatedObject(panel, &OpenFolderMaterialKey, material, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [material updateRimIntensity:preview ? LGClosedFolderRimIntensity : LGOpenFolderRimIntensity];
+        if (preview) {
+            [material updateRimWidth:LGClosedFolderRimWidth];
+        }
+        objc_setAssociatedObject(panel, &SharedFolderMaterialKey, material, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     material.frame = panel.bounds;
     material.alpha = level;
@@ -1828,8 +1808,9 @@ static BOOL LGApplyOpenFolderMaterial(UIView *panel, CGFloat radius, CGFloat lev
     CALayer *host = overlay.superlayer;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
+    enum LGHostIdentifier identifier = preview ? LGHostIdentifierFolderIcon : LGHostIdentifierOpenFolder;
     BOOL live = LGUpdateLiveBackdrop(host, overlay, panel.traitCollection,
-                                     LGHostIdentifierOpenFolder, host.cornerRadius,
+                                     identifier, host.cornerRadius,
                                      kCACornerCurveContinuous, 1.0);
     if (live) {
         [material setLiveRefractionActive:YES];
@@ -1853,28 +1834,35 @@ static BOOL LGApplyOpenFolderMaterial(UIView *panel, CGFloat radius, CGFloat lev
     return live;
 }
 
-%hook SBFolderBackgroundView
+static void LGApplyFolderBackground(UIView *owner, UIView *background, CGFloat radius, LGFolderSurface surface) {
+    [LGGlassViews addObject:owner];
+    if (LGApplySharedFolderMaterial(background, radius, LGCurrentGlassLevel, surface)) {
+        return;
+    }
+    LGFolderGlass *state = objc_getAssociatedObject(background, &FolderGlassKey);
+    if (state && !state.surface) {
+        LGRemoveFolderGlass(background);
+    }
+    LGApplyFolderGlass(owner, background, radius, surface);
+}
+
+%hook SBFolderIconImageView
 
 - (void)layoutSubviews {
     %orig;
-    if (!self.window || self.hidden || CGRectIsEmpty(self.bounds) || !LGIsHomeFolderView(self, YES)) {
-        LGDetachOpenFolderMaterial(self);
-        LGRemoveFolderGlass(self);
+    UIView *background = LGViewFromIvar(self, "_backgroundView");
+    if (!background.window || background.hidden || CGRectIsEmpty(background.bounds) ||
+        ![background isDescendantOfView:self] || !LGIsHomeFolderView(self, NO)) {
+        LGDetachSharedFolderMaterial(background);
+        LGRemoveFolderGlass(background);
         return;
     }
-    [LGGlassViews addObject:self];
 
-    CGFloat radius = [self respondsToSelector:@selector(continuousCornerRadius)] ? self.continuousCornerRadius : 0.0;
+    CGFloat radius = background.layer.cornerRadius;
     if (radius <= 0.0) {
-        radius = MIN(CGRectGetWidth(self.bounds), CGRectGetHeight(self.bounds)) * LGOpenFolderFallbackCornerRatio;
+        radius = MIN(CGRectGetWidth(background.bounds), CGRectGetHeight(background.bounds)) * LGClosedFolderFallbackCornerRatio;
     }
-    if (!LGApplyOpenFolderMaterial(self, radius, LGCurrentGlassLevel)) {
-        LGFolderGlass *state = objc_getAssociatedObject(self, &FolderGlassKey);
-        if (state && !state.surface) {
-            LGRemoveFolderGlass(self);
-        }
-        LGApplyFolderGlass(self, self, radius, LGFolderSurfacePanel);
-    }
+    LGApplyFolderBackground(self, background, radius, LGFolderSurfacePreview);
 }
 
 - (void)didMoveToWindow {
@@ -1882,7 +1870,36 @@ static BOOL LGApplyOpenFolderMaterial(UIView *panel, CGFloat radius, CGFloat lev
     if (self.window) {
         [self setNeedsLayout];
     } else {
-        LGDetachOpenFolderMaterial(self);
+        UIView *background = LGViewFromIvar(self, "_backgroundView");
+        LGDetachSharedFolderMaterial(background);
+        LGRemoveFolderGlass(background);
+    }
+}
+
+%end
+
+%hook SBFolderBackgroundView
+
+- (void)layoutSubviews {
+    %orig;
+    if (!self.window || self.hidden || CGRectIsEmpty(self.bounds) || !LGIsHomeFolderView(self, YES)) {
+        LGDetachSharedFolderMaterial(self);
+        LGRemoveFolderGlass(self);
+        return;
+    }
+    CGFloat radius = [self respondsToSelector:@selector(continuousCornerRadius)] ? self.continuousCornerRadius : 0.0;
+    if (radius <= 0.0) {
+        radius = MIN(CGRectGetWidth(self.bounds), CGRectGetHeight(self.bounds)) * LGOpenFolderFallbackCornerRatio;
+    }
+    LGApplyFolderBackground(self, self, radius, LGFolderSurfacePanel);
+}
+
+- (void)didMoveToWindow {
+    %orig;
+    if (self.window) {
+        [self setNeedsLayout];
+    } else {
+        LGDetachSharedFolderMaterial(self);
         LGRemoveFolderGlass(self);
     }
 }

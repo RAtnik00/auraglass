@@ -187,6 +187,13 @@ static id LGConfiguredFilter(Class<LGMaterialFilterFactory> factory, NSString *t
     [CATransaction commit];
 }
 
+- (void)updateRimWidth:(CGFloat)width {
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    self.rimMask.borderWidth = width;
+    [CATransaction commit];
+}
+
 - (void)updateRimIntensity:(CGFloat)intensity {
     if (self.rim.opacity == (float)intensity) return;
     [CATransaction begin];
