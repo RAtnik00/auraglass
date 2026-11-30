@@ -2592,6 +2592,53 @@ static void LGSuppressAppLibraryCardFilter(UIView *card) {
     LGSetAppLibraryCardFilters(card, nil);
 }
 
+static __weak UIView *LGAppLibraryFillProbeCard;
+static UIColor *LGAppLibraryFillProbeOriginal;
+static UIColor *LGAppLibraryFillProbeApplied;
+static const CGFloat LGAppLibraryFillProbeOpacity = 0.25;
+
+static void LGRestoreAppLibraryFillProbe(UIView *card) {
+    if (LGAppLibraryFillProbeCard != card) return;
+    if (LGAppLibraryFillProbeApplied && card.layer.backgroundColor &&
+        CGColorEqualToColor(card.layer.backgroundColor, LGAppLibraryFillProbeApplied.CGColor)) {
+        card.layer.backgroundColor = LGAppLibraryFillProbeOriginal.CGColor;
+    }
+    LGAppLibraryFillProbeCard = nil;
+    LGAppLibraryFillProbeOriginal = nil;
+    LGAppLibraryFillProbeApplied = nil;
+}
+
+static void LGUpdateAppLibraryFillProbe(UIView *card) {
+    CGRect visible = LGVisibleMaterialRect(card);
+    if (CGRectIsNull(visible)) {
+        LGRestoreAppLibraryFillProbe(card);
+        return;
+    }
+
+    if (LGAppLibraryFillProbeCard && LGAppLibraryFillProbeCard != card) return;
+    BOOL first = LGAppLibraryFillProbeCard != card;
+    if (first) {
+        LGAppLibraryFillProbeCard = card;
+        LGAppLibraryFillProbeOriginal = nil;
+        LGAppLibraryFillProbeApplied = nil;
+    }
+
+    CGColorRef fill = card.layer.backgroundColor;
+    if (fill && LGAppLibraryFillProbeApplied &&
+        CGColorEqualToColor(fill, LGAppLibraryFillProbeApplied.CGColor)) return;
+    CGFloat alpha = fill ? CGColorGetAlpha(fill) : 0.0;
+    if (alpha > 0.0) {
+        LGAppLibraryFillProbeOriginal = [UIColor colorWithCGColor:fill];
+        LGAppLibraryFillProbeApplied =
+            [LGAppLibraryFillProbeOriginal colorWithAlphaComponent:alpha * LGAppLibraryFillProbeOpacity];
+        card.layer.backgroundColor = LGAppLibraryFillProbeApplied.CGColor;
+    }
+    if (first) {
+        os_log(OS_LOG_DEFAULT, "[LiquidGlass16] App Library combined probe x=%.0f y=%.0f native fill alpha=%.3f",
+               CGRectGetMinX(visible), CGRectGetMinY(visible), alpha);
+    }
+}
+
 %hook SBHLibraryCategoryPodBackgroundView
 
 - (void)layoutSubviews {
@@ -2601,6 +2648,7 @@ static void LGSuppressAppLibraryCardFilter(UIView *card) {
         if (self.window) {
             LGLogAppLibraryCategory(self, enabled ? @"card hidden or empty" : @"category glass disabled");
         }
+        LGRestoreAppLibraryFillProbe(self);
         LGRestoreAppLibraryCardFilters(self);
         LGDetachSharedFolderMaterial(self);
         LGRemoveFolderGlass(self);
@@ -2616,7 +2664,13 @@ static void LGSuppressAppLibraryCardFilter(UIView *card) {
         LGRemoveMaterial(self);
         objc_setAssociatedObject(self, &LGMaterialWallpaperKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         LGSuppressAppLibraryCardFilter(self);
+        if (objc_getAssociatedObject(self, &LGAppLibraryNativeFiltersKey)) {
+            LGUpdateAppLibraryFillProbe(self);
+        } else {
+            LGRestoreAppLibraryFillProbe(self);
+        }
     } else {
+        LGRestoreAppLibraryFillProbe(self);
         LGRestoreAppLibraryCardFilters(self);
         LGLogAppLibraryCategory(self, [NSString stringWithFormat:@"fallback path: %@", failure]);
         LGRemoveFolderGlass(self);
@@ -2634,6 +2688,7 @@ static void LGSuppressAppLibraryCardFilter(UIView *card) {
         });
         [self setNeedsLayout];
     } else {
+        LGRestoreAppLibraryFillProbe(self);
         LGRestoreAppLibraryCardFilters(self);
         LGDetachSharedFolderMaterial(self);
         LGRemoveFolderGlass(self);
