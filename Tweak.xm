@@ -2538,20 +2538,6 @@ static BOOL LGSurfaceGlassShouldApply(UIView *owner, BOOL enabled) {
     return enabled;
 }
 
-%hook SBHSearchTextField
-
-- (void)layoutSubviews {
-    %orig;
-    if (!LGSurfaceGlassShouldApply(self, LGLibrarySearchGlassEnabled)) {
-        return;
-    }
-    UIView *background = LGViewFromIvar(self, "_backgroundView");
-    LGStyleWallpaperMaterial(self, background, CGRectGetHeight(background.bounds) * 0.5, YES,
-                             LGHostIdentifierAppLibSearch);
-}
-
-%end
-
 static const CGFloat LGAppLibraryCategoryFallbackRadius = 20.0;
 static char LGAppLibraryCategoryLogKey;
 
@@ -2760,7 +2746,7 @@ static __weak UIView *LGAppLibraryEdgeTestCard;
         // The left card in the third row overlaps the wallpaper's yellow-green boundary.
         CGFloat testCardX = CGRectGetMinX(bounds) + CGRectGetWidth(bounds) * 0.06;
         CGFloat testCardY = CGRectGetMinY(bounds) + CGRectGetHeight(bounds) * 0.64;
-        if (!LGAppLibraryEdgeTestCard &&
+        if (!LGAppLibraryEdgeTestCard && [card isKindOfClass:NSClassFromString(@"SBHLibraryCategoryPodBackgroundView")] &&
             fabs(CGRectGetMinX(rect) - testCardX) < 12.0 &&
             fabs(CGRectGetMinY(rect) - testCardY) < 20.0 &&
             !CGRectIsNull(LGVisibleMaterialRect(card))) {
@@ -2828,6 +2814,58 @@ static void LGTrackAppLibraryWallpaper(UIView *card) {
         [wallpaper.displayLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
     }
 }
+
+static char LGAppLibrarySearchBackgroundKey;
+
+static void LGDetachAppLibrarySearchGlass(UIView *search) {
+    UIView *background = objc_getAssociatedObject(search, &LGAppLibrarySearchBackgroundKey);
+    if (!background) return;
+
+    LGStopAppLibraryWallpaper(background);
+    LGRestoreAppLibraryCardFill(background);
+    LGDetachSharedFolderMaterial(background);
+    LGRemoveFolderGlass(background);
+    objc_setAssociatedObject(search, &LGAppLibrarySearchBackgroundKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+%hook SBHSearchTextField
+
+- (void)layoutSubviews {
+    %orig;
+    if (!LGSurfaceGlassShouldApply(self, LGLibrarySearchGlassEnabled) || !self.window) {
+        LGDetachAppLibrarySearchGlass(self);
+        return;
+    }
+
+    UIView *background = LGViewFromIvar(self, "_backgroundView");
+    if (objc_getAssociatedObject(self, &LGAppLibrarySearchBackgroundKey) != background) {
+        LGDetachAppLibrarySearchGlass(self);
+    }
+    CGFloat radius = CGRectGetHeight(background.bounds) * 0.5;
+    if (background && background != self && !background.hidden && !CGRectIsEmpty(background.bounds) &&
+        [background isDescendantOfView:self] &&
+        LGApplySharedFolderMaterial(background, radius, LGCurrentGlassLevel, LGFolderSurfacePanel, NO)) {
+        LGSurfaceGlassShouldApply(self, NO);
+        objc_setAssociatedObject(self, &LGAppLibrarySearchBackgroundKey, background, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        LGReduceAppLibraryCardFill(background);
+        LGTrackAppLibraryWallpaper(background);
+    } else {
+        LGDetachAppLibrarySearchGlass(self);
+        LGStyleWallpaperMaterial(self, background, radius, YES, LGHostIdentifierAppLibSearch);
+    }
+}
+
+- (void)didMoveToWindow {
+    %orig;
+    if (self.window) {
+        [self setNeedsLayout];
+    } else {
+        LGDetachAppLibrarySearchGlass(self);
+        LGSurfaceGlassShouldApply(self, NO);
+    }
+}
+
+%end
 
 %hook SBHLibraryCategoryPodBackgroundView
 
