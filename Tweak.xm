@@ -2841,7 +2841,10 @@ static void LGDetachAppLibrarySearchGlass(UIView *search) {
     if (objc_getAssociatedObject(self, &LGAppLibrarySearchBackgroundKey) != background) {
         LGDetachAppLibrarySearchGlass(self);
     }
-    CGFloat radius = CGRectGetHeight(background.bounds) * 0.5;
+    CGFloat halfHeight = CGRectGetHeight(background.bounds) * 0.5;
+    CGFloat nativeRadius = background.layer.cornerRadius ?: self.layer.cornerRadius;
+    const CGFloat fallbackRadius = 16.0;
+    CGFloat radius = MIN(halfHeight, nativeRadius > 0.0 ? nativeRadius : fallbackRadius);
     if (background && background != self && !background.hidden && !CGRectIsEmpty(background.bounds) &&
         [background isDescendantOfView:self] &&
         LGApplySharedFolderMaterial(background, radius, LGCurrentGlassLevel, LGFolderSurfacePanel, NO)) {
@@ -2849,9 +2852,14 @@ static void LGDetachAppLibrarySearchGlass(UIView *search) {
         objc_setAssociatedObject(self, &LGAppLibrarySearchBackgroundKey, background, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         LGReduceAppLibraryCardFill(background);
         LGTrackAppLibraryWallpaper(background);
+        static dispatch_once_t firstSearchMaterial;
+        dispatch_once(&firstSearchMaterial, ^{
+            os_log(OS_LOG_DEFAULT, "[LiquidGlass16] App Library search shape native=%.1f glass=%.1f",
+                   nativeRadius, radius);
+        });
     } else {
         LGDetachAppLibrarySearchGlass(self);
-        LGStyleWallpaperMaterial(self, background, radius, YES, LGHostIdentifierAppLibSearch);
+        LGStyleWallpaperMaterial(self, background, halfHeight, YES, LGHostIdentifierAppLibSearch);
     }
 }
 
