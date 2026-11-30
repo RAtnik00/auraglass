@@ -1936,7 +1936,8 @@ static void LGDetachSharedFolderMaterial(UIView *panel) {
 }
 
 static BOOL LGApplySharedFolderMaterial(UIView *panel, CGFloat radius, CGFloat level,
-                                        LGFolderSurface surface, NSString **failure = nullptr) {
+                                        LGFolderSurface surface, BOOL capturesWallpaper = YES,
+                                        NSString **failure = nullptr) {
     BOOL preview = surface == LGFolderSurfacePreview;
     NSString *reason = nil;
     if (level <= 0.0) {
@@ -1998,7 +1999,9 @@ static BOOL LGApplySharedFolderMaterial(UIView *panel, CGFloat radius, CGFloat l
         } else {
             LGRestoreFolderBlur(state);
         }
-        LGUpdateFolderWallpaper(panel, material, state, preview);
+        if (capturesWallpaper) {
+            LGUpdateFolderWallpaper(panel, material, state, preview);
+        }
     } else {
         LGDetachSharedFolderMaterial(panel);
     }
@@ -2649,7 +2652,8 @@ static void LGReduceAppLibraryCardFill(UIView *card) {
 
     CGFloat radius = self.layer.cornerRadius ?: LGAppLibraryCategoryFallbackRadius;
     NSString *failure = nil;
-    if (LGApplySharedFolderMaterial(self, radius, LGCurrentGlassLevel, LGFolderSurfacePanel, &failure)) {
+    // The category scrolls over a stationary backdrop.
+    if (LGApplySharedFolderMaterial(self, radius, LGCurrentGlassLevel, LGFolderSurfacePanel, NO, &failure)) {
         LGLogAppLibraryCategory(self, @"folder material selected, live backdrop attached");
         // This view sits behind the category's miniature icons.
         LGRemoveLiveBackdrop(objc_getAssociatedObject(self, &LGMaterialLayerKey));
@@ -2666,8 +2670,8 @@ static void LGReduceAppLibraryCardFill(UIView *card) {
         LGRestoreAppLibraryCardFilters(self);
         LGLogAppLibraryCategory(self, [NSString stringWithFormat:@"fallback path: %@", failure]);
         LGRemoveFolderGlass(self);
-        LGStyleWallpaperMaterial(self, self, radius, YES, LGHostIdentifierAppLibrary,
-                                 0.68, LGCurrentGlassLevel > 0.0);
+        LGStyleSpringBoardMaterial(self, self, radius, LGCurrentGlassLevel > 0.0);
+        LGUpdateSystemBackdrop(self, LGHostIdentifierAppLibrary);
     }
 }
 
