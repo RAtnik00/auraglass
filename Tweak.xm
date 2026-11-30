@@ -2638,6 +2638,55 @@ static void LGReduceAppLibraryCardFill(UIView *card) {
     LGSetAppLibraryCardFill(layer, applied.CGColor);
 }
 
+static UIImage *LGRefractAppLibraryWallpaper(UIImage *image, CGRect sample, CGFloat cornerRatio) {
+    static CIWarpKernel *kernel;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        // Keep the experimental kernel inline for the single-card comparison.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        kernel = [CIWarpKernel kernelWithString:
+            @"kernel vec2 cardRefraction(vec2 center, vec2 halfSize, float radius, float width, float strength) {"
+             "  vec2 p = destCoord() - center;"
+             "  vec2 q = abs(p) - halfSize + vec2(radius);"
+             "  vec2 outside = max(q, vec2(0.0));"
+             "  float outsideLength = length(outside);"
+             "  float distance = radius - outsideLength - min(max(q.x, q.y), 0.0);"
+             "  vec2 axis = q.x > q.y ? vec2(1.0, 0.0) : vec2(0.0, 1.0);"
+             "  vec2 normal = (outsideLength > 0.001 ? outside / outsideLength : axis) * sign(p);"
+             "  float edge = 1.0 - smoothstep(0.0, width, max(0.0, distance));"
+             "  return destCoord() + normal * strength * edge * edge;"
+             "}"];
+#pragma clang diagnostic pop
+    });
+    if (!kernel || !image.CGImage) return nil;
+
+    CIImage *source = [CIImage imageWithCGImage:image.CGImage];
+    CGFloat width = CGRectGetWidth(source.extent);
+    CGFloat height = CGRectGetHeight(source.extent);
+    CGRect crop = CGRectIntegral(CGRectMake(sample.origin.x * width,
+        (1.0 - CGRectGetMaxY(sample)) * height, sample.size.width * width, sample.size.height * height));
+    if (!CGRectContainsRect(source.extent, crop) || CGRectIsEmpty(crop)) return nil;
+
+    CGFloat shortSide = MIN(CGRectGetWidth(crop), CGRectGetHeight(crop));
+    CGFloat edgeWidth = shortSide * 0.125;
+    CGFloat strength = MIN(LGMaximumRefractionShift, edgeWidth * 0.55);
+    CIImage *warped = [kernel applyWithExtent:crop roiCallback:^CGRect(int index, CGRect rect) {
+        return CGRectInset(rect, -strength, -strength);
+    } inputImage:source.imageByClampingToExtent arguments:@[
+        [CIVector vectorWithX:CGRectGetMidX(crop) Y:CGRectGetMidY(crop)],
+        [CIVector vectorWithX:CGRectGetWidth(crop) * 0.5 Y:CGRectGetHeight(crop) * 0.5],
+        @(shortSide * cornerRatio), @(edgeWidth), @(strength)
+    ]];
+    if (!warped) return nil;
+
+    CGImageRef result = [LGWallpaperImageContext() createCGImage:warped fromRect:crop];
+    if (!result) return nil;
+    UIImage *output = [UIImage imageWithCGImage:result];
+    CGImageRelease(result);
+    return output;
+}
+
 static __weak UIView *LGAppLibraryEdgeTestCard;
 
 // All cards sample the same window-sized image in window coordinates.
@@ -2649,6 +2698,10 @@ static __weak UIView *LGAppLibraryEdgeTestCard;
 @property (nonatomic) CGRect capturedBounds;
 @property (nonatomic) CFTimeInterval nextCapture;
 @property (nonatomic) NSUInteger attempts;
+@property (nonatomic) CGRect refractionSample;
+@property (nonatomic) CFTimeInterval refractionSampleChanged;
+@property (nonatomic) BOOL refractionAttempted;
+@property (nonatomic, strong) UIImage *refractedImage;
 - (void)update:(CADisplayLink *)link;
 @end
 
@@ -2660,6 +2713,7 @@ static __weak UIView *LGAppLibraryEdgeTestCard;
         [link invalidate];
         self.displayLink = nil;
         self.image = nil;
+        self.refractedImage = nil;
         return;
     }
 
@@ -2667,6 +2721,8 @@ static __weak UIView *LGAppLibraryEdgeTestCard;
     if (!CGRectEqualToRect(self.capturedBounds, bounds)) {
         self.capturedBounds = bounds;
         self.image = nil;
+        self.refractedImage = nil;
+        self.refractionAttempted = NO;
         self.attempts = 0;
     }
     if (!self.image && self.attempts < 2 && link.timestamp >= self.nextCapture) {
@@ -2699,8 +2755,6 @@ static __weak UIView *LGAppLibraryEdgeTestCard;
                                    (CGRectGetMinY(rect) - CGRectGetMinY(bounds)) / CGRectGetHeight(bounds),
                                    CGRectGetWidth(rect) / CGRectGetWidth(bounds),
                                    CGRectGetHeight(rect) / CGRectGetHeight(bounds));
-        [material setWallpaperCoreImage:self.image contentsRect:sample];
-
         // The left card in the third row overlaps the wallpaper's yellow-green boundary.
         CGFloat testCardX = CGRectGetMinX(bounds) + CGRectGetWidth(bounds) * 0.06;
         CGFloat testCardY = CGRectGetMinY(bounds) + CGRectGetHeight(bounds) * 0.64;
@@ -2709,10 +2763,29 @@ static __weak UIView *LGAppLibraryEdgeTestCard;
             fabs(CGRectGetMinY(rect) - testCardY) < 20.0 &&
             !CGRectIsNull(LGVisibleMaterialRect(card))) {
             LGAppLibraryEdgeTestCard = card;
-            material.widerWallpaperCoreRim = YES;
-            os_log(OS_LOG_DEFAULT, "[LiquidGlass16] App Library wider wallpaper rim card x=%.0f y=%.0f",
+            os_log(OS_LOG_DEFAULT, "[LiquidGlass16] App Library wallpaper lens card x=%.0f y=%.0f",
                    CGRectGetMinX(rect), CGRectGetMinY(rect));
         }
+        if (LGAppLibraryEdgeTestCard == card) {
+            if (!CGRectEqualToRect(self.refractionSample, sample)) {
+                self.refractionSample = sample;
+                self.refractionSampleChanged = link.timestamp;
+                self.refractionAttempted = NO;
+                self.refractedImage = nil;
+            } else if (!self.refractionAttempted && link.timestamp - self.refractionSampleChanged >= 0.10) {
+                self.refractionAttempted = YES;
+                CGFloat shortSide = MIN(CGRectGetWidth(card.bounds), CGRectGetHeight(card.bounds));
+                CGFloat radius = card.layer.cornerRadius ?: LGAppLibraryCategoryFallbackRadius;
+                self.refractedImage = LGRefractAppLibraryWallpaper(self.image, sample, MIN(0.5, radius / shortSide));
+                os_log(OS_LOG_DEFAULT, "[LiquidGlass16] App Library wallpaper lens rendered=%d",
+                       self.refractedImage != nil);
+            }
+            if (self.refractedImage) {
+                [material setWallpaperCoreImage:self.refractedImage contentsRect:CGRectMake(0.0, 0.0, 1.0, 1.0)];
+                continue;
+            }
+        }
+        [material setWallpaperCoreImage:self.image contentsRect:sample];
     }
 }
 @end
@@ -2724,9 +2797,9 @@ static void LGStopAppLibraryWallpaper(UIView *card) {
     LGAppLibraryWallpaper *wallpaper = objc_getAssociatedObject(card, &LGAppLibraryWallpaperOwnerKey);
     if (!wallpaper) return;
     if (LGAppLibraryEdgeTestCard == card) {
-        LGGlassView *material = objc_getAssociatedObject(card, &SharedFolderMaterialKey);
-        material.widerWallpaperCoreRim = NO;
         LGAppLibraryEdgeTestCard = nil;
+        wallpaper.refractedImage = nil;
+        wallpaper.refractionAttempted = NO;
     }
     [wallpaper.cards removeObject:card];
     objc_setAssociatedObject(card, &LGAppLibraryWallpaperOwnerKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);

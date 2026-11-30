@@ -10,7 +10,6 @@ static const CGFloat LGBackdropCaptureScale = 0.5;
 static const CGFloat LGRimWidth = 0.8;
 static const CGFloat LGWallpaperCoreOpacity = 0.40;
 static const CGFloat LGWallpaperCoreClearRim = 1.5;
-static const CGFloat LGWiderWallpaperCoreClearRim = 6.0;
 static const CGFloat LGWallpaperCoreFeatherWidth = 12.0;
 static const CGFloat LGCompactWallpaperCoreClearRim = 0.75;
 static const CGFloat LGCompactWallpaperCoreFeatherWidth = 4.0;
@@ -244,23 +243,13 @@ static id LGConfiguredFilter(Class<LGMaterialFilterFactory> factory, NSString *t
     [CATransaction commit];
 }
 
-- (void)setWiderWallpaperCoreRim:(BOOL)widerWallpaperCoreRim {
-    if (_widerWallpaperCoreRim == widerWallpaperCoreRim) return;
-    _widerWallpaperCoreRim = widerWallpaperCoreRim;
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    [self layoutWallpaperCoreMaskWithRadius:self.glassContent.layer.cornerRadius];
-    [CATransaction commit];
-}
-
 - (void)layoutWallpaperCoreMaskWithRadius:(CGFloat)radius {
     CALayer *mask = self.wallpaperCore.mask;
     mask.frame = self.wallpaperCore.bounds;
     CGRect bounds = mask.bounds;
     CGFloat shortSide = MIN(CGRectGetWidth(bounds), CGRectGetHeight(bounds));
     CGFloat maxInset = shortSide * 0.25;
-    CGFloat regularClearRim = self.widerWallpaperCoreRim ? LGWiderWallpaperCoreClearRim : LGWallpaperCoreClearRim;
-    CGFloat clearRim = MIN(self.compactWallpaperCore ? LGCompactWallpaperCoreClearRim : regularClearRim, maxInset);
+    CGFloat clearRim = MIN(self.compactWallpaperCore ? LGCompactWallpaperCoreClearRim : LGWallpaperCoreClearRim, maxInset);
     CGFloat feather = MIN(self.compactWallpaperCore ? LGCompactWallpaperCoreFeatherWidth : LGWallpaperCoreFeatherWidth,
                           maxInset - clearRim);
     [mask.sublayers enumerateObjectsUsingBlock:^(CALayer *band, NSUInteger index, BOOL *stop) {
