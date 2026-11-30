@@ -177,7 +177,7 @@ static UIImage *LGRenderWallpaperView(UIView *wallpaper, UIView *target,
                                       BOOL reuseFrame, LGWallpaperRenderer render, NSString **diagnostic) {
     BOOL sourceIsWindow = [wallpaper isKindOfClass:UIWindow.class];
     UIWindow *wallpaperWindow = sourceIsWindow ? (UIWindow *)wallpaper : wallpaper.window;
-    UIWindow *targetWindow = target.window;
+    UIWindow *targetWindow = [target isKindOfClass:UIWindow.class] ? (UIWindow *)target : target.window;
     if (!wallpaperWindow || !targetWindow || wallpaperWindow.screen != targetWindow.screen) {
         *diagnostic = [NSString stringWithFormat:@"window mismatch (source=%@ target=%@)",
             NSStringFromClass(wallpaperWindow.class) ?: @"none", NSStringFromClass(targetWindow.class) ?: @"none"];
@@ -189,7 +189,7 @@ static UIImage *LGRenderWallpaperView(UIView *wallpaper, UIView *target,
     }
 
     CGRect bounds = wallpaper.bounds;
-    CGRect targetRect = [target convertRect:target.bounds toView:targetWindow];
+    CGRect targetRect = target == targetWindow ? target.bounds : [target convertRect:target.bounds toView:targetWindow];
     CGRect windowRect = [targetWindow convertRect:targetRect toWindow:wallpaperWindow];
     CGRect crop = [wallpaper convertRect:windowRect fromView:wallpaperWindow];
     CGPoint displayCenter = CGPointMake(CGRectGetMidX(targetWindow.bounds), CGRectGetMidY(targetWindow.bounds));
@@ -321,7 +321,8 @@ static UIImage *LGRenderWallpaper(UIView *target, NSString *surface, CGFloat lay
 
 static CGFloat LGHomeWallpaperScale(UIView *target) {
     // Measured on the 375 × 812 pt portrait Home Screen with the stock wallpaper.
-    return CGSizeEqualToSize(target.window.bounds.size, CGSizeMake(375.0, 812.0)) ? 0.912 : 1.0;
+    UIWindow *window = [target isKindOfClass:UIWindow.class] ? (UIWindow *)target : target.window;
+    return CGSizeEqualToSize(window.bounds.size, CGSizeMake(375.0, 812.0)) ? 0.912 : 1.0;
 }
 
 static CIContext *LGWallpaperImageContext(void) {
