@@ -2599,6 +2599,37 @@ static void LGSuppressAppLibraryCardFilter(UIView *card) {
 static char LGAppLibraryOriginalFillKey;
 static char LGAppLibraryAppliedFillKey;
 static const CGFloat LGAppLibraryNativeFillOpacity = 0.50;
+static const CGFloat LGAppLibraryComparisonFillOpacity = 0.25;
+static __weak UIView *LGAppLibraryComparisonCard;
+static char LGAppLibraryComparisonBadgeKey;
+
+static void LGShowAppLibraryComparisonBadge(UIView *card) {
+    UILabel *badge = objc_getAssociatedObject(card, &LGAppLibraryComparisonBadgeKey);
+    if (!badge) {
+        badge = [UILabel new];
+        badge.text = @"25%";
+        badge.font = [UIFont boldSystemFontOfSize:10.0];
+        badge.textColor = UIColor.whiteColor;
+        badge.textAlignment = NSTextAlignmentCenter;
+        badge.backgroundColor = UIColor.blackColor;
+        badge.layer.cornerRadius = 6.0;
+        badge.layer.zPosition = 100.0;
+        badge.clipsToBounds = YES;
+        badge.userInteractionEnabled = NO;
+        badge.isAccessibilityElement = NO;
+        objc_setAssociatedObject(card, &LGAppLibraryComparisonBadgeKey, badge, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+
+    UIView *container = card.superview;
+    CGRect rect = [card convertRect:card.bounds toView:container];
+    CGRect frame = CGRectMake(CGRectGetMaxX(rect) - 34.0, CGRectGetMaxY(rect) + 6.0, 32.0, 13.0);
+    if (container.clipsToBounds && !CGRectContainsRect(container.bounds, frame)) {
+        container = card;
+        frame.origin = CGPointMake(CGRectGetMaxX(card.bounds) - 36.0, CGRectGetMaxY(card.bounds) - 16.0);
+    }
+    if (badge.superview != container) [container addSubview:badge];
+    badge.frame = frame;
+}
 
 static void LGSetAppLibraryCardFill(CALayer *layer, CGColorRef fill) {
     [CATransaction begin];
@@ -2608,6 +2639,12 @@ static void LGSetAppLibraryCardFill(CALayer *layer, CGColorRef fill) {
 }
 
 static void LGRestoreAppLibraryCardFill(UIView *card) {
+    if (LGAppLibraryComparisonCard == card) {
+        UILabel *badge = objc_getAssociatedObject(card, &LGAppLibraryComparisonBadgeKey);
+        [badge removeFromSuperview];
+        objc_setAssociatedObject(card, &LGAppLibraryComparisonBadgeKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        LGAppLibraryComparisonCard = nil;
+    }
     UIColor *applied = objc_getAssociatedObject(card, &LGAppLibraryAppliedFillKey);
     if (!applied) return;
 
@@ -2628,14 +2665,34 @@ static void LGReduceAppLibraryCardFill(UIView *card) {
         return;
     }
 
-    UIColor *applied = objc_getAssociatedObject(card, &LGAppLibraryAppliedFillKey);
-    if (applied && CGColorEqualToColor(fill, applied.CGColor)) return;
+    // Match the upper-left slot at the resting scroll position on the test phone.
+    if (!LGAppLibraryComparisonCard) {
+        CGRect rect = LGVisibleMaterialRect(card);
+        CGRect screen = card.window.bounds;
+        if (!CGRectIsNull(rect) && CGRectGetMidX(rect) < CGRectGetMidX(screen) &&
+            fabs(CGRectGetMinY(rect) - CGRectGetMinY(screen) - CGRectGetHeight(screen) * 0.172) < 12.0) {
+            LGAppLibraryComparisonCard = card;
+            os_log(OS_LOG_DEFAULT, "[LiquidGlass16] App Library live fill comparison x=%.0f y=%.0f",
+                   CGRectGetMinX(rect), CGRectGetMinY(rect));
+        }
+    }
 
-    UIColor *original = [UIColor colorWithCGColor:fill];
-    applied = [original colorWithAlphaComponent:CGColorGetAlpha(fill) * LGAppLibraryNativeFillOpacity];
+    UIColor *applied = objc_getAssociatedObject(card, &LGAppLibraryAppliedFillKey);
+    BOOL alreadyApplied = applied && CGColorEqualToColor(fill, applied.CGColor);
+    BOOL comparison = LGAppLibraryComparisonCard == card;
+    if (alreadyApplied && (!comparison || objc_getAssociatedObject(card, &LGAppLibraryComparisonBadgeKey))) {
+        if (comparison) LGShowAppLibraryComparisonBadge(card);
+        return;
+    }
+
+    UIColor *original = alreadyApplied ? objc_getAssociatedObject(card, &LGAppLibraryOriginalFillKey)
+                                       : [UIColor colorWithCGColor:fill];
+    CGFloat opacity = comparison ? LGAppLibraryComparisonFillOpacity : LGAppLibraryNativeFillOpacity;
+    applied = [original colorWithAlphaComponent:CGColorGetAlpha(original.CGColor) * opacity];
     objc_setAssociatedObject(card, &LGAppLibraryOriginalFillKey, original, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(card, &LGAppLibraryAppliedFillKey, applied, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     LGSetAppLibraryCardFill(layer, applied.CGColor);
+    if (LGAppLibraryComparisonCard == card) LGShowAppLibraryComparisonBadge(card);
 }
 
 // All cards sample the same window-sized image in window coordinates.
