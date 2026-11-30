@@ -2606,16 +2606,14 @@ static void LGShowAppLibraryHierarchyDiagnostic(UIView *search) {
     if (width <= 0.0) return;
     CGPoint point = CGPointMake(CGRectGetMinX(bar) + width * 0.24,
                                 CGRectGetMaxY(bar) + width * 0.32);
-    UIView *root = anchor;
-    while (root.superview && root.superview != window) root = root.superview;
 
     NSMutableDictionary<NSString *, NSNumber *> *scores = [NSMutableDictionary dictionary];
-    LGCollectAppLibraryBackgroundCandidates(root, window, point, width, 0, scores);
+    LGCollectAppLibraryBackgroundCandidates(window, window, point, width, 0, scores);
     NSArray<NSString *> *ranked = [scores.allKeys sortedArrayUsingComparator:^NSComparisonResult(NSString *left, NSString *right) {
         NSComparisonResult order = [scores[right] compare:scores[left]];
         return order == NSOrderedSame ? [left compare:right] : order;
     }];
-    NSMutableArray<NSString *> *lines = [NSMutableArray arrayWithObject:@"132 · Первая карточка"];
+    NSMutableArray<NSString *> *lines = [NSMutableArray arrayWithObject:@"133 · Карточка: всё окно"];
     for (NSString *name in ranked) {
         if (lines.count == 4) break;
         [lines addObject:name];
