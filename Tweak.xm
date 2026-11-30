@@ -1935,10 +1935,18 @@ static void LGDetachSharedFolderMaterial(UIView *panel) {
 }
 
 static BOOL LGApplySharedFolderMaterial(UIView *panel, CGFloat radius, CGFloat level,
-                                        LGFolderSurface surface) {
+                                        LGFolderSurface surface, NSString **failure = nullptr) {
     BOOL preview = surface == LGFolderSurfacePreview;
-    if (level <= 0.0 || UIAccessibilityIsReduceTransparencyEnabled() ||
-        (!preview && LGLiveRendererVersion < LGRendererDockAndFoldersVersion)) {
+    NSString *reason = nil;
+    if (level <= 0.0) {
+        reason = @"intensity is zero";
+    } else if (UIAccessibilityIsReduceTransparencyEnabled()) {
+        reason = @"Reduce Transparency is enabled";
+    } else if (!preview && LGLiveRendererVersion < LGRendererDockAndFoldersVersion) {
+        reason = @"renderer version does not support folder glass";
+    }
+    if (failure) *failure = reason;
+    if (reason) {
         LGDetachSharedFolderMaterial(panel);
         return NO;
     }
@@ -1966,6 +1974,7 @@ static BOOL LGApplySharedFolderMaterial(UIView *panel, CGFloat radius, CGFloat l
     BOOL live = LGUpdateLiveBackdrop(host, overlay, panel.traitCollection,
                                      identifier, host.cornerRadius,
                                      kCACornerCurveContinuous, 1.0);
+    if (!live && failure) *failure = @"live backdrop setup failed";
     BOOL useSharedMaterial = live || preview;
     if (useSharedMaterial) {
         // Both the live path and the native-background fallback keep the same folder overlay.
@@ -2539,25 +2548,40 @@ static BOOL LGSurfaceGlassShouldApply(UIView *owner, BOOL enabled) {
 %end
 
 static const CGFloat LGAppLibraryCategoryFallbackRadius = 20.0;
+static char LGAppLibraryCategoryLogKey;
+
+static void LGLogAppLibraryCategory(UIView *card, NSString *status) {
+    NSString *previous = objc_getAssociatedObject(card, &LGAppLibraryCategoryLogKey);
+    if ([previous isEqualToString:status]) return;
+    objc_setAssociatedObject(card, &LGAppLibraryCategoryLogKey, status, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    NSLog(@"[LiquidGlass16] App Library category: %@ (renderer=%llu)",
+          status, (unsigned long long)LGLiveRendererVersion);
+}
 
 %hook SBHLibraryCategoryPodBackgroundView
 
 - (void)layoutSubviews {
     %orig;
-    if (!LGSurfaceGlassShouldApply(self, LGLibraryCategoriesGlassEnabled) ||
-        !self.window || self.hidden || CGRectIsEmpty(self.bounds)) {
+    BOOL enabled = LGSurfaceGlassShouldApply(self, LGLibraryCategoriesGlassEnabled);
+    if (!enabled || !self.window || self.hidden || CGRectIsEmpty(self.bounds)) {
+        if (self.window) {
+            LGLogAppLibraryCategory(self, enabled ? @"card hidden or empty" : @"category glass disabled");
+        }
         LGDetachSharedFolderMaterial(self);
         LGRemoveFolderGlass(self);
         return;
     }
 
     CGFloat radius = self.layer.cornerRadius ?: LGAppLibraryCategoryFallbackRadius;
-    if (LGApplySharedFolderMaterial(self, radius, LGCurrentGlassLevel, LGFolderSurfacePanel)) {
+    NSString *failure = nil;
+    if (LGApplySharedFolderMaterial(self, radius, LGCurrentGlassLevel, LGFolderSurfacePanel, &failure)) {
+        LGLogAppLibraryCategory(self, @"folder material selected, live backdrop attached");
         // This view sits behind the category's miniature icons.
         LGRemoveLiveBackdrop(objc_getAssociatedObject(self, &LGMaterialLayerKey));
         LGRemoveMaterial(self);
         objc_setAssociatedObject(self, &LGMaterialWallpaperKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     } else {
+        LGLogAppLibraryCategory(self, [NSString stringWithFormat:@"fallback path: %@", failure]);
         LGRemoveFolderGlass(self);
         LGStyleWallpaperMaterial(self, self, radius, YES, LGHostIdentifierAppLibrary,
                                  0.68, LGCurrentGlassLevel > 0.0);
