@@ -2524,127 +2524,16 @@ static BOOL LGSurfaceGlassShouldApply(UIView *owner, BOOL enabled) {
     return enabled;
 }
 
-static const NSTimeInterval LGAppLibraryDiagnosticScanInterval = 0.35;
-static char LGAppLibraryHierarchyScanTimeKey;
-
-static UIView *LGConfirmedAppLibraryAnchor(UIView *search) {
-    Class anchorClass = NSClassFromString(@"_SBHLibraryFrozenSafeAreaInsetsView");
-    for (UIView *view = search.superview; view; view = view.superview) {
-        if ([view isKindOfClass:anchorClass]) return view;
-    }
-    return nil;
-}
-
-static void LGCollectAppLibraryBackgroundCandidates(UIView *view, UIView *root, CGPoint point,
-                                                    CGFloat barWidth, NSUInteger depth,
-                                                    NSMutableDictionary<NSString *, NSNumber *> *scores) {
-    if (depth > 28 || view.hidden || view.alpha < 0.01) return;
-
-    CGRect frame = [view convertRect:view.bounds toView:root];
-    BOOL containsPoint = CGRectContainsPoint(frame, point);
-    if (!containsPoint && view.clipsToBounds) return;
-    CGFloat width = CGRectGetWidth(frame) / barWidth;
-    CGFloat height = CGRectGetHeight(frame) / barWidth;
-    if (containsPoint && width > 0.27 && width < 0.65 && height > 0.23 && height < 0.74) {
-        NSString *viewClass = NSStringFromClass(view.class);
-        NSString *name = [viewClass isEqualToString:@"UIView"]
-            ? [NSString stringWithFormat:@"%@ / %@", viewClass, NSStringFromClass(view.layer.class)] : viewClass;
-        CGFloat score = 1.0 - fabs(width - 0.47) - fabs(height - 0.47);
-        if ([name localizedCaseInsensitiveContainsString:@"background"]) score += 0.65;
-        if ([name localizedCaseInsensitiveContainsString:@"category"] ||
-            [name localizedCaseInsensitiveContainsString:@"pod"]) score += 0.25;
-        NSNumber *previous = scores[name];
-        if (!previous || score > previous.doubleValue) scores[name] = @(score);
-    }
-    for (UIView *child in view.subviews) {
-        LGCollectAppLibraryBackgroundCandidates(child, root, point, barWidth, depth + 1, scores);
-    }
-}
-
-static char LGAppLibraryHierarchyLabelKey;
-
-static void LGRemoveAppLibraryHierarchyDiagnostic(UIView *search) {
-    UILabel *label = objc_getAssociatedObject(search, &LGAppLibraryHierarchyLabelKey);
-    [label removeFromSuperview];
-    objc_setAssociatedObject(search, &LGAppLibraryHierarchyLabelKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    objc_setAssociatedObject(search, &LGAppLibraryHierarchyScanTimeKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-}
-
-static void LGShowAppLibraryHierarchyDiagnostic(UIView *search) {
-    UIWindow *window = search.window;
-    UIView *anchor = LGConfirmedAppLibraryAnchor(search);
-    if (!window || !anchor || search.hidden || CGRectIsEmpty(search.bounds)) {
-        LGRemoveAppLibraryHierarchyDiagnostic(search);
-        return;
-    }
-
-    UILabel *label = objc_getAssociatedObject(search, &LGAppLibraryHierarchyLabelKey);
-    if (!label) {
-        label = [UILabel new];
-        label.userInteractionEnabled = NO;
-        label.isAccessibilityElement = NO;
-        label.numberOfLines = 4;
-        label.textAlignment = NSTextAlignmentCenter;
-        label.font = [UIFont monospacedSystemFontOfSize:8.0 weight:UIFontWeightSemibold];
-        label.textColor = UIColor.whiteColor;
-        label.backgroundColor = [UIColor.blackColor colorWithAlphaComponent:0.94];
-        label.clipsToBounds = YES;
-        label.layer.cornerRadius = 5.0;
-        label.layer.zPosition = 100.0;
-        [search addSubview:label];
-        objc_setAssociatedObject(search, &LGAppLibraryHierarchyLabelKey, label, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-
-    label.frame = CGRectInset(search.bounds, 6.0, 1.0);
-    CFTimeInterval now = CACurrentMediaTime();
-    NSNumber *previousScan = objc_getAssociatedObject(search, &LGAppLibraryHierarchyScanTimeKey);
-    if (previousScan && now - previousScan.doubleValue < LGAppLibraryDiagnosticScanInterval) return;
-    objc_setAssociatedObject(search, &LGAppLibraryHierarchyScanTimeKey, @(now), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-
-    CGRect bar = [search convertRect:search.bounds toView:window];
-    CGFloat width = CGRectGetWidth(bar);
-    if (width <= 0.0) return;
-    CGPoint point = CGPointMake(CGRectGetMinX(bar) + width * 0.24,
-                                CGRectGetMaxY(bar) + width * 0.32);
-
-    NSMutableDictionary<NSString *, NSNumber *> *scores = [NSMutableDictionary dictionary];
-    LGCollectAppLibraryBackgroundCandidates(window, window, point, width, 0, scores);
-    NSArray<NSString *> *ranked = [scores.allKeys sortedArrayUsingComparator:^NSComparisonResult(NSString *left, NSString *right) {
-        NSComparisonResult order = [scores[right] compare:scores[left]];
-        return order == NSOrderedSame ? [left compare:right] : order;
-    }];
-    NSMutableArray<NSString *> *lines = [NSMutableArray arrayWithObject:@"133 · Карточка: всё окно"];
-    for (NSString *name in ranked) {
-        if (lines.count == 4) break;
-        [lines addObject:name];
-    }
-    if (ranked.count == 0) [lines addObject:@"Кандидаты не найдены"];
-    NSString *status = [lines componentsJoinedByString:@"\n"];
-    if (![label.text isEqualToString:status]) {
-        label.text = status;
-        NSLog(@"[LiquidGlass16] App Library card candidates: %@", [ranked componentsJoinedByString:@", "]);
-    }
-}
-
 %hook SBHSearchTextField
 
 - (void)layoutSubviews {
     %orig;
-    if (LGSurfaceGlassShouldApply(self, LGLibrarySearchGlassEnabled)) {
-        UIView *background = LGViewFromIvar(self, "_backgroundView");
-        LGStyleWallpaperMaterial(self, background, CGRectGetHeight(background.bounds) * 0.5, YES,
-                                 LGHostIdentifierAppLibSearch);
+    if (!LGSurfaceGlassShouldApply(self, LGLibrarySearchGlassEnabled)) {
+        return;
     }
-    LGShowAppLibraryHierarchyDiagnostic(self);
-}
-
-- (void)didMoveToWindow {
-    %orig;
-    if (!self.window) {
-        LGRemoveAppLibraryHierarchyDiagnostic(self);
-    } else {
-        [self setNeedsLayout];
-    }
+    UIView *background = LGViewFromIvar(self, "_backgroundView");
+    LGStyleWallpaperMaterial(self, background, CGRectGetHeight(background.bounds) * 0.5, YES,
+                             LGHostIdentifierAppLibSearch);
 }
 
 %end
@@ -2660,13 +2549,21 @@ static void LGDetachAppLibraryCategoryGlass(UIView *background) {
     [material removeFromSuperview];
 }
 
-static BOOL LGApplyAppLibraryCategoryGlass(UIView *background, CGFloat radius) {
+static NSString *LGApplyAppLibraryCategoryGlass(UIView *background, CGFloat radius) {
     CGFloat level = LGCurrentGlassLevel;
-    if (!background.window || background.hidden || CGRectIsEmpty(background.bounds) ||
-        level <= 0.0 || UIAccessibilityIsReduceTransparencyEnabled() ||
-        LGLiveRendererVersion < LGRendererSystemHostsVersion) {
+    NSString *failure = nil;
+    if (!background.window || background.hidden || CGRectIsEmpty(background.bounds)) {
+        failure = @"Карточка скрыта";
+    } else if (level <= 0.0) {
+        failure = @"Интенсивность равна нулю";
+    } else if (UIAccessibilityIsReduceTransparencyEnabled()) {
+        failure = @"Прозрачность понижена";
+    } else if (LGLiveRendererVersion < LGRendererSystemHostsVersion) {
+        failure = @"Рендерер недоступен";
+    }
+    if (failure) {
         LGDetachAppLibraryCategoryGlass(background);
-        return NO;
+        return failure;
     }
 
     LGGlassView *material = objc_getAssociatedObject(background, &LGAppLibraryCategoryGlassKey);
@@ -2702,57 +2599,65 @@ static BOOL LGApplyAppLibraryCategoryGlass(UIView *background, CGFloat radius) {
         LGDetachAppLibraryCategoryGlass(background);
     }
     [CATransaction commit];
-    return live;
+    return live ? nil : @"Фильтр не подключён";
 }
 
 static __weak UIView *LGAppLibraryDiagnosticCard;
+static UIView *LGAppLibraryDiagnosticOverlay;
 static UILabel *LGAppLibraryDiagnosticLabel;
 
 static void LGClearAppLibraryDiagnostic(UIView *background) {
-    if (LGAppLibraryDiagnosticCard != background) {
-        return;
-    }
-    [LGAppLibraryDiagnosticLabel removeFromSuperview];
+    if (LGAppLibraryDiagnosticCard != background) return;
+    [LGAppLibraryDiagnosticOverlay removeFromSuperview];
+    LGAppLibraryDiagnosticOverlay = nil;
     LGAppLibraryDiagnosticLabel = nil;
     LGAppLibraryDiagnosticCard = nil;
 }
 
-static void LGShowAppLibraryDiagnostic(UIView *background, BOOL live) {
-    CGRect rect = LGVisibleMaterialRect(background);
-    if (CGRectIsNull(rect) || background.hidden) {
+static void LGShowAppLibraryDiagnostic(UIView *background, CGFloat radius, NSString *failure) {
+    UIView *container = background.superview;
+    if (!container || background.hidden || CGRectIsNull(LGVisibleMaterialRect(background))) {
         LGClearAppLibraryDiagnostic(background);
         return;
     }
+
     UIView *previous = LGAppLibraryDiagnosticCard;
-    if (previous && previous != background && !previous.hidden &&
-        !CGRectIsNull(LGVisibleMaterialRect(previous))) {
-        return;
-    }
     if (previous != background) {
-        [LGAppLibraryDiagnosticLabel removeFromSuperview];
-        LGAppLibraryDiagnosticLabel = nil;
+        if (previous && !previous.hidden && !CGRectIsNull(LGVisibleMaterialRect(previous))) return;
+        LGClearAppLibraryDiagnostic(previous);
+        LGAppLibraryDiagnosticCard = background;
     }
-    LGAppLibraryDiagnosticCard = background;
-    if (!LGAppLibraryDiagnosticLabel) {
+
+    if (!LGAppLibraryDiagnosticOverlay) {
+        UIView *overlay = [UIView new];
+        overlay.userInteractionEnabled = NO;
+        overlay.accessibilityElementsHidden = YES;
+        overlay.layer.zPosition = 100.0;
+        overlay.layer.cornerCurve = kCACornerCurveContinuous;
+        overlay.layer.borderWidth = 2.0;
+        LGAppLibraryDiagnosticOverlay = overlay;
+
         UILabel *label = [UILabel new];
-        label.userInteractionEnabled = NO;
-        label.isAccessibilityElement = NO;
         label.textAlignment = NSTextAlignmentCenter;
         label.font = [UIFont systemFontOfSize:10.0 weight:UIFontWeightSemibold];
         label.textColor = UIColor.whiteColor;
-        label.backgroundColor = [UIColor.blackColor colorWithAlphaComponent:0.85];
+        label.backgroundColor = [UIColor.blackColor colorWithAlphaComponent:0.90];
         label.layer.cornerRadius = 6.0;
-        label.layer.zPosition = 1.0;
         label.clipsToBounds = YES;
+        [overlay addSubview:label];
         LGAppLibraryDiagnosticLabel = label;
-        [background addSubview:label];
     }
+
+    UIView *overlay = LGAppLibraryDiagnosticOverlay;
+    if (overlay.superview != container) [container addSubview:overlay];
+    overlay.frame = [background convertRect:background.bounds toView:container];
+    overlay.layer.cornerRadius = radius;
+    overlay.layer.borderColor = (failure ? UIColor.systemOrangeColor : UIColor.systemGreenColor).CGColor;
+
     UILabel *label = LGAppLibraryDiagnosticLabel;
-    label.text = live ? @"129 · Живой фильтр" : @"129 · Запасной материал";
-    CGRect bounds = background.bounds;
-    CGFloat width = MIN(150.0, MAX(0.0, CGRectGetWidth(bounds) - 8.0));
-    label.frame = CGRectMake(CGRectGetMidX(bounds) - width * 0.5,
-                             CGRectGetMaxY(bounds) - 22.0, width, 18.0);
+    label.text = failure ?: @"Живой фильтр подключён";
+    CGFloat width = MAX(0.0, CGRectGetWidth(overlay.bounds) - 12.0);
+    label.frame = CGRectMake(6.0, CGRectGetHeight(overlay.bounds) - 24.0, width, 18.0);
 }
 
 %hook SBHLibraryCategoryPodBackgroundView
@@ -2766,12 +2671,12 @@ static void LGShowAppLibraryDiagnostic(UIView *background, BOOL live) {
     }
 
     CGFloat radius = self.layer.cornerRadius ?: LGAppLibraryCategoryFallbackRadius;
-    BOOL live = LGApplyAppLibraryCategoryGlass(self, radius);
-    if (!live) {
+    NSString *failure = LGApplyAppLibraryCategoryGlass(self, radius);
+    if (failure) {
         LGStyleWallpaperMaterial(self, self, radius, YES, LGHostIdentifierAppLibrary,
                                  0.68, LGCurrentGlassLevel > 0.0);
     }
-    LGShowAppLibraryDiagnostic(self, live);
+    LGShowAppLibraryDiagnostic(self, radius, failure);
 }
 
 - (void)didMoveToWindow {
