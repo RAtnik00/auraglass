@@ -9,6 +9,7 @@
 - (void)setLiveRefractionActive:(BOOL)active;
 @property (nonatomic) BOOL compactWallpaperCore;
 - (void)setWallpaperCoreImage:(nullable UIImage *)image;
+- (void)setWallpaperCoreImage:(nonnull UIImage *)image contentsRect:(CGRect)rect;
 - (void)updateRimWidth:(CGFloat)width;
 - (void)updateRimIntensity:(CGFloat)intensity;
 - (void)updateCornerRadius:(CGFloat)radius;

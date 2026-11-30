@@ -2598,37 +2598,6 @@ static void LGSuppressAppLibraryCardFilter(UIView *card) {
 static char LGAppLibraryOriginalFillKey;
 static char LGAppLibraryAppliedFillKey;
 static const CGFloat LGAppLibraryNativeFillOpacity = 0.50;
-static const CGFloat LGAppLibraryComparisonFillOpacity = 0.25;
-static __weak UIView *LGAppLibraryComparisonCard;
-static char LGAppLibraryComparisonBadgeKey;
-
-static void LGShowAppLibraryComparisonBadge(UIView *card) {
-    UILabel *badge = objc_getAssociatedObject(card, &LGAppLibraryComparisonBadgeKey);
-    if (!badge) {
-        badge = [UILabel new];
-        badge.text = @"25%";
-        badge.font = [UIFont boldSystemFontOfSize:10.0];
-        badge.textColor = UIColor.whiteColor;
-        badge.textAlignment = NSTextAlignmentCenter;
-        badge.backgroundColor = UIColor.blackColor;
-        badge.layer.cornerRadius = 6.0;
-        badge.layer.zPosition = 100.0;
-        badge.clipsToBounds = YES;
-        badge.userInteractionEnabled = NO;
-        badge.isAccessibilityElement = NO;
-        objc_setAssociatedObject(card, &LGAppLibraryComparisonBadgeKey, badge, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-
-    UIView *container = card.superview;
-    CGRect rect = [card convertRect:card.bounds toView:container];
-    CGRect frame = CGRectMake(CGRectGetMaxX(rect) - 34.0, CGRectGetMaxY(rect) + 6.0, 32.0, 13.0);
-    if (container.clipsToBounds && !CGRectContainsRect(container.bounds, frame)) {
-        container = card;
-        frame.origin = CGPointMake(CGRectGetMaxX(card.bounds) - 36.0, CGRectGetMaxY(card.bounds) - 16.0);
-    }
-    if (badge.superview != container) [container addSubview:badge];
-    badge.frame = frame;
-}
 
 static void LGSetAppLibraryCardFill(CALayer *layer, CGColorRef fill) {
     [CATransaction begin];
@@ -2638,12 +2607,6 @@ static void LGSetAppLibraryCardFill(CALayer *layer, CGColorRef fill) {
 }
 
 static void LGRestoreAppLibraryCardFill(UIView *card) {
-    if (LGAppLibraryComparisonCard == card) {
-        UILabel *badge = objc_getAssociatedObject(card, &LGAppLibraryComparisonBadgeKey);
-        [badge removeFromSuperview];
-        objc_setAssociatedObject(card, &LGAppLibraryComparisonBadgeKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        LGAppLibraryComparisonCard = nil;
-    }
     UIColor *applied = objc_getAssociatedObject(card, &LGAppLibraryAppliedFillKey);
     if (!applied) return;
 
@@ -2664,34 +2627,110 @@ static void LGReduceAppLibraryCardFill(UIView *card) {
         return;
     }
 
-    // Match the upper-left slot at the resting scroll position on the test phone.
-    if (!LGAppLibraryComparisonCard) {
-        CGRect rect = LGVisibleMaterialRect(card);
-        CGRect screen = card.window.bounds;
-        if (!CGRectIsNull(rect) && CGRectGetMidX(rect) < CGRectGetMidX(screen) &&
-            fabs(CGRectGetMinY(rect) - CGRectGetMinY(screen) - CGRectGetHeight(screen) * 0.172) < 12.0) {
-            LGAppLibraryComparisonCard = card;
-            os_log(OS_LOG_DEFAULT, "[LiquidGlass16] App Library live fill comparison x=%.0f y=%.0f",
-                   CGRectGetMinX(rect), CGRectGetMinY(rect));
-        }
-    }
-
     UIColor *applied = objc_getAssociatedObject(card, &LGAppLibraryAppliedFillKey);
-    BOOL alreadyApplied = applied && CGColorEqualToColor(fill, applied.CGColor);
-    BOOL comparison = LGAppLibraryComparisonCard == card;
-    if (alreadyApplied && (!comparison || objc_getAssociatedObject(card, &LGAppLibraryComparisonBadgeKey))) {
-        if (comparison) LGShowAppLibraryComparisonBadge(card);
-        return;
-    }
+    if (applied && CGColorEqualToColor(fill, applied.CGColor)) return;
 
-    UIColor *original = alreadyApplied ? objc_getAssociatedObject(card, &LGAppLibraryOriginalFillKey)
-                                       : [UIColor colorWithCGColor:fill];
-    CGFloat opacity = comparison ? LGAppLibraryComparisonFillOpacity : LGAppLibraryNativeFillOpacity;
-    applied = [original colorWithAlphaComponent:CGColorGetAlpha(original.CGColor) * opacity];
+    UIColor *original = [UIColor colorWithCGColor:fill];
+    applied = [original colorWithAlphaComponent:CGColorGetAlpha(fill) * LGAppLibraryNativeFillOpacity];
     objc_setAssociatedObject(card, &LGAppLibraryOriginalFillKey, original, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(card, &LGAppLibraryAppliedFillKey, applied, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     LGSetAppLibraryCardFill(layer, applied.CGColor);
-    if (LGAppLibraryComparisonCard == card) LGShowAppLibraryComparisonBadge(card);
+}
+
+// All cards sample the same window-sized image in window coordinates.
+@interface LGAppLibraryWallpaper : NSObject
+@property (nonatomic, weak) UIWindow *window;
+@property (nonatomic, strong) NSHashTable<UIView *> *cards;
+@property (nonatomic, strong) CADisplayLink *displayLink;
+@property (nonatomic, strong) UIImage *image;
+@property (nonatomic) CGRect capturedBounds;
+@property (nonatomic) CFTimeInterval nextCapture;
+@property (nonatomic) NSUInteger attempts;
+- (void)update:(CADisplayLink *)link;
+@end
+
+@implementation LGAppLibraryWallpaper
+- (void)update:(CADisplayLink *)link {
+    UIWindow *window = self.window;
+    NSArray<UIView *> *cards = self.cards.allObjects;
+    if (!window || cards.count == 0) {
+        [link invalidate];
+        self.displayLink = nil;
+        self.image = nil;
+        return;
+    }
+
+    CGRect bounds = window.bounds;
+    if (!CGRectEqualToRect(self.capturedBounds, bounds)) {
+        self.capturedBounds = bounds;
+        self.image = nil;
+        self.attempts = 0;
+    }
+    if (!self.image && self.attempts < 2 && link.timestamp >= self.nextCapture) {
+        self.attempts++;
+        self.nextCapture = link.timestamp + LGFolderWallpaperRetryDelay;
+        self.image = LGRenderWallpaper(window, @"App Library glass", LGHomeWallpaperScale(window),
+            ^CGImageRef(CGImageRef source, CGRect crop, CGFloat cropScale) {
+                CIImage *wallpaper = [CIImage imageWithCGImage:source];
+                CIImage *softened = [wallpaper.imageByClampingToExtent
+                    imageByApplyingGaussianBlurWithSigma:LGFolderWallpaperBlurSigma * cropScale];
+                CGRect ciCrop = CGRectMake(crop.origin.x, CGImageGetHeight(source) - CGRectGetMaxY(crop),
+                                           crop.size.width, crop.size.height);
+                return [LGWallpaperImageContext() createCGImage:softened fromRect:ciCrop];
+            }, YES);
+    }
+    if (!self.image || CGRectIsEmpty(bounds)) return;
+
+    CALayer *windowLayer = window.layer.presentationLayer ?: window.layer;
+    for (UIView *card in cards) {
+        if (card.window != window || card.hidden) continue;
+        LGGlassView *material = objc_getAssociatedObject(card, &SharedFolderMaterialKey);
+        if (material.superview != card) continue;
+
+        CALayer *presentation = card.layer.presentationLayer;
+        CGRect rect = presentation
+            ? [presentation convertRect:presentation.bounds toLayer:windowLayer]
+            : [card convertRect:card.bounds toView:window];
+        if (CGRectIsEmpty(rect) || !CGRectIntersectsRect(rect, bounds)) continue;
+        CGRect sample = CGRectMake((CGRectGetMinX(rect) - CGRectGetMinX(bounds)) / CGRectGetWidth(bounds),
+                                   (CGRectGetMinY(rect) - CGRectGetMinY(bounds)) / CGRectGetHeight(bounds),
+                                   CGRectGetWidth(rect) / CGRectGetWidth(bounds),
+                                   CGRectGetHeight(rect) / CGRectGetHeight(bounds));
+        [material setWallpaperCoreImage:self.image contentsRect:sample];
+    }
+}
+@end
+
+static char LGAppLibraryWallpaperKey;
+static char LGAppLibraryWallpaperOwnerKey;
+
+static void LGStopAppLibraryWallpaper(UIView *card) {
+    LGAppLibraryWallpaper *wallpaper = objc_getAssociatedObject(card, &LGAppLibraryWallpaperOwnerKey);
+    if (!wallpaper) return;
+    [wallpaper.cards removeObject:card];
+    objc_setAssociatedObject(card, &LGAppLibraryWallpaperOwnerKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+static void LGTrackAppLibraryWallpaper(UIView *card) {
+    UIWindow *window = card.window;
+    LGAppLibraryWallpaper *wallpaper = objc_getAssociatedObject(window, &LGAppLibraryWallpaperKey);
+    if (!wallpaper) {
+        wallpaper = [LGAppLibraryWallpaper new];
+        wallpaper.window = window;
+        wallpaper.cards = [NSHashTable weakObjectsHashTable];
+        objc_setAssociatedObject(window, &LGAppLibraryWallpaperKey, wallpaper, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (objc_getAssociatedObject(card, &LGAppLibraryWallpaperOwnerKey) != wallpaper) {
+        LGStopAppLibraryWallpaper(card);
+        [wallpaper.cards addObject:card];
+        objc_setAssociatedObject(card, &LGAppLibraryWallpaperOwnerKey, wallpaper, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (!wallpaper.displayLink) {
+        wallpaper.attempts = 0;
+        wallpaper.nextCapture = CACurrentMediaTime() + LGFolderWallpaperDelay;
+        wallpaper.displayLink = [CADisplayLink displayLinkWithTarget:wallpaper selector:@selector(update:)];
+        [wallpaper.displayLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+    }
 }
 
 %hook SBHLibraryCategoryPodBackgroundView
@@ -2703,6 +2742,7 @@ static void LGReduceAppLibraryCardFill(UIView *card) {
         if (self.window) {
             LGLogAppLibraryCategory(self, enabled ? @"card hidden or empty" : @"category glass disabled");
         }
+        LGStopAppLibraryWallpaper(self);
         LGRestoreAppLibraryCardFill(self);
         LGRestoreAppLibraryCardFilters(self);
         LGDetachSharedFolderMaterial(self);
@@ -2720,12 +2760,14 @@ static void LGReduceAppLibraryCardFill(UIView *card) {
         LGRemoveMaterial(self);
         objc_setAssociatedObject(self, &LGMaterialWallpaperKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         LGSuppressAppLibraryCardFilter(self);
+        LGTrackAppLibraryWallpaper(self);
         if (objc_getAssociatedObject(self, &LGAppLibraryNativeFiltersKey)) {
             LGReduceAppLibraryCardFill(self);
         } else {
             LGRestoreAppLibraryCardFill(self);
         }
     } else {
+        LGStopAppLibraryWallpaper(self);
         LGRestoreAppLibraryCardFill(self);
         LGRestoreAppLibraryCardFilters(self);
         LGLogAppLibraryCategory(self, [NSString stringWithFormat:@"fallback path: %@", failure]);
@@ -2744,6 +2786,7 @@ static void LGReduceAppLibraryCardFill(UIView *card) {
         });
         [self setNeedsLayout];
     } else {
+        LGStopAppLibraryWallpaper(self);
         LGRestoreAppLibraryCardFill(self);
         LGRestoreAppLibraryCardFilters(self);
         LGDetachSharedFolderMaterial(self);

@@ -231,6 +231,18 @@ static id LGConfiguredFilter(Class<LGMaterialFilterFactory> factory, NSString *t
     [CATransaction commit];
 }
 
+- (void)setWallpaperCoreImage:(UIImage *)image contentsRect:(CGRect)rect {
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    if (self.wallpaperCore.contents != (__bridge id)image.CGImage) {
+        [self setWallpaperCoreImage:image];
+    }
+    if (!CGRectEqualToRect(self.wallpaperCore.contentsRect, rect)) {
+        self.wallpaperCore.contentsRect = rect;
+    }
+    [CATransaction commit];
+}
+
 - (void)layoutWallpaperCoreMaskWithRadius:(CGFloat)radius {
     CALayer *mask = self.wallpaperCore.mask;
     mask.frame = self.wallpaperCore.bounds;
