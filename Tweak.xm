@@ -2559,8 +2559,7 @@ static void LGLogAppLibraryCategory(UIView *card, NSString *status) {
           status, (unsigned long long)LGLiveRendererVersion);
 }
 
-static __weak UIView *LGAppLibraryFilterProbeCard;
-static NSArray *LGAppLibraryFilterProbeOriginal;
+static char LGAppLibraryNativeFiltersKey;
 
 static void LGSetAppLibraryCardFilters(UIView *card, NSArray *filters) {
     [CATransaction begin];
@@ -2569,40 +2568,28 @@ static void LGSetAppLibraryCardFilters(UIView *card, NSArray *filters) {
     [CATransaction commit];
 }
 
-static void LGRestoreAppLibraryFilterProbe(UIView *card) {
-    if (LGAppLibraryFilterProbeCard != card) return;
+static void LGRestoreAppLibraryCardFilters(UIView *card) {
+    NSArray *nativeFilters = objc_getAssociatedObject(card, &LGAppLibraryNativeFiltersKey);
+    if (!nativeFilters) return;
+
     if (card.layer.filters.count == 0) {
-        LGSetAppLibraryCardFilters(card, LGAppLibraryFilterProbeOriginal);
+        LGSetAppLibraryCardFilters(card, nativeFilters);
     }
-    LGAppLibraryFilterProbeCard = nil;
-    LGAppLibraryFilterProbeOriginal = nil;
+    objc_setAssociatedObject(card, &LGAppLibraryNativeFiltersKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
 }
 
-static void LGUpdateAppLibraryFilterProbe(UIView *card) {
-    CGRect visible = LGVisibleMaterialRect(card);
-    if (CGRectIsNull(visible)) {
-        LGRestoreAppLibraryFilterProbe(card);
-        return;
-    }
-
-    UIView *selectedCard = LGAppLibraryFilterProbeCard;
-    if (selectedCard && selectedCard != card) return;
-
+static void LGSuppressAppLibraryCardFilter(UIView *card) {
     NSArray *filters = card.layer.filters;
-    if (filters.count != 1) {
-        if (filters.count > 1) LGRestoreAppLibraryFilterProbe(card);
+    if (filters.count == 0) return;
+
+    if (filters.count != 1 || ![filters.firstObject isKindOfClass:NSClassFromString(@"CAFilter")]) {
+        // SpringBoard supplied a different configuration. Leave it in place.
+        LGRestoreAppLibraryCardFilters(card);
         return;
     }
 
-    LGAppLibraryFilterProbeCard = card;
-    LGAppLibraryFilterProbeOriginal = [filters copy];
+    objc_setAssociatedObject(card, &LGAppLibraryNativeFiltersKey, filters, OBJC_ASSOCIATION_COPY_NONATOMIC);
     LGSetAppLibraryCardFilters(card, nil);
-    if (!selectedCard) {
-        os_log(OS_LOG_DEFAULT,
-               "[LiquidGlass16] App Library filter probe x=%.0f y=%.0f removed=%{public}@ remaining=%lu",
-               CGRectGetMinX(visible), CGRectGetMinY(visible),
-               NSStringFromClass([filters.firstObject class]), (unsigned long)card.layer.filters.count);
-    }
 }
 
 %hook SBHLibraryCategoryPodBackgroundView
@@ -2614,7 +2601,7 @@ static void LGUpdateAppLibraryFilterProbe(UIView *card) {
         if (self.window) {
             LGLogAppLibraryCategory(self, enabled ? @"card hidden or empty" : @"category glass disabled");
         }
-        LGRestoreAppLibraryFilterProbe(self);
+        LGRestoreAppLibraryCardFilters(self);
         LGDetachSharedFolderMaterial(self);
         LGRemoveFolderGlass(self);
         return;
@@ -2628,9 +2615,9 @@ static void LGUpdateAppLibraryFilterProbe(UIView *card) {
         LGRemoveLiveBackdrop(objc_getAssociatedObject(self, &LGMaterialLayerKey));
         LGRemoveMaterial(self);
         objc_setAssociatedObject(self, &LGMaterialWallpaperKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        LGUpdateAppLibraryFilterProbe(self);
+        LGSuppressAppLibraryCardFilter(self);
     } else {
-        LGRestoreAppLibraryFilterProbe(self);
+        LGRestoreAppLibraryCardFilters(self);
         LGLogAppLibraryCategory(self, [NSString stringWithFormat:@"fallback path: %@", failure]);
         LGRemoveFolderGlass(self);
         LGStyleWallpaperMaterial(self, self, radius, YES, LGHostIdentifierAppLibrary,
@@ -2647,7 +2634,7 @@ static void LGUpdateAppLibraryFilterProbe(UIView *card) {
         });
         [self setNeedsLayout];
     } else {
-        LGRestoreAppLibraryFilterProbe(self);
+        LGRestoreAppLibraryCardFilters(self);
         LGDetachSharedFolderMaterial(self);
         LGRemoveFolderGlass(self);
         LGSurfaceGlassShouldApply(self, NO);
