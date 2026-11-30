@@ -2595,7 +2595,7 @@ static void LGSuppressAppLibraryCardFilter(UIView *card) {
 static __weak UIView *LGAppLibraryFillProbeCard;
 static UIColor *LGAppLibraryFillProbeOriginal;
 static UIColor *LGAppLibraryFillProbeApplied;
-static const CGFloat LGAppLibraryFillProbeOpacity = 0.25;
+static const CGFloat LGAppLibraryFillProbeOpacity = 0.50;
 
 static void LGRestoreAppLibraryFillProbe(UIView *card) {
     if (LGAppLibraryFillProbeCard != card) return;
