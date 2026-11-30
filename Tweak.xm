@@ -2702,9 +2702,12 @@ static __weak UIView *LGAppLibraryEdgeTestCard;
                                    CGRectGetHeight(rect) / CGRectGetHeight(bounds));
         [material setWallpaperCoreImage:self.image contentsRect:sample];
 
-        CGFloat firstRowY = CGRectGetMinY(bounds) + CGRectGetHeight(bounds) * 0.172;
+        // The left card in the third row overlaps the wallpaper's yellow-green boundary.
+        CGFloat testCardX = CGRectGetMinX(bounds) + CGRectGetWidth(bounds) * 0.06;
+        CGFloat testCardY = CGRectGetMinY(bounds) + CGRectGetHeight(bounds) * 0.64;
         if (LGLiveRendererVersion >= LGRendererAppLibraryEdgeTestVersion && !LGAppLibraryEdgeTestCard &&
-            CGRectGetMidX(rect) < CGRectGetMidX(bounds) && fabs(CGRectGetMinY(rect) - firstRowY) < 20.0 &&
+            fabs(CGRectGetMinX(rect) - testCardX) < 12.0 &&
+            fabs(CGRectGetMinY(rect) - testCardY) < 20.0 &&
             !CGRectIsNull(LGVisibleMaterialRect(card))) {
             LGAppLibraryEdgeTestCard = card;
             [card setNeedsLayout];
