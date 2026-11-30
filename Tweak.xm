@@ -2833,8 +2833,10 @@ static void LGDetachAppLibrarySearchGlass(UIView *search) {
 }
 
 static void LGResetAppLibrarySearchTransition(UIView *search) {
+    BOOL wasResizing = objc_getAssociatedObject(search, &LGAppLibrarySearchTransitionKey) != nil;
     objc_setAssociatedObject(search, &LGAppLibrarySearchTransitionKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(search, &LGAppLibrarySearchWidthKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (wasResizing) [search setNeedsDisplay];
 }
 
 static BOOL LGAppLibrarySearchIsResizing(UIView *search, UIView *background) {
@@ -2854,6 +2856,7 @@ static BOOL LGAppLibrarySearchIsResizing(UIView *search, UIView *background) {
 
     NSObject *token = [NSObject new];
     objc_setAssociatedObject(search, &LGAppLibrarySearchTransitionKey, token, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (!pending) [search setNeedsDisplay];
     NSTimeInterval delay = MAX(LGAppLibrarySearchResizeDelay, UIView.inheritedAnimationDuration);
     __weak UIView *weakSearch = search;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
@@ -2861,6 +2864,7 @@ static BOOL LGAppLibrarySearchIsResizing(UIView *search, UIView *background) {
         if (!field || objc_getAssociatedObject(field, &LGAppLibrarySearchTransitionKey) != token) return;
         objc_setAssociatedObject(field, &LGAppLibrarySearchTransitionKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [field setNeedsLayout];
+        [field setNeedsDisplay];
     });
     return YES;
 }
@@ -2916,6 +2920,25 @@ static BOOL LGAppLibrarySearchIsResizing(UIView *search, UIView *background) {
         LGSurfaceGlassShouldApply(self, NO);
     }
 }
+
+%end
+
+%group AppLibraryPlaceholderDrawing
+
+%hook SBHSearchTextField
+
+- (void)drawPlaceholderInRect:(CGRect)rect {
+    if (!objc_getAssociatedObject(self, &LGAppLibrarySearchTransitionKey)) {
+        %orig;
+    } else {
+        static dispatch_once_t firstHiddenPlaceholder;
+        dispatch_once(&firstHiddenPlaceholder, ^{
+            os_log(OS_LOG_DEFAULT, "[LiquidGlass16] App Library search placeholder drawing skipped during resize");
+        });
+    }
+}
+
+%end
 
 %end
 
@@ -3378,6 +3401,11 @@ static void LGReadLiveRendererStatus(int token) {
             [LGGlassViews.allObjects makeObjectsPerformSelector:@selector(setNeedsLayout)];
         }];
         %init;
+        Class searchFieldClass = NSClassFromString(@"SBHSearchTextField");
+        if ([searchFieldClass isSubclassOfClass:UITextField.class] &&
+            class_getInstanceMethod(searchFieldClass, @selector(drawPlaceholderInRect:))) {
+            %init(AppLibraryPlaceholderDrawing);
+        }
         Class controlCenterClass = NSClassFromString(@"SBControlCenterController");
         Method controlCenterProgress = class_getInstanceMethod(controlCenterClass,
             @selector(controlCenterViewController:significantPresentationProgressChange:));
