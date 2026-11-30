@@ -2665,18 +2665,6 @@ static void LGReduceAppLibraryCardFill(UIView *card) {
         return;
     }
 
-    // Match the upper-left slot at the resting scroll position on the test phone.
-    if (!LGAppLibraryComparisonCard) {
-        CGRect rect = LGVisibleMaterialRect(card);
-        CGRect screen = card.window.bounds;
-        if (!CGRectIsNull(rect) && CGRectGetMidX(rect) < CGRectGetMidX(screen) &&
-            fabs(CGRectGetMinY(rect) - CGRectGetMinY(screen) - CGRectGetHeight(screen) * 0.172) < 12.0) {
-            LGAppLibraryComparisonCard = card;
-            os_log(OS_LOG_DEFAULT, "[LiquidGlass16] App Library live fill comparison x=%.0f y=%.0f",
-                   CGRectGetMinX(rect), CGRectGetMinY(rect));
-        }
-    }
-
     UIColor *applied = objc_getAssociatedObject(card, &LGAppLibraryAppliedFillKey);
     BOOL alreadyApplied = applied && CGColorEqualToColor(fill, applied.CGColor);
     BOOL comparison = LGAppLibraryComparisonCard == card;
@@ -2740,6 +2728,10 @@ static void LGReduceAppLibraryCardFill(UIView *card) {
     if (!self.image || CGRectIsEmpty(bounds)) return;
 
     CALayer *windowLayer = window.layer.presentationLayer ?: window.layer;
+    UIView *comparisonCandidate = nil;
+    CGRect comparisonRect = CGRectZero;
+    CGFloat firstRowY = CGRectGetMinY(bounds) + CGRectGetHeight(bounds) * 0.172;
+    CGFloat closestDistance = 20.0;
     for (UIView *card in cards) {
         if (card.window != window || card.hidden) continue;
         LGGlassView *material = objc_getAssociatedObject(card, &SharedFolderMaterialKey);
@@ -2755,6 +2747,24 @@ static void LGReduceAppLibraryCardFill(UIView *card) {
                                    CGRectGetWidth(rect) / CGRectGetWidth(bounds),
                                    CGRectGetHeight(rect) / CGRectGetHeight(bounds));
         [material setWallpaperCoreImage:self.image contentsRect:sample];
+
+        if (!LGAppLibraryComparisonCard && CGRectGetMidX(rect) < CGRectGetMidX(bounds) &&
+            !CGRectIsNull(LGVisibleMaterialRect(card)) &&
+            objc_getAssociatedObject(card, &LGAppLibraryAppliedFillKey)) {
+            CGFloat distance = fabs(CGRectGetMinY(rect) - firstRowY);
+            if (distance < closestDistance) {
+                comparisonCandidate = card;
+                comparisonRect = rect;
+                closestDistance = distance;
+            }
+        }
+    }
+
+    if (comparisonCandidate) {
+        LGAppLibraryComparisonCard = comparisonCandidate;
+        LGReduceAppLibraryCardFill(comparisonCandidate);
+        os_log(OS_LOG_DEFAULT, "[LiquidGlass16] App Library live fill comparison x=%.0f y=%.0f",
+               CGRectGetMinX(comparisonRect), CGRectGetMinY(comparisonRect));
     }
 }
 @end
