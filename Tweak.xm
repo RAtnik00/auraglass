@@ -1938,8 +1938,7 @@ static void LGDetachSharedFolderMaterial(UIView *panel) {
 
 static BOOL LGApplySharedFolderMaterial(UIView *panel, CGFloat radius, CGFloat level,
                                         LGFolderSurface surface, BOOL capturesWallpaper = YES,
-                                        NSString **failure = nullptr,
-                                        enum LGHostIdentifier panelHost = LGHostIdentifierOpenFolder) {
+                                        NSString **failure = nullptr) {
     BOOL preview = surface == LGFolderSurfacePreview;
     NSString *reason = nil;
     if (level <= 0.0) {
@@ -1974,7 +1973,7 @@ static BOOL LGApplySharedFolderMaterial(UIView *panel, CGFloat radius, CGFloat l
     CALayer *host = overlay.superlayer;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    enum LGHostIdentifier identifier = preview ? LGHostIdentifierFolderIcon : panelHost;
+    enum LGHostIdentifier identifier = preview ? LGHostIdentifierFolderIcon : LGHostIdentifierOpenFolder;
     BOOL live = LGUpdateLiveBackdrop(host, overlay, panel.traitCollection,
                                      identifier, host.cornerRadius,
                                      kCACornerCurveContinuous, 1.0);
@@ -2705,13 +2704,13 @@ static __weak UIView *LGAppLibraryEdgeTestCard;
         // The left card in the third row overlaps the wallpaper's yellow-green boundary.
         CGFloat testCardX = CGRectGetMinX(bounds) + CGRectGetWidth(bounds) * 0.06;
         CGFloat testCardY = CGRectGetMinY(bounds) + CGRectGetHeight(bounds) * 0.64;
-        if (LGLiveRendererVersion >= LGRendererAppLibraryEdgeTestVersion && !LGAppLibraryEdgeTestCard &&
+        if (!LGAppLibraryEdgeTestCard &&
             fabs(CGRectGetMinX(rect) - testCardX) < 12.0 &&
             fabs(CGRectGetMinY(rect) - testCardY) < 20.0 &&
             !CGRectIsNull(LGVisibleMaterialRect(card))) {
             LGAppLibraryEdgeTestCard = card;
-            [card setNeedsLayout];
-            os_log(OS_LOG_DEFAULT, "[LiquidGlass16] App Library refraction test card x=%.0f y=%.0f",
+            material.widerWallpaperCoreRim = YES;
+            os_log(OS_LOG_DEFAULT, "[LiquidGlass16] App Library wider wallpaper rim card x=%.0f y=%.0f",
                    CGRectGetMinX(rect), CGRectGetMinY(rect));
         }
     }
@@ -2724,7 +2723,11 @@ static char LGAppLibraryWallpaperOwnerKey;
 static void LGStopAppLibraryWallpaper(UIView *card) {
     LGAppLibraryWallpaper *wallpaper = objc_getAssociatedObject(card, &LGAppLibraryWallpaperOwnerKey);
     if (!wallpaper) return;
-    if (LGAppLibraryEdgeTestCard == card) LGAppLibraryEdgeTestCard = nil;
+    if (LGAppLibraryEdgeTestCard == card) {
+        LGGlassView *material = objc_getAssociatedObject(card, &SharedFolderMaterialKey);
+        material.widerWallpaperCoreRim = NO;
+        LGAppLibraryEdgeTestCard = nil;
+    }
     [wallpaper.cards removeObject:card];
     objc_setAssociatedObject(card, &LGAppLibraryWallpaperOwnerKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
@@ -2771,16 +2774,8 @@ static void LGTrackAppLibraryWallpaper(UIView *card) {
     CGFloat radius = self.layer.cornerRadius ?: LGAppLibraryCategoryFallbackRadius;
     NSString *failure = nil;
     // The category scrolls over a stationary backdrop.
-    enum LGHostIdentifier host = LGAppLibraryEdgeTestCard == self
-        ? LGHostIdentifierAppLibraryEdgeTest : LGHostIdentifierOpenFolder;
-    BOOL live = LGApplySharedFolderMaterial(self, radius, LGCurrentGlassLevel, LGFolderSurfacePanel, NO, &failure, host);
-    if (!live && host == LGHostIdentifierAppLibraryEdgeTest) {
-        live = LGApplySharedFolderMaterial(self, radius, LGCurrentGlassLevel, LGFolderSurfacePanel, NO, &failure);
-        host = LGHostIdentifierOpenFolder;
-    }
-    if (live) {
-        LGLogAppLibraryCategory(self, host == LGHostIdentifierAppLibraryEdgeTest
-            ? @"stronger edge refraction attached" : @"folder material selected, live backdrop attached");
+    if (LGApplySharedFolderMaterial(self, radius, LGCurrentGlassLevel, LGFolderSurfacePanel, NO, &failure)) {
+        LGLogAppLibraryCategory(self, @"folder material selected, live backdrop attached");
         // This view sits behind the category's miniature icons.
         LGRemoveLiveBackdrop(objc_getAssociatedObject(self, &LGMaterialLayerKey));
         LGRemoveMaterial(self);

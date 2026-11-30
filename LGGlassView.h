@@ -8,6 +8,7 @@
 @property (nonatomic, readonly, nonnull) CALayer *opticalOverlayAnchor;
 - (void)setLiveRefractionActive:(BOOL)active;
 @property (nonatomic) BOOL compactWallpaperCore;
+@property (nonatomic) BOOL widerWallpaperCoreRim;
 - (void)setWallpaperCoreImage:(nullable UIImage *)image;
 - (void)setWallpaperCoreImage:(nonnull UIImage *)image contentsRect:(CGRect)rect;
 - (void)updateRimWidth:(CGFloat)width;
