@@ -2600,7 +2600,29 @@ static char LGAppLibraryAppliedFillKey;
 static const CGFloat LGAppLibraryNativeFillOpacity = 0.50;
 static const CGFloat LGAppLibraryComparisonFillOpacity = 0.25;
 static __weak UIView *LGAppLibraryComparisonCard;
+static char LGAppLibraryComparisonBadgeKey;
 
+static void LGShowAppLibraryComparisonBadge(UIView *card) {
+    UILabel *badge = objc_getAssociatedObject(card, &LGAppLibraryComparisonBadgeKey);
+    if (!badge) {
+        badge = [UILabel new];
+        badge.text = @"25%";
+        badge.font = [UIFont boldSystemFontOfSize:10.0];
+        badge.textColor = UIColor.whiteColor;
+        badge.textAlignment = NSTextAlignmentCenter;
+        badge.backgroundColor = UIColor.blackColor;
+        badge.layer.cornerRadius = 6.0;
+        badge.layer.zPosition = 100.0;
+        badge.clipsToBounds = YES;
+        badge.userInteractionEnabled = NO;
+        badge.isAccessibilityElement = NO;
+        [card addSubview:badge];
+        objc_setAssociatedObject(card, &LGAppLibraryComparisonBadgeKey, badge, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+
+    badge.frame = CGRectMake(CGRectGetMidX(card.bounds) - 16.0,
+                             CGRectGetMaxY(card.bounds) - 16.0, 32.0, 13.0);
+}
 
 static void LGSetAppLibraryCardFill(CALayer *layer, CGColorRef fill) {
     [CATransaction begin];
@@ -2610,6 +2632,12 @@ static void LGSetAppLibraryCardFill(CALayer *layer, CGColorRef fill) {
 }
 
 static void LGRestoreAppLibraryCardFill(UIView *card) {
+    if (LGAppLibraryComparisonCard == card) {
+        UILabel *badge = objc_getAssociatedObject(card, &LGAppLibraryComparisonBadgeKey);
+        [badge removeFromSuperview];
+        objc_setAssociatedObject(card, &LGAppLibraryComparisonBadgeKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        LGAppLibraryComparisonCard = nil;
+    }
     UIColor *applied = objc_getAssociatedObject(card, &LGAppLibraryAppliedFillKey);
     if (!applied) return;
 
@@ -2625,10 +2653,16 @@ static void LGRestoreAppLibraryCardFill(UIView *card) {
 static void LGReduceAppLibraryCardFill(UIView *card) {
     CALayer *layer = card.layer;
     CGColorRef fill = layer.backgroundColor;
-    if (!fill || CGColorGetAlpha(fill) <= 0.0) return;
+    if (!fill || CGColorGetAlpha(fill) <= 0.0) {
+        LGRestoreAppLibraryCardFill(card);
+        return;
+    }
 
     UIColor *applied = objc_getAssociatedObject(card, &LGAppLibraryAppliedFillKey);
-    if (applied && CGColorEqualToColor(fill, applied.CGColor)) return;
+    if (applied && CGColorEqualToColor(fill, applied.CGColor)) {
+        if (LGAppLibraryComparisonCard == card) LGShowAppLibraryComparisonBadge(card);
+        return;
+    }
 
     UIColor *original = [UIColor colorWithCGColor:fill];
     if (!LGAppLibraryComparisonCard) {
@@ -2645,6 +2679,7 @@ static void LGReduceAppLibraryCardFill(UIView *card) {
     objc_setAssociatedObject(card, &LGAppLibraryOriginalFillKey, original, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(card, &LGAppLibraryAppliedFillKey, applied, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     LGSetAppLibraryCardFill(layer, applied.CGColor);
+    if (LGAppLibraryComparisonCard == card) LGShowAppLibraryComparisonBadge(card);
 }
 
 %hook SBHLibraryCategoryPodBackgroundView
