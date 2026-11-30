@@ -2598,6 +2598,9 @@ static void LGSuppressAppLibraryCardFilter(UIView *card) {
 static char LGAppLibraryOriginalFillKey;
 static char LGAppLibraryAppliedFillKey;
 static const CGFloat LGAppLibraryNativeFillOpacity = 0.50;
+static const CGFloat LGAppLibraryComparisonFillOpacity = 0.25;
+static __weak UIView *LGAppLibraryComparisonCard;
+
 
 static void LGSetAppLibraryCardFill(CALayer *layer, CGColorRef fill) {
     [CATransaction begin];
@@ -2628,7 +2631,17 @@ static void LGReduceAppLibraryCardFill(UIView *card) {
     if (applied && CGColorEqualToColor(fill, applied.CGColor)) return;
 
     UIColor *original = [UIColor colorWithCGColor:fill];
-    applied = [original colorWithAlphaComponent:CGColorGetAlpha(fill) * LGAppLibraryNativeFillOpacity];
+    if (!LGAppLibraryComparisonCard) {
+        CGRect rect = LGVisibleMaterialRect(card);
+        if (!CGRectIsNull(rect)) {
+            LGAppLibraryComparisonCard = card;
+            os_log(OS_LOG_DEFAULT, "[LiquidGlass16] App Library live fill comparison x=%.0f y=%.0f",
+                   CGRectGetMinX(rect), CGRectGetMinY(rect));
+        }
+    }
+    CGFloat opacity = LGAppLibraryComparisonCard == card
+        ? LGAppLibraryComparisonFillOpacity : LGAppLibraryNativeFillOpacity;
+    applied = [original colorWithAlphaComponent:CGColorGetAlpha(fill) * opacity];
     objc_setAssociatedObject(card, &LGAppLibraryOriginalFillKey, original, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(card, &LGAppLibraryAppliedFillKey, applied, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     LGSetAppLibraryCardFill(layer, applied.CGColor);
