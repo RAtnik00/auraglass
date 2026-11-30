@@ -2538,145 +2538,30 @@ static BOOL LGSurfaceGlassShouldApply(UIView *owner, BOOL enabled) {
 
 %end
 
-static char LGAppLibraryCategoryGlassKey;
 static const CGFloat LGAppLibraryCategoryFallbackRadius = 20.0;
-static const CGFloat LGAppLibraryCategoryRimWidth = 0.65;
-static const CGFloat LGAppLibraryCategoryRimIntensity = 0.72;
-
-static void LGDetachAppLibraryCategoryGlass(UIView *background) {
-    LGGlassView *material = objc_getAssociatedObject(background, &LGAppLibraryCategoryGlassKey);
-    LGRemoveLiveBackdrop(material.opticalOverlayAnchor.superlayer);
-    [material removeFromSuperview];
-}
-
-static NSString *LGApplyAppLibraryCategoryGlass(UIView *background, CGFloat radius) {
-    CGFloat level = LGCurrentGlassLevel;
-    NSString *failure = nil;
-    if (!background.window || background.hidden || CGRectIsEmpty(background.bounds)) {
-        failure = @"Карточка скрыта";
-    } else if (level <= 0.0) {
-        failure = @"Интенсивность равна нулю";
-    } else if (UIAccessibilityIsReduceTransparencyEnabled()) {
-        failure = @"Прозрачность понижена";
-    } else if (LGLiveRendererVersion < LGRendererSystemHostsVersion) {
-        failure = @"Рендерер недоступен";
-    }
-    if (failure) {
-        LGDetachAppLibraryCategoryGlass(background);
-        return failure;
-    }
-
-    LGGlassView *material = objc_getAssociatedObject(background, &LGAppLibraryCategoryGlassKey);
-    if (!material) {
-        material = [[LGGlassView alloc] initWithFrame:background.bounds];
-        [material updateRimWidth:LGAppLibraryCategoryRimWidth];
-        [material updateRimIntensity:LGAppLibraryCategoryRimIntensity];
-        objc_setAssociatedObject(background, &LGAppLibraryCategoryGlassKey, material,
-                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    material.frame = background.bounds;
-    material.alpha = level;
-    [material updateCornerRadius:radius];
-    [material layoutIfNeeded];
-
-    CALayer *overlay = material.opticalOverlayAnchor;
-    CALayer *host = overlay.superlayer;
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    BOOL live = LGUpdateLiveBackdrop(host, overlay, background.traitCollection,
-                                     LGHostIdentifierAppLibrary, host.cornerRadius,
-                                     kCACornerCurveContinuous, 1.0);
-    if (live) {
-        LGRemoveLiveBackdrop(objc_getAssociatedObject(background, &LGMaterialLayerKey));
-        LGRemoveMaterial(background);
-        objc_setAssociatedObject(background, &LGMaterialWallpaperKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        [material setLiveRefractionActive:YES];
-        if (material.superview != background) {
-            // SpringBoard keeps the application miniatures outside this background view.
-            [background addSubview:material];
-        }
-    } else {
-        LGDetachAppLibraryCategoryGlass(background);
-    }
-    [CATransaction commit];
-    return live ? nil : @"Фильтр не подключён";
-}
-
-static __weak UIView *LGAppLibraryDiagnosticCard;
-static UIView *LGAppLibraryDiagnosticOverlay;
-static UILabel *LGAppLibraryDiagnosticLabel;
-
-static void LGClearAppLibraryDiagnostic(UIView *background) {
-    if (LGAppLibraryDiagnosticCard != background) return;
-    [LGAppLibraryDiagnosticOverlay removeFromSuperview];
-    LGAppLibraryDiagnosticOverlay = nil;
-    LGAppLibraryDiagnosticLabel = nil;
-    LGAppLibraryDiagnosticCard = nil;
-}
-
-static void LGShowAppLibraryDiagnostic(UIView *background, CGFloat radius, NSString *failure) {
-    UIView *container = background.superview;
-    if (!container || background.hidden || CGRectIsNull(LGVisibleMaterialRect(background))) {
-        LGClearAppLibraryDiagnostic(background);
-        return;
-    }
-
-    UIView *previous = LGAppLibraryDiagnosticCard;
-    if (previous != background) {
-        if (previous && !previous.hidden && !CGRectIsNull(LGVisibleMaterialRect(previous))) return;
-        LGClearAppLibraryDiagnostic(previous);
-        LGAppLibraryDiagnosticCard = background;
-    }
-
-    if (!LGAppLibraryDiagnosticOverlay) {
-        UIView *overlay = [UIView new];
-        overlay.userInteractionEnabled = NO;
-        overlay.accessibilityElementsHidden = YES;
-        overlay.layer.zPosition = 100.0;
-        overlay.layer.cornerCurve = kCACornerCurveContinuous;
-        overlay.layer.borderWidth = 2.0;
-        LGAppLibraryDiagnosticOverlay = overlay;
-
-        UILabel *label = [UILabel new];
-        label.textAlignment = NSTextAlignmentCenter;
-        label.font = [UIFont systemFontOfSize:10.0 weight:UIFontWeightSemibold];
-        label.textColor = UIColor.whiteColor;
-        label.backgroundColor = [UIColor.blackColor colorWithAlphaComponent:0.90];
-        label.layer.cornerRadius = 6.0;
-        label.clipsToBounds = YES;
-        [overlay addSubview:label];
-        LGAppLibraryDiagnosticLabel = label;
-    }
-
-    UIView *overlay = LGAppLibraryDiagnosticOverlay;
-    if (overlay.superview != container) [container addSubview:overlay];
-    overlay.frame = [background convertRect:background.bounds toView:container];
-    overlay.layer.cornerRadius = radius;
-    overlay.layer.borderColor = (failure ? UIColor.systemOrangeColor : UIColor.systemGreenColor).CGColor;
-
-    UILabel *label = LGAppLibraryDiagnosticLabel;
-    label.text = failure ?: @"Живой фильтр подключён";
-    CGFloat width = MAX(0.0, CGRectGetWidth(overlay.bounds) - 12.0);
-    label.frame = CGRectMake(6.0, CGRectGetHeight(overlay.bounds) - 24.0, width, 18.0);
-}
 
 %hook SBHLibraryCategoryPodBackgroundView
 
 - (void)layoutSubviews {
     %orig;
-    if (!LGSurfaceGlassShouldApply(self, LGLibraryCategoriesGlassEnabled)) {
-        LGClearAppLibraryDiagnostic(self);
-        LGDetachAppLibraryCategoryGlass(self);
+    if (!LGSurfaceGlassShouldApply(self, LGLibraryCategoriesGlassEnabled) ||
+        !self.window || self.hidden || CGRectIsEmpty(self.bounds)) {
+        LGDetachSharedFolderMaterial(self);
+        LGRemoveFolderGlass(self);
         return;
     }
 
     CGFloat radius = self.layer.cornerRadius ?: LGAppLibraryCategoryFallbackRadius;
-    NSString *failure = LGApplyAppLibraryCategoryGlass(self, radius);
-    if (failure) {
+    if (LGApplySharedFolderMaterial(self, radius, LGCurrentGlassLevel, LGFolderSurfacePanel)) {
+        // This view sits behind the category's miniature icons.
+        LGRemoveLiveBackdrop(objc_getAssociatedObject(self, &LGMaterialLayerKey));
+        LGRemoveMaterial(self);
+        objc_setAssociatedObject(self, &LGMaterialWallpaperKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    } else {
+        LGRemoveFolderGlass(self);
         LGStyleWallpaperMaterial(self, self, radius, YES, LGHostIdentifierAppLibrary,
                                  0.68, LGCurrentGlassLevel > 0.0);
     }
-    LGShowAppLibraryDiagnostic(self, radius, failure);
 }
 
 - (void)didMoveToWindow {
@@ -2684,8 +2569,8 @@ static void LGShowAppLibraryDiagnostic(UIView *background, CGFloat radius, NSStr
     if (self.window) {
         [self setNeedsLayout];
     } else {
-        LGClearAppLibraryDiagnostic(self);
-        LGDetachAppLibraryCategoryGlass(self);
+        LGDetachSharedFolderMaterial(self);
+        LGRemoveFolderGlass(self);
         LGSurfaceGlassShouldApply(self, NO);
     }
 }
