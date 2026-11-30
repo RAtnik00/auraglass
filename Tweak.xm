@@ -2816,6 +2816,10 @@ static void LGTrackAppLibraryWallpaper(UIView *card) {
 }
 
 static char LGAppLibrarySearchBackgroundKey;
+static char LGAppLibrarySearchWidthKey;
+static char LGAppLibrarySearchTransitionKey;
+static const NSTimeInterval LGAppLibrarySearchResizeDelay = 0.32;
+static const CGFloat LGAppLibrarySearchWidthTolerance = 0.5;
 
 static void LGDetachAppLibrarySearchGlass(UIView *search) {
     UIView *background = objc_getAssociatedObject(search, &LGAppLibrarySearchBackgroundKey);
@@ -2828,18 +2832,57 @@ static void LGDetachAppLibrarySearchGlass(UIView *search) {
     objc_setAssociatedObject(search, &LGAppLibrarySearchBackgroundKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
+static void LGResetAppLibrarySearchTransition(UIView *search) {
+    objc_setAssociatedObject(search, &LGAppLibrarySearchTransitionKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(search, &LGAppLibrarySearchWidthKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+static BOOL LGAppLibrarySearchIsResizing(UIView *search, UIView *background) {
+    CGFloat width = CGRectGetWidth(background.bounds);
+    if (width <= 0.0) return NO;
+
+    NSNumber *previousWidth = objc_getAssociatedObject(search, &LGAppLibrarySearchWidthKey);
+    BOOL widthChanged = previousWidth && fabs(previousWidth.doubleValue - width) > LGAppLibrarySearchWidthTolerance;
+    if (!previousWidth || widthChanged) {
+        objc_setAssociatedObject(search, &LGAppLibrarySearchWidthKey, @(width), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    CALayer *presentation = background.layer.presentationLayer;
+    BOOL presentationDiffers = presentation &&
+        fabs(CGRectGetWidth(presentation.bounds) - width) > LGAppLibrarySearchWidthTolerance;
+    id pending = objc_getAssociatedObject(search, &LGAppLibrarySearchTransitionKey);
+    if (!widthChanged && (pending || !presentationDiffers)) return pending != nil;
+
+    NSObject *token = [NSObject new];
+    objc_setAssociatedObject(search, &LGAppLibrarySearchTransitionKey, token, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    NSTimeInterval delay = MAX(LGAppLibrarySearchResizeDelay, UIView.inheritedAnimationDuration);
+    __weak UIView *weakSearch = search;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        UIView *field = weakSearch;
+        if (!field || objc_getAssociatedObject(field, &LGAppLibrarySearchTransitionKey) != token) return;
+        objc_setAssociatedObject(field, &LGAppLibrarySearchTransitionKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [field setNeedsLayout];
+    });
+    return YES;
+}
+
 %hook SBHSearchTextField
 
 - (void)layoutSubviews {
     %orig;
     if (!LGSurfaceGlassShouldApply(self, LGLibrarySearchGlassEnabled) || !self.window) {
         LGDetachAppLibrarySearchGlass(self);
+        LGResetAppLibrarySearchTransition(self);
         return;
     }
 
     UIView *background = LGViewFromIvar(self, "_backgroundView");
     if (objc_getAssociatedObject(self, &LGAppLibrarySearchBackgroundKey) != background) {
         LGDetachAppLibrarySearchGlass(self);
+    }
+    if (LGAppLibrarySearchIsResizing(self, background)) {
+        LGDetachAppLibrarySearchGlass(self);
+        LGSurfaceGlassShouldApply(self, NO);
+        return;
     }
     CGFloat halfHeight = CGRectGetHeight(background.bounds) * 0.5;
     CGFloat nativeRadius = background.layer.cornerRadius ?: self.layer.cornerRadius;
@@ -2869,6 +2912,7 @@ static void LGDetachAppLibrarySearchGlass(UIView *search) {
         [self setNeedsLayout];
     } else {
         LGDetachAppLibrarySearchGlass(self);
+        LGResetAppLibrarySearchTransition(self);
         LGSurfaceGlassShouldApply(self, NO);
     }
 }
