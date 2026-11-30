@@ -1101,6 +1101,9 @@ static void ourCustomRender13(void *self, void *filter, void *layer, void *ctx,
         ? *(uint32_t *)((uint8_t *)filter + g_filterAtomOffset) : 0;
     bool darkTint = false;
     const LGHostParams *hp = lgHostParamsForAtom(ftype, &darkTint);
+    const bool appLibraryEdgeTest = !strcmp(hp->prefPrefix, kLGHostRegistry[LGHostIdentifierAppLibraryEdgeTest].preferencePrefix);
+    if (appLibraryEdgeTest) hp = &g_hostParams[LGHostIdentifierOpenFolder];
+
     float shortestF = fminf((float)w, (float)h);
 
     auto radiusIt = g_radiusRoutes.find(ftype);
@@ -1111,7 +1114,8 @@ static void ourCustomRender13(void *self, void *filter, void *layer, void *ctx,
         ? kCoverSheetMaxBezelPx : kMaxBezelPx;
     lu.bezelWidth      = fminf(hp->bezelRatio * shortestF, maxBezel);
     lu.glassThickness     = hp->glassThickness;
-    lu.refractionScale    = hp->refractionScale;
+    const float appLibraryEdgeTestMultiplier = 1.30f;
+    lu.refractionScale    = hp->refractionScale * (appLibraryEdgeTest ? appLibraryEdgeTestMultiplier : 1.0f);
     lu.refractiveIndex    = hp->refractiveIndex;
     lu.dispersionStrength = hp->dispersionStrength;
     lu.fresnelGlareStrength = g_fresnelGlareStrength;

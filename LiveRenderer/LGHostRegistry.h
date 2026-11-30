@@ -57,7 +57,8 @@ static const float LGDockLensDiffusionRadius = 1.4f;
     X(TabBar,         "io.github.ratnik00.liquidglass16.live.tabbar",       "TabBar",        0.50f,          0.50f,                         18.0f, 2.2f, 1.75f, 3.0f, 1.0f,  0.0f, "#FFFFFF1A", "#FFFFFF14") \
     X(TabBarSelection,"io.github.ratnik00.liquidglass16.live.tabbarselect", "TabBarSelection",0.50f,         0.50f,                         18.0f, 2.2f, 1.75f, 0.0f, 1.0f,  0.0f, "#FFFFFF1A", "#FFFFFF14") \
     X(Keyboard,       "io.github.ratnik00.liquidglass16.live.keyboard",     "Keyboard",      0.00f,          (28.0f / 220.0f) * 1.8f,       20.0f, 1.9f, 1.60f, 8.0f, 0.00f,  0.0f, "#FFFFFFCC", "#0000004d") \
-    X(AppIcons,       "io.github.ratnik00.liquidglass16.live.appicons",     "AppIcons",      28.0f / 220.0f, (28.0f / 220.0f) * 1.8f,       18.0f, 2.6f, 1.85f, 1.0f, 1.0f,  0.0f, "#FFFFFF1A", "#00000000")
+    X(AppIcons,       "io.github.ratnik00.liquidglass16.live.appicons",     "AppIcons",      28.0f / 220.0f, (28.0f / 220.0f) * 1.8f,       18.0f, 2.6f, 1.85f, 1.0f, 1.0f,  0.0f, "#FFFFFF1A", "#00000000") \
+    X(AppLibraryEdgeTest, "io.github.ratnik00.liquidglass16.live.applibedge", "AppLibraryEdgeTest", 28.0f / 220.0f, 36.0f / 288.0f, 28.0f, LGFolderRefractionScale, 1.80f, 0.0f, 1.0f, 0.0f, "#FFFFFF08", "#00000000")
 
 enum LGHostIdentifier {
 #define LG_HOST_ENUM(identifier, ...) LGHostIdentifier##identifier,
@@ -77,6 +78,7 @@ static inline bool LGIsLiveSystemHost(enum LGHostIdentifier host) {
         case LGHostIdentifierNotification:
         case LGHostIdentifierControlCenter:
         case LGHostIdentifierAppLibrary:
+        case LGHostIdentifierAppLibraryEdgeTest:
         case LGHostIdentifierAppLibSearch:
         case LGHostIdentifierWidgets:
         case LGHostIdentifierContextMenu:
