@@ -2818,8 +2818,6 @@ static void LGTrackAppLibraryWallpaper(UIView *card) {
 static char LGAppLibrarySearchBackgroundKey;
 static char LGAppLibrarySearchWidthKey;
 static char LGAppLibrarySearchTransitionKey;
-static char LGAppLibrarySearchPlaceholderKey;
-static char LGAppLibrarySearchTransparentPlaceholderKey;
 static const NSTimeInterval LGAppLibrarySearchResizeDelay = 0.32;
 static const CGFloat LGAppLibrarySearchWidthTolerance = 0.5;
 
@@ -2834,37 +2832,7 @@ static void LGDetachAppLibrarySearchGlass(UIView *search) {
     objc_setAssociatedObject(search, &LGAppLibrarySearchBackgroundKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
-static void LGSetAppLibrarySearchPlaceholderHidden(UIView *search, BOOL hidden) {
-    if (![search isKindOfClass:UITextField.class]) return;
-
-    UITextField *field = (UITextField *)search;
-    NSAttributedString *original = objc_getAssociatedObject(field, &LGAppLibrarySearchPlaceholderKey);
-    NSAttributedString *transparent = objc_getAssociatedObject(field, &LGAppLibrarySearchTransparentPlaceholderKey);
-    NSAttributedString *current = field.attributedPlaceholder;
-    BOOL isTransparent = transparent && [current isEqualToAttributedString:transparent];
-
-    if (!hidden) {
-        objc_setAssociatedObject(field, &LGAppLibrarySearchPlaceholderKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        objc_setAssociatedObject(field, &LGAppLibrarySearchTransparentPlaceholderKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        if (isTransparent) field.attributedPlaceholder = original;
-        return;
-    }
-    if (isTransparent) return;
-    if (!current && field.placeholder.length) {
-        current = [[NSAttributedString alloc] initWithString:field.placeholder];
-    }
-    if (!current.length) return;
-
-    NSMutableAttributedString *faded = [current mutableCopy];
-    [faded addAttribute:NSForegroundColorAttributeName value:UIColor.clearColor
-                  range:NSMakeRange(0, faded.length)];
-    objc_setAssociatedObject(field, &LGAppLibrarySearchPlaceholderKey, current, OBJC_ASSOCIATION_COPY_NONATOMIC);
-    objc_setAssociatedObject(field, &LGAppLibrarySearchTransparentPlaceholderKey, faded, OBJC_ASSOCIATION_COPY_NONATOMIC);
-    field.attributedPlaceholder = faded;
-}
-
 static void LGResetAppLibrarySearchTransition(UIView *search) {
-    LGSetAppLibrarySearchPlaceholderHidden(search, NO);
     objc_setAssociatedObject(search, &LGAppLibrarySearchTransitionKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(search, &LGAppLibrarySearchWidthKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
@@ -2911,9 +2879,7 @@ static BOOL LGAppLibrarySearchIsResizing(UIView *search, UIView *background) {
     if (objc_getAssociatedObject(self, &LGAppLibrarySearchBackgroundKey) != background) {
         LGDetachAppLibrarySearchGlass(self);
     }
-    BOOL resizing = LGAppLibrarySearchIsResizing(self, background);
-    LGSetAppLibrarySearchPlaceholderHidden(self, resizing);
-    if (resizing) {
+    if (LGAppLibrarySearchIsResizing(self, background)) {
         LGDetachAppLibrarySearchGlass(self);
         LGSurfaceGlassShouldApply(self, NO);
         return;
