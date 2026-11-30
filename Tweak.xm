@@ -1,3 +1,4 @@
+#import <os/log.h>
 #import "LGGlassView.h"
 #import <CoreMotion/CoreMotion.h>
 #import <UIKit/UIGestureRecognizerSubclass.h>
@@ -2591,6 +2592,10 @@ static void LGLogAppLibraryCategory(UIView *card, NSString *status) {
 - (void)didMoveToWindow {
     %orig;
     if (self.window) {
+        static dispatch_once_t firstCard;
+        dispatch_once(&firstCard, ^{
+            os_log(OS_LOG_DEFAULT, "[LiquidGlass16] App Library probe: first category card entered a window");
+        });
         [self setNeedsLayout];
     } else {
         LGDetachSharedFolderMaterial(self);
@@ -2945,6 +2950,7 @@ static void LGReadLiveRendererStatus(int token) {
 
 %ctor {
     @autoreleasepool {
+        os_log(OS_LOG_DEFAULT, "[LiquidGlass16] App Library probe loaded (built " __DATE__ " " __TIME__ ")");
         CFPreferencesAppSynchronize(LGGlassPreferencesDomain());
         LGCurrentGlassLevel = LGReadGlassPreference(CFSTR("GlassLevel"));
         LGGlassTintAmount = LGReadGlassPreference(CFSTR("GlassTint"));
