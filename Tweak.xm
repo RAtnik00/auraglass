@@ -2559,39 +2559,50 @@ static void LGLogAppLibraryCategory(UIView *card, NSString *status) {
           status, (unsigned long long)LGLiveRendererVersion);
 }
 
-static void LGLogAppLibraryLayer(CALayer *layer, CALayer *glassLayer,
-                                 NSUInteger depth, NSUInteger *remaining) {
-    if (*remaining == 0) return;
-    --*remaining;
+static __weak UIView *LGAppLibraryFilterProbeCard;
+static NSArray *LGAppLibraryFilterProbeOriginal;
 
-    id delegate = layer.delegate;
-    CGColorRef fill = layer.backgroundColor;
-    CGSize size = layer.bounds.size;
-    os_log(OS_LOG_DEFAULT,
-           "[LiquidGlass16] App Library layer probe depth=%lu class=%{public}@ delegate=%{public}@ size=%.0fx%.0f opacity=%.2f fillAlpha=%.2f hidden=%d filters=%lu contents=%d glass=%d",
-           (unsigned long)depth, NSStringFromClass(layer.class),
-           delegate ? NSStringFromClass([delegate class]) : @"none",
-           size.width, size.height, (double)layer.opacity, fill ? CGColorGetAlpha(fill) : 0.0,
-           layer.hidden, (unsigned long)layer.filters.count, layer.contents != nil, layer == glassLayer);
-    if (depth == 3 || layer == glassLayer) return;
-    for (CALayer *child in layer.sublayers) {
-        LGLogAppLibraryLayer(child, glassLayer, depth + 1, remaining);
-        if (*remaining == 0) break;
-    }
+static void LGSetAppLibraryCardFilters(UIView *card, NSArray *filters) {
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    card.layer.filters = filters;
+    [CATransaction commit];
 }
 
-static void LGInspectAppLibraryCategoryLayers(UIView *card) {
-    CGRect visible = LGVisibleMaterialRect(card);
-    if (CGRectIsNull(visible)) return;
+static void LGRestoreAppLibraryFilterProbe(UIView *card) {
+    if (LGAppLibraryFilterProbeCard != card) return;
+    if (card.layer.filters.count == 0) {
+        LGSetAppLibraryCardFilters(card, LGAppLibraryFilterProbeOriginal);
+    }
+    LGAppLibraryFilterProbeCard = nil;
+    LGAppLibraryFilterProbeOriginal = nil;
+}
 
-    static dispatch_once_t firstVisibleCard;
-    dispatch_once(&firstVisibleCard, ^{
-        LGGlassView *material = objc_getAssociatedObject(card, &SharedFolderMaterialKey);
-        os_log(OS_LOG_DEFAULT, "[LiquidGlass16] App Library layer probe card x=%.0f y=%.0f",
-               CGRectGetMinX(visible), CGRectGetMinY(visible));
-        NSUInteger remaining = 20;
-        LGLogAppLibraryLayer(card.layer, material.layer, 0, &remaining);
-    });
+static void LGUpdateAppLibraryFilterProbe(UIView *card) {
+    CGRect visible = LGVisibleMaterialRect(card);
+    if (CGRectIsNull(visible)) {
+        LGRestoreAppLibraryFilterProbe(card);
+        return;
+    }
+
+    UIView *selectedCard = LGAppLibraryFilterProbeCard;
+    if (selectedCard && selectedCard != card) return;
+
+    NSArray *filters = card.layer.filters;
+    if (filters.count != 1) {
+        if (filters.count > 1) LGRestoreAppLibraryFilterProbe(card);
+        return;
+    }
+
+    LGAppLibraryFilterProbeCard = card;
+    LGAppLibraryFilterProbeOriginal = [filters copy];
+    LGSetAppLibraryCardFilters(card, nil);
+    if (!selectedCard) {
+        os_log(OS_LOG_DEFAULT,
+               "[LiquidGlass16] App Library filter probe x=%.0f y=%.0f removed=%{public}@ remaining=%lu",
+               CGRectGetMinX(visible), CGRectGetMinY(visible),
+               NSStringFromClass([filters.firstObject class]), (unsigned long)card.layer.filters.count);
+    }
 }
 
 %hook SBHLibraryCategoryPodBackgroundView
@@ -2603,6 +2614,7 @@ static void LGInspectAppLibraryCategoryLayers(UIView *card) {
         if (self.window) {
             LGLogAppLibraryCategory(self, enabled ? @"card hidden or empty" : @"category glass disabled");
         }
+        LGRestoreAppLibraryFilterProbe(self);
         LGDetachSharedFolderMaterial(self);
         LGRemoveFolderGlass(self);
         return;
@@ -2616,8 +2628,9 @@ static void LGInspectAppLibraryCategoryLayers(UIView *card) {
         LGRemoveLiveBackdrop(objc_getAssociatedObject(self, &LGMaterialLayerKey));
         LGRemoveMaterial(self);
         objc_setAssociatedObject(self, &LGMaterialWallpaperKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        LGInspectAppLibraryCategoryLayers(self);
+        LGUpdateAppLibraryFilterProbe(self);
     } else {
+        LGRestoreAppLibraryFilterProbe(self);
         LGLogAppLibraryCategory(self, [NSString stringWithFormat:@"fallback path: %@", failure]);
         LGRemoveFolderGlass(self);
         LGStyleWallpaperMaterial(self, self, radius, YES, LGHostIdentifierAppLibrary,
@@ -2634,6 +2647,7 @@ static void LGInspectAppLibraryCategoryLayers(UIView *card) {
         });
         [self setNeedsLayout];
     } else {
+        LGRestoreAppLibraryFilterProbe(self);
         LGDetachSharedFolderMaterial(self);
         LGRemoveFolderGlass(self);
         LGSurfaceGlassShouldApply(self, NO);
