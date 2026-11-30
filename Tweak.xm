@@ -2654,8 +2654,10 @@ static UIImage *LGRefractAppLibraryWallpaper(UIImage *image, CGRect sample, CGFl
              "  float distance = radius - outsideLength - min(max(q.x, q.y), 0.0);"
              "  vec2 axis = q.x > q.y ? vec2(1.0, 0.0) : vec2(0.0, 1.0);"
              "  vec2 normal = (outsideLength > 0.001 ? outside / outsideLength : axis) * sign(p);"
-             "  float edge = 1.0 - smoothstep(0.0, width, max(0.0, distance));"
-             "  return destCoord() + normal * strength * edge * edge;"
+             "  float depth = max(0.0, distance);"
+             "  float peak = width * 0.40;"
+             "  float edge = smoothstep(0.0, peak, depth) * (1.0 - smoothstep(peak, width, depth));"
+             "  return destCoord() + normal * strength * edge;"
              "}"];
 #pragma clang diagnostic pop
     });
@@ -2669,8 +2671,8 @@ static UIImage *LGRefractAppLibraryWallpaper(UIImage *image, CGRect sample, CGFl
     if (!CGRectContainsRect(source.extent, crop) || CGRectIsEmpty(crop)) return nil;
 
     CGFloat shortSide = MIN(CGRectGetWidth(crop), CGRectGetHeight(crop));
-    CGFloat edgeWidth = shortSide * 0.125;
-    CGFloat strength = MIN(LGMaximumRefractionShift, edgeWidth * 0.55);
+    CGFloat edgeWidth = shortSide * 0.22;
+    CGFloat strength = MIN(LGMaximumRefractionShift, shortSide * 0.125 * 0.55);
     CIImage *warped = [kernel applyWithExtent:crop roiCallback:^CGRect(int index, CGRect rect) {
         return CGRectInset(rect, -strength, -strength);
     } inputImage:source.imageByClampingToExtent arguments:@[
