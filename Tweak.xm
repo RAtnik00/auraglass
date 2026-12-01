@@ -3242,6 +3242,7 @@ static BOOL LGAppLibrarySearchIsResizing(UIView *search, UIView *background) {
 %end
 
 static char LGControlCenterSteppedModuleBackgroundKey;
+static const CGFloat LGControlCenterRoundedTileCornerRatio = 0.30;
 
 static BOOL LGControlCenterSteppedSliderIsFlashlight(UIView *slider) {
     Class flashlightClass = NSClassFromString(@"CCUIFlashlightModuleViewController");
@@ -3251,7 +3252,7 @@ static BOOL LGControlCenterSteppedSliderIsFlashlight(UIView *slider) {
     return NO;
 }
 
-static UIView *LGControlCenterSteppedModuleMaterial(UIView *button, BOOL *expanded) {
+static UIView *LGControlCenterSteppedModuleMaterial(UIView *button, BOOL *expanded, BOOL *flashlight) {
     // The device hierarchy places the button and the stepped level slider side by side.
     UIView *content = button.superview;
     Class steppedSliderClass = NSClassFromString(@"CCUISteppedSliderView");
@@ -3285,7 +3286,8 @@ static UIView *LGControlCenterSteppedModuleMaterial(UIView *button, BOOL *expand
         containerSize.width <= compactLimit && containerSize.height <= compactLimit &&
         fabs(size.width - size.height) <= 2.0 && (steppedSlider.hidden || steppedSlider.alpha <= 0.01);
     *expanded = !compact;
-    if (*expanded && !LGControlCenterSteppedSliderIsFlashlight(steppedSlider)) return nil;
+    *flashlight = LGControlCenterSteppedSliderIsFlashlight(steppedSlider);
+    if (*expanded && !*flashlight) return nil;
     return background;
 }
 
@@ -3301,7 +3303,8 @@ static void LGDetachControlCenterSteppedModuleGlass(UIView *button) {
 
 static void LGUpdateControlCenterSteppedModuleGlass(UIView *button) {
     BOOL expanded = NO;
-    UIView *background = button.window ? LGControlCenterSteppedModuleMaterial(button, &expanded) : nil;
+    BOOL flashlight = NO;
+    UIView *background = button.window ? LGControlCenterSteppedModuleMaterial(button, &expanded, &flashlight) : nil;
     if (objc_getAssociatedObject(button, &LGControlCenterSteppedModuleBackgroundKey) != background) {
         LGDetachControlCenterSteppedModuleGlass(button);
     }
@@ -3318,10 +3321,10 @@ static void LGUpdateControlCenterSteppedModuleGlass(UIView *button) {
         return;
     }
 
-    CGFloat halfSide = MIN(CGRectGetWidth(background.bounds), CGRectGetHeight(background.bounds)) * 0.5;
-    // A tall slider with a masked native background needs a smaller fallback than a pill.
-    CGFloat fallbackRadius = expanded ? halfSide * 0.60 : halfSide;
-    CGFloat radius = background.layer.cornerRadius > 0.0 ? MIN(halfSide, background.layer.cornerRadius) : fallbackRadius;
+    CGFloat shortSide = MIN(CGRectGetWidth(background.bounds), CGRectGetHeight(background.bounds));
+    // The expanded radius can outlast the resize. Keep the glass on the tile's corner curve throughout.
+    CGFloat maximumRadius = shortSide * (flashlight ? LGControlCenterRoundedTileCornerRatio : 0.5);
+    CGFloat radius = background.layer.cornerRadius > 0.0 ? MIN(maximumRadius, background.layer.cornerRadius) : maximumRadius;
     if (!LGApplySharedFolderMaterial(background, radius, LGCurrentGlassLevel, LGFolderSurfacePanel)) {
         LGDetachControlCenterSteppedModuleGlass(button);
         return;
