@@ -3358,19 +3358,78 @@ static void LGUpdateControlCenterSteppedModuleGlass(UIView *button) {
 
 %end
 
+static void LGUpdateControlCenterModuleGlass(UIView *container);
+
 %hook CCUIContentModuleContentContainerView
 
 - (void)layoutSubviews {
     %orig;
     Class buttonClass = NSClassFromString(@"CCUIButtonModuleView");
+    BOOL hasSteppedModule = NO;
+    Class steppedClass = NSClassFromString(@"CCUISteppedSliderView");
     for (UIView *content in self.subviews) {
+        BOOL hasSlider = NO;
+        UIView *button = nil;
         for (UIView *child in content.subviews) {
-            if ([child isKindOfClass:buttonClass]) LGUpdateControlCenterSteppedModuleGlass(child);
+            if ([child isKindOfClass:buttonClass]) button = child;
+            if ([child isKindOfClass:steppedClass]) hasSlider = YES;
+        }
+        if (button && hasSlider) {
+            hasSteppedModule = YES;
+            LGUpdateControlCenterSteppedModuleGlass(button);
         }
     }
+    if (!hasSteppedModule) LGUpdateControlCenterModuleGlass(self);
+}
+
+- (void)didMoveToWindow {
+    %orig;
+    if (!self.window) LGUpdateControlCenterModuleGlass(self);
 }
 
 %end
+
+static char LGControlCenterModuleGlassKey;
+
+static void LGUpdateControlCenterModuleGlass(UIView *container) {
+    UIView *background = LGViewFromIvar(container, "_moduleMaterialView");
+    if (![background isKindOfClass:NSClassFromString(@"MTMaterialView")]) {
+        for (UIView *child in container.subviews) {
+            if ([child isKindOfClass:NSClassFromString(@"MTMaterialView")]) {
+                background = child;
+                break;
+            }
+        }
+    }
+
+    UIView *previous = objc_getAssociatedObject(container, &LGControlCenterModuleGlassKey);
+    BOOL valid = container.window && background.superview == container && !background.hidden &&
+        background.alpha > 0.01 && !CGRectIsEmpty(background.bounds);
+    CGSize windowSize = container.window.bounds.size;
+    CGSize size = background.bounds.size;
+    if (size.width >= windowSize.width * 0.9 && size.height >= windowSize.height * 0.9) valid = NO;
+    if (previous && (previous != background || !valid)) {
+        LGRestoreSingleNativeMaterialFilter(previous);
+        LGDetachSharedFolderMaterial(previous);
+        LGRemoveFolderGlass(previous);
+        objc_setAssociatedObject(container, &LGControlCenterModuleGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (!valid) return;
+
+    CGFloat shortSide = MIN(size.width, size.height);
+    CGFloat radius = background.layer.cornerRadius > 0.0
+        ? MIN(shortSide * 0.5, background.layer.cornerRadius) : shortSide * LGControlCenterRoundedTileCornerRatio;
+    if (LGApplySharedFolderMaterial(background, radius, LGCurrentGlassLevel, LGFolderSurfacePanel)) {
+        LGSuppressSingleNativeMaterialFilter(background);
+        objc_setAssociatedObject(container, &LGControlCenterModuleGlassKey, background, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [LGGlassViews addObject:container];
+    } else {
+        LGRestoreSingleNativeMaterialFilter(background);
+        LGDetachSharedFolderMaterial(background);
+        LGRemoveFolderGlass(background);
+        objc_setAssociatedObject(container, &LGControlCenterModuleGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+}
 
 %hook NCExpandedPlatterView
 
