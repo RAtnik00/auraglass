@@ -2406,6 +2406,7 @@ static void LGTrackClosedFolderHandoff(UIView *background) {
 @interface SBHLibraryCategoryPodBackgroundView : UIView @end
 @interface CSQuickActionsButton : UIView @end
 @interface NCNotificationShortLookView : UIView @end
+@interface CCUIModularControlCenterOverlayViewController : UIViewController @end
 @interface CCUIRoundButton : UIControl @end
 @interface NCExpandedPlatterView : UIView @end
 @interface MRUContinuousSliderView : UIView @end
@@ -3236,6 +3237,50 @@ static BOOL LGAppLibrarySearchIsResizing(UIView *search, UIView *background) {
         LGUpdateSystemBackdrop(self, LGHostIdentifierBanner);
         LGUpdateMaterialWallpaper(self, nil, 0.0, NO, 0.0);
     }
+}
+
+%end
+
+static void LGLogControlCenterFlashlightViews(UIView *view, UIWindow *window, CGPoint point,
+                                              NSUInteger depth, NSUInteger *remaining) {
+    if (*remaining == 0 || depth > 12) return;
+    CGRect rect = [view convertRect:view.bounds toView:window];
+    BOOL containsPoint = CGRectContainsPoint(rect, point);
+    if (!containsPoint && view.clipsToBounds) return;
+
+    if (containsPoint) {
+        --*remaining;
+        NSString *identifier = view.accessibilityIdentifier ?: @"none";
+        NSString *label = view.accessibilityLabel ?: @"none";
+        os_log(OS_LOG_DEFAULT,
+               "[LiquidGlass16] Control Center flashlight tree depth=%lu view=%{public}@ layer=%{public}@ frame=%{public}@ alpha=%.2f hidden=%d filters=%lu backdrop=%lu id=%{public}@ label=%{public}@",
+               (unsigned long)depth, NSStringFromClass(view.class), NSStringFromClass(view.layer.class),
+               NSStringFromCGRect(rect), (double)view.alpha, view.hidden, (unsigned long)view.layer.filters.count,
+               (unsigned long)view.layer.backgroundFilters.count, identifier, label);
+    }
+
+    for (UIView *child in view.subviews) {
+        LGLogControlCenterFlashlightViews(child, window, point, depth + 1, remaining);
+        if (*remaining == 0) break;
+    }
+}
+
+%hook CCUIModularControlCenterOverlayViewController
+
+- (void)viewDidAppear:(BOOL)animated {
+    %orig;
+    UIView *root = self.view;
+    UIWindow *window = root.window;
+    if (!window || CGRectIsEmpty(window.bounds)) return;
+
+    static dispatch_once_t firstInspection;
+    dispatch_once(&firstInspection, ^{
+        CGRect bounds = window.bounds;
+        CGPoint point = CGPointMake(CGRectGetMinX(bounds) + CGRectGetWidth(bounds) * 0.164,
+                                    CGRectGetMinY(bounds) + CGRectGetHeight(bounds) * 0.61);
+        NSUInteger remaining = 30;
+        LGLogControlCenterFlashlightViews(root, window, point, 0, &remaining);
+    });
 }
 
 %end
