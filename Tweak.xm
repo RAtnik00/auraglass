@@ -3287,7 +3287,6 @@ static UIView *LGControlCenterSteppedModuleMaterial(UIView *button, BOOL *expand
         fabs(size.width - size.height) <= 2.0 && (steppedSlider.hidden || steppedSlider.alpha <= 0.01);
     *expanded = !compact;
     *flashlight = LGControlCenterSteppedSliderIsFlashlight(steppedSlider);
-    if (*expanded && !*flashlight) return nil;
     return background;
 }
 
@@ -3323,7 +3322,7 @@ static void LGUpdateControlCenterSteppedModuleGlass(UIView *button) {
 
     CGFloat shortSide = MIN(CGRectGetWidth(background.bounds), CGRectGetHeight(background.bounds));
     // The expanded radius can outlast the resize. Keep the glass on the tile's corner curve throughout.
-    CGFloat maximumRadius = shortSide * (flashlight ? LGControlCenterRoundedTileCornerRatio : 0.5);
+    CGFloat maximumRadius = shortSide * LGControlCenterRoundedTileCornerRatio;
     CGFloat radius = background.layer.cornerRadius > 0.0 ? MIN(maximumRadius, background.layer.cornerRadius) : maximumRadius;
     if (!LGApplySharedFolderMaterial(background, radius, LGCurrentGlassLevel, LGFolderSurfacePanel)) {
         LGDetachControlCenterSteppedModuleGlass(button);
@@ -3336,7 +3335,7 @@ static void LGUpdateControlCenterSteppedModuleGlass(UIView *button) {
     if (expanded) {
         static dispatch_once_t firstExpandedSlider;
         dispatch_once(&firstExpandedSlider, ^{
-            os_log(OS_LOG_DEFAULT, "[LiquidGlass16] Control Center expanded flashlight: folder glass attached");
+            os_log(OS_LOG_DEFAULT, "[LiquidGlass16] Control Center expanded stepped slider: folder glass attached");
         });
     }
 }
