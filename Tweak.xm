@@ -3384,7 +3384,19 @@ static void LGUpdateControlCenterModuleGlass(UIView *container);
 
 - (void)didMoveToWindow {
     %orig;
-    if (!self.window) LGUpdateControlCenterModuleGlass(self);
+    if (!self.window) {
+        LGUpdateControlCenterModuleGlass(self);
+        return;
+    }
+    [self setNeedsLayout];
+    __weak UIView *weakContainer = self;
+    for (NSNumber *delay in @[@0.15, @0.45]) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay.doubleValue * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            UIView *container = weakContainer;
+            if (container.window) [container setNeedsLayout];
+        });
+    }
 }
 
 %end
