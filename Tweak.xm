@@ -2108,6 +2108,48 @@ static void LGApplyFolderBackground(UIView *owner, UIView *background, CGFloat r
     LGApplyFolderGlass(owner, background, radius, surface);
 }
 
+static void LGLogClosedFolderNativeLayer(CALayer *layer, CALayer *glassLayer,
+                                         NSUInteger depth, NSUInteger *remaining) {
+    if (*remaining == 0 || layer == glassLayer) return;
+    --*remaining;
+
+    CGColorRef fill = layer.backgroundColor;
+    CGSize size = layer.bounds.size;
+    id delegate = layer.delegate;
+    os_log(OS_LOG_DEFAULT,
+           "[LiquidGlass16] Closed folder backdrop depth=%lu layer=%{public}@ view=%{public}@ size=%.0fx%.0f opacity=%.2f fill=%{public}@ hidden=%d filters=%lu contents=%d",
+           (unsigned long)depth, NSStringFromClass(layer.class),
+           delegate ? NSStringFromClass([delegate class]) : @"none",
+           size.width, size.height, (double)layer.opacity,
+           fill ? [UIColor colorWithCGColor:fill].description : @"none",
+           layer.hidden, (unsigned long)layer.filters.count, layer.contents != nil);
+
+    if (depth >= 3) return;
+    for (CALayer *child in layer.sublayers) {
+        LGLogClosedFolderNativeLayer(child, glassLayer, depth + 1, remaining);
+        if (*remaining == 0) break;
+    }
+}
+
+static void LGInspectClosedFolderBackdrop(UIView *background) {
+    LGGlassView *material = objc_getAssociatedObject(background, &SharedFolderMaterialKey);
+    if (material.superview != background) return;
+
+    static NSUInteger inspectedCount;
+    static char inspectedKey;
+    if (inspectedCount >= 3 || objc_getAssociatedObject(background, &inspectedKey)) return;
+    inspectedCount++;
+    objc_setAssociatedObject(background, &inspectedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+    LGFolderGlass *state = objc_getAssociatedObject(background, &FolderGlassKey);
+    CGRect rect = [background convertRect:background.bounds toView:background.window];
+    os_log(OS_LOG_DEFAULT,
+           "[LiquidGlass16] Closed folder backdrop x=%.0f y=%.0f nativeTint=%d nativeBlur=%d",
+           CGRectGetMinX(rect), CGRectGetMinY(rect), state.tintLayer != nil, state.nativeBlurLayer != nil);
+    NSUInteger remaining = 12;
+    LGLogClosedFolderNativeLayer(background.layer, material.layer, 0, &remaining);
+}
+
 %hook SBFolderIconImageView
 
 - (void)layoutSubviews {
@@ -2125,6 +2167,7 @@ static void LGApplyFolderBackground(UIView *owner, UIView *background, CGFloat r
         radius = MIN(CGRectGetWidth(background.bounds), CGRectGetHeight(background.bounds)) * LGClosedFolderFallbackCornerRatio;
     }
     LGApplyFolderBackground(self, background, radius, LGFolderSurfacePreview);
+    LGInspectClosedFolderBackdrop(background);
 }
 
 - (void)didMoveToWindow {
