@@ -2872,7 +2872,7 @@ static __weak UIView *LGAppLibraryEdgeTestCard;
 
 static char LGAppLibrarySearchOriginalClipKey;
 
-static void LGSyncAppLibrarySearchGlassBounds(UIView *background, LGGlassView *material) {
+static void LGSyncAnimatedGlassBounds(UIView *background, LGGlassView *material) {
     CALayer *presentation = background.layer.presentationLayer;
     CGRect bounds = presentation ? presentation.bounds : background.bounds;
     if (CGRectIsEmpty(bounds) || CGRectEqualToRect(material.frame, bounds)) return;
@@ -2943,8 +2943,9 @@ static void LGSyncAppLibrarySearchGlassBounds(UIView *background, LGGlassView *m
         if (card.window != window || card.hidden) continue;
         LGGlassView *material = objc_getAssociatedObject(card, &SharedFolderMaterialKey);
         if (material.superview != card) continue;
-        if (objc_getAssociatedObject(card, &LGAppLibrarySearchOriginalClipKey)) {
-            LGSyncAppLibrarySearchGlassBounds(card, material);
+        if (objc_getAssociatedObject(card, &LGAppLibrarySearchOriginalClipKey) ||
+            LGMaterialIsInControlCenter(card)) {
+            LGSyncAnimatedGlassBounds(card, material);
         }
         if (!self.image) continue;
 
@@ -3115,7 +3116,7 @@ static BOOL LGAppLibrarySearchIsResizing(UIView *search, UIView *background) {
         background.clipsToBounds = YES;
         LGReduceAppLibraryCardFill(background);
         LGGlassView *material = objc_getAssociatedObject(background, &SharedFolderMaterialKey);
-        if (resizing) LGSyncAppLibrarySearchGlassBounds(background, material);
+        if (resizing) LGSyncAnimatedGlassBounds(background, material);
         LGTrackAppLibraryWallpaper(background);
         static dispatch_once_t firstSearchMaterial;
         dispatch_once(&firstSearchMaterial, ^{
