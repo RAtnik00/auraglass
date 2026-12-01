@@ -2149,6 +2149,93 @@ static void LGUpdateClosedFolderNativeFilters(UIView *background) {
     LGSetClosedFolderNativeFilters(native, nil);
 }
 
+@interface LGFolderPressProbe : UIGestureRecognizer
+@property (nonatomic, weak) UIView *background;
+@property (nonatomic, strong) CADisplayLink *displayLink;
+@property (nonatomic) CFTimeInterval deadline;
+@property (nonatomic, copy) NSString *previousState;
+- (void)sample:(CADisplayLink *)link;
+@end
+
+static NSString *LGFolderPressLayerState(CALayer *layer) {
+    CALayer *visible = layer.presentationLayer ?: layer;
+    id delegate = layer.delegate;
+    id blend = layer.compositingFilter;
+    CGColorRef fill = visible.backgroundColor;
+    return [NSString stringWithFormat:@"%@/%@ a=%.2f hidden=%d filters=%lu backdrop=%lu blend=%@ fill=%@",
+        NSStringFromClass(layer.class), delegate ? NSStringFromClass([delegate class]) : @"none",
+        visible.opacity, visible.hidden, (unsigned long)layer.filters.count,
+        (unsigned long)layer.backgroundFilters.count, blend ? NSStringFromClass([blend class]) : @"none",
+        fill ? [UIColor colorWithCGColor:fill].description : @"none"];
+}
+
+@implementation LGFolderPressProbe
+- (BOOL)canPreventGestureRecognizer:(UIGestureRecognizer *)other { return NO; }
+- (BOOL)canBePreventedByGestureRecognizer:(UIGestureRecognizer *)other { return NO; }
+
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    UIView *background = self.background;
+    UITouch *touch = touches.anyObject;
+    if (background.window && touch && CGRectContainsPoint(background.bounds, [touch locationInView:background])) {
+        self.deadline = CACurrentMediaTime() + 0.6;
+        self.previousState = nil;
+        if (!self.displayLink) {
+            self.displayLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(sample:)];
+            [self.displayLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+        }
+        [self sample:self.displayLink];
+    }
+    self.state = UIGestureRecognizerStateFailed;
+}
+
+- (void)sample:(CADisplayLink *)link {
+    UIView *background = self.background;
+    if (!background || CACurrentMediaTime() >= self.deadline) {
+        [link invalidate];
+        self.displayLink = nil;
+        return;
+    }
+
+    NSMutableArray<NSString *> *parts = [NSMutableArray array];
+    CALayer *layer = background.layer;
+    for (NSUInteger depth = 0; layer && depth < 4; depth++, layer = layer.superlayer) {
+        [parts addObject:LGFolderPressLayerState(layer)];
+        NSUInteger count = 0;
+        for (CALayer *child in layer.sublayers) {
+            if (++count > 5) break;
+            [parts addObject:LGFolderPressLayerState(child)];
+        }
+    }
+    NSString *state = [parts componentsJoinedByString:@" | "];
+    if (![state isEqualToString:self.previousState]) {
+        self.previousState = state;
+        os_log(OS_LOG_DEFAULT, "[LiquidGlass16] Closed folder press %{public}@", state);
+    }
+}
+@end
+
+static char LGFolderPressProbeKey;
+
+static void LGUpdateFolderPressProbe(UIView *background) {
+    UIWindow *window = background.window;
+    if (!window || !objc_getAssociatedObject(background, &LGClosedFolderNativeFiltersKey)) return;
+    CGRect rect = [background convertRect:background.bounds toView:window];
+    CGRect bounds = window.bounds;
+    if (fabs(CGRectGetMinX(rect) - CGRectGetMinX(bounds) - CGRectGetWidth(bounds) * 0.77) > 20.0 ||
+        fabs(CGRectGetMinY(rect) - CGRectGetMinY(bounds) - CGRectGetHeight(bounds) * 0.67) > 20.0) return;
+
+    LGFolderPressProbe *probe = objc_getAssociatedObject(window, &LGFolderPressProbeKey);
+    if (!probe) {
+        probe = [[LGFolderPressProbe alloc] initWithTarget:nil action:NULL];
+        probe.cancelsTouchesInView = NO;
+        probe.delaysTouchesBegan = NO;
+        probe.delaysTouchesEnded = NO;
+        [window addGestureRecognizer:probe];
+        objc_setAssociatedObject(window, &LGFolderPressProbeKey, probe, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    probe.background = background;
+}
+
 %hook SBFolderIconImageView
 
 - (void)layoutSubviews {
@@ -2168,6 +2255,7 @@ static void LGUpdateClosedFolderNativeFilters(UIView *background) {
     }
     LGApplyFolderBackground(self, background, radius, LGFolderSurfacePreview);
     LGUpdateClosedFolderNativeFilters(background);
+    LGUpdateFolderPressProbe(background);
 }
 
 - (void)didMoveToWindow {
