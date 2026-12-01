@@ -2272,6 +2272,37 @@ static void LGTrackClosedFolderHandoff(UIView *background) {
 
 %end
 
+%group ClosedFolderHighlightProbe
+
+%hook SBIconView
+
+- (void)setHighlighted:(BOOL)highlighted {
+    UIView *icon = (UIView *)self;
+    LGClosedFolderHandoff *handoff = icon.window
+        ? objc_getAssociatedObject(icon.window, &LGClosedFolderHandoffWindowKey) : nil;
+    UIView *selectedBackground = nil;
+    for (UIView *background in handoff.backgrounds.allObjects) {
+        if ([background isDescendantOfView:icon]) {
+            selectedBackground = background;
+            break;
+        }
+    }
+
+    %orig;
+    if (selectedBackground) {
+        LGGlassView *glass = objc_getAssociatedObject(selectedBackground, &SharedFolderMaterialKey);
+        os_log(OS_LOG_DEFAULT,
+               "[LiquidGlass16] Closed folder icon highlight=%d iconOpacity=%.2f iconFilters=%lu backgroundOpacity=%.2f backgroundFilters=%lu glassOpacity=%.2f",
+               highlighted, (double)icon.layer.opacity, (unsigned long)icon.layer.filters.count,
+               (double)selectedBackground.layer.opacity, (unsigned long)selectedBackground.layer.filters.count,
+               (double)glass.layer.opacity);
+    }
+}
+
+%end
+
+%end
+
 %hook SBFolderBackgroundView
 
 - (void)layoutSubviews {
@@ -3629,6 +3660,17 @@ static void LGReadLiveRendererStatus(int token) {
             [LGGlassViews.allObjects makeObjectsPerformSelector:@selector(setNeedsLayout)];
         }];
         %init;
+        Class iconClass = NSClassFromString(@"SBIconView");
+        Method iconHighlight = iconClass ? class_getInstanceMethod(iconClass, @selector(setHighlighted:)) : NULL;
+        if (iconHighlight && method_getNumberOfArguments(iconHighlight) == 3) {
+            char argType[8] = {}, returnType[8] = {};
+            method_getArgumentType(iconHighlight, 2, argType, sizeof(argType));
+            method_getReturnType(iconHighlight, returnType, sizeof(returnType));
+            if (strcmp(argType, @encode(BOOL)) == 0 && strcmp(returnType, @encode(void)) == 0) {
+                %init(ClosedFolderHighlightProbe);
+                os_log(OS_LOG_DEFAULT, "[LiquidGlass16] Closed folder icon highlight probe installed");
+            }
+        }
         Class controlCenterClass = NSClassFromString(@"SBControlCenterController");
         Method controlCenterProgress = class_getInstanceMethod(controlCenterClass,
             @selector(controlCenterViewController:significantPresentationProgressChange:));
