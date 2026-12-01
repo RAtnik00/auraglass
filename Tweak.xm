@@ -2406,8 +2406,7 @@ static void LGTrackClosedFolderHandoff(UIView *background) {
 @interface SBHLibraryCategoryPodBackgroundView : UIView @end
 @interface CSQuickActionsButton : UIView @end
 @interface NCNotificationShortLookView : UIView @end
-@interface CCUIModularControlCenterOverlayViewController : UIViewController @end
-@interface CCUIRoundButton : UIControl @end
+@interface CCUIButtonModuleView : UIView @end
 @interface NCExpandedPlatterView : UIView @end
 @interface MRUContinuousSliderView : UIView @end
 @interface SBElasticSliderMaterialWrapperView : UIView @end
@@ -2742,37 +2741,37 @@ static void LGLogAppLibraryCategory(UIView *card, NSString *status) {
           status, (unsigned long long)LGLiveRendererVersion);
 }
 
-static char LGAppLibraryNativeFiltersKey;
+static char LGSingleNativeMaterialFilterKey;
 
-static void LGSetAppLibraryCardFilters(UIView *card, NSArray *filters) {
+static void LGSetNativeMaterialFilters(UIView *card, NSArray *filters) {
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     card.layer.filters = filters;
     [CATransaction commit];
 }
 
-static void LGRestoreAppLibraryCardFilters(UIView *card) {
-    NSArray *nativeFilters = objc_getAssociatedObject(card, &LGAppLibraryNativeFiltersKey);
+static void LGRestoreSingleNativeMaterialFilter(UIView *card) {
+    NSArray *nativeFilters = objc_getAssociatedObject(card, &LGSingleNativeMaterialFilterKey);
     if (!nativeFilters) return;
 
     if (card.layer.filters.count == 0) {
-        LGSetAppLibraryCardFilters(card, nativeFilters);
+        LGSetNativeMaterialFilters(card, nativeFilters);
     }
-    objc_setAssociatedObject(card, &LGAppLibraryNativeFiltersKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    objc_setAssociatedObject(card, &LGSingleNativeMaterialFilterKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
 }
 
-static void LGSuppressAppLibraryCardFilter(UIView *card) {
+static void LGSuppressSingleNativeMaterialFilter(UIView *card) {
     NSArray *filters = card.layer.filters;
     if (filters.count == 0) return;
 
     if (filters.count != 1 || ![filters.firstObject isKindOfClass:NSClassFromString(@"CAFilter")]) {
         // SpringBoard supplied a different configuration. Leave it in place.
-        LGRestoreAppLibraryCardFilters(card);
+        LGRestoreSingleNativeMaterialFilter(card);
         return;
     }
 
-    objc_setAssociatedObject(card, &LGAppLibraryNativeFiltersKey, filters, OBJC_ASSOCIATION_COPY_NONATOMIC);
-    LGSetAppLibraryCardFilters(card, nil);
+    objc_setAssociatedObject(card, &LGSingleNativeMaterialFilterKey, filters, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    LGSetNativeMaterialFilters(card, nil);
 }
 
 static char LGAppLibraryOriginalFillKey;
@@ -3156,7 +3155,7 @@ static BOOL LGAppLibrarySearchIsResizing(UIView *search, UIView *background) {
         }
         LGStopAppLibraryWallpaper(self);
         LGRestoreAppLibraryCardFill(self);
-        LGRestoreAppLibraryCardFilters(self);
+        LGRestoreSingleNativeMaterialFilter(self);
         LGDetachSharedFolderMaterial(self);
         LGRemoveFolderGlass(self);
         return;
@@ -3171,9 +3170,9 @@ static BOOL LGAppLibrarySearchIsResizing(UIView *search, UIView *background) {
         LGRemoveLiveBackdrop(objc_getAssociatedObject(self, &LGMaterialLayerKey));
         LGRemoveMaterial(self);
         objc_setAssociatedObject(self, &LGMaterialWallpaperKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        LGSuppressAppLibraryCardFilter(self);
+        LGSuppressSingleNativeMaterialFilter(self);
         LGTrackAppLibraryWallpaper(self);
-        if (objc_getAssociatedObject(self, &LGAppLibraryNativeFiltersKey)) {
+        if (objc_getAssociatedObject(self, &LGSingleNativeMaterialFilterKey)) {
             LGReduceAppLibraryCardFill(self);
         } else {
             LGRestoreAppLibraryCardFill(self);
@@ -3181,7 +3180,7 @@ static BOOL LGAppLibrarySearchIsResizing(UIView *search, UIView *background) {
     } else {
         LGStopAppLibraryWallpaper(self);
         LGRestoreAppLibraryCardFill(self);
-        LGRestoreAppLibraryCardFilters(self);
+        LGRestoreSingleNativeMaterialFilter(self);
         LGLogAppLibraryCategory(self, [NSString stringWithFormat:@"fallback path: %@", failure]);
         LGRemoveFolderGlass(self);
         LGStyleSpringBoardMaterial(self, self, radius, LGCurrentGlassLevel > 0.0);
@@ -3200,7 +3199,7 @@ static BOOL LGAppLibrarySearchIsResizing(UIView *search, UIView *background) {
     } else {
         LGStopAppLibraryWallpaper(self);
         LGRestoreAppLibraryCardFill(self);
-        LGRestoreAppLibraryCardFilters(self);
+        LGRestoreSingleNativeMaterialFilter(self);
         LGDetachSharedFolderMaterial(self);
         LGRemoveFolderGlass(self);
         LGSurfaceGlassShouldApply(self, NO);
@@ -3241,113 +3240,76 @@ static BOOL LGAppLibrarySearchIsResizing(UIView *search, UIView *background) {
 
 %end
 
-static void LGLogControlCenterFlashlightViews(UIView *view, UIWindow *window, CGPoint point,
-                                              NSUInteger depth, NSUInteger *remaining) {
-    if (*remaining == 0 || depth > 12) return;
-    CGRect rect = [view convertRect:view.bounds toView:window];
-    BOOL containsPoint = CGRectContainsPoint(rect, point);
-    if (!containsPoint && view.clipsToBounds) return;
-
-    if (containsPoint) {
-        --*remaining;
-        NSString *identifier = view.accessibilityIdentifier ?: @"none";
-        NSString *label = view.accessibilityLabel ?: @"none";
-        os_log(OS_LOG_DEFAULT,
-               "[LiquidGlass16] Control Center flashlight tree depth=%lu view=%{public}@ layer=%{public}@ frame=%{public}@ alpha=%.2f hidden=%d filters=%lu backdrop=%lu id=%{public}@ label=%{public}@",
-               (unsigned long)depth, NSStringFromClass(view.class), NSStringFromClass(view.layer.class),
-               NSStringFromCGRect(rect), (double)view.alpha, view.hidden, (unsigned long)view.layer.filters.count,
-               (unsigned long)view.layer.backgroundFilters.count, identifier, label);
-    }
-
-    for (UIView *child in view.subviews) {
-        LGLogControlCenterFlashlightViews(child, window, point, depth + 1, remaining);
-        if (*remaining == 0) break;
-    }
-}
-
-%hook CCUIModularControlCenterOverlayViewController
-
-- (void)viewDidAppear:(BOOL)animated {
-    %orig;
-    UIView *root = self.view;
-    UIWindow *window = root.window;
-    if (!window || CGRectIsEmpty(window.bounds)) return;
-
-    static dispatch_once_t firstInspection;
-    dispatch_once(&firstInspection, ^{
-        CGRect bounds = window.bounds;
-        CGPoint point = CGPointMake(CGRectGetMinX(bounds) + CGRectGetWidth(bounds) * 0.164,
-                                    CGRectGetMinY(bounds) + CGRectGetHeight(bounds) * 0.61);
-        NSUInteger remaining = 30;
-        LGLogControlCenterFlashlightViews(root, window, point, 0, &remaining);
-    });
-}
-
-%end
-
 static char LGControlCenterFlashlightBackgroundKey;
 
-static BOOL LGIsControlCenterFlashlight(UIView *button) {
-    for (UIView *view = button; view && view != button.window; view = view.superview) {
-        NSString *identifier = view.accessibilityIdentifier.lowercaseString;
-        NSString *label = view.accessibilityLabel.lowercaseString;
-        if ([identifier isEqualToString:@"flashlight"] || [identifier hasSuffix:@".flashlight"] ||
-            [label isEqualToString:@"flashlight"] || [label isEqualToString:@"torch"] ||
-            [label isEqualToString:@"фонарик"]) return YES;
-        if (view == button.superview.superview) break;
+static UIView *LGControlCenterFlashlightMaterial(UIView *button) {
+    // The device hierarchy places the button and the stepped level slider side by side.
+    UIView *content = button.superview;
+    Class steppedSliderClass = NSClassFromString(@"CCUISteppedSliderView");
+    BOOL hasSteppedSlider = NO;
+    for (UIView *child in content.subviews) {
+        if ([child isKindOfClass:steppedSliderClass]) {
+            hasSteppedSlider = YES;
+            break;
+        }
     }
-    return NO;
+    if (!hasSteppedSlider) return nil;
+
+    UIView *container = content.superview;
+    if (![container isKindOfClass:NSClassFromString(@"CCUIContentModuleContentContainerView")]) return nil;
+    UIView *background = LGViewFromIvar(container, "_moduleMaterialView");
+    if (![background isKindOfClass:NSClassFromString(@"MTMaterialView")]) {
+        for (UIView *child in container.subviews) {
+            if ([child isKindOfClass:NSClassFromString(@"MTMaterialView")]) {
+                background = child;
+                break;
+            }
+        }
+    }
+    return [background isKindOfClass:NSClassFromString(@"MTMaterialView")] && background.superview == container
+        ? background : nil;
 }
 
 static void LGDetachControlCenterFlashlightGlass(UIView *button) {
     UIView *background = objc_getAssociatedObject(button, &LGControlCenterFlashlightBackgroundKey);
     if (!background) return;
 
+    LGRestoreSingleNativeMaterialFilter(background);
     LGDetachSharedFolderMaterial(background);
     LGRemoveFolderGlass(background);
     objc_setAssociatedObject(button, &LGControlCenterFlashlightBackgroundKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
-%hook CCUIRoundButton
+%hook CCUIButtonModuleView
 
 - (void)layoutSubviews {
     %orig;
-    if (!self.window || !LGMaterialIsInControlCenter(self) || !LGIsControlCenterFlashlight(self)) {
+    UIView *background = self.window ? LGControlCenterFlashlightMaterial(self) : nil;
+    if (objc_getAssociatedObject(self, &LGControlCenterFlashlightBackgroundKey) != background) {
+        LGDetachControlCenterFlashlightGlass(self);
+    }
+    if (!background || background.hidden || background.alpha < 0.01 || CGRectIsEmpty(background.bounds)) {
         LGDetachControlCenterFlashlightGlass(self);
         return;
     }
     [LGGlassViews addObject:self];
 
-    UIView *normal = LGViewFromIvar(self, "_normalStateBackgroundView");
-    if (objc_getAssociatedObject(self, &LGControlCenterFlashlightBackgroundKey) != normal) {
-        LGDetachControlCenterFlashlightGlass(self);
-    }
-    if (!normal || normal.hidden || normal.alpha < 0.01 || CGRectIsEmpty(normal.bounds) ||
-        ![normal isDescendantOfView:self] || ([self isKindOfClass:UIControl.class] && self.selected)) {
+    UIView *highlighted = LGViewFromIvar(self, "_highlightedBackgroundView");
+    if (!highlighted || ![highlighted isDescendantOfView:self] ||
+        (!highlighted.hidden && highlighted.alpha > 0.01)) {
         LGDetachControlCenterFlashlightGlass(self);
         return;
     }
 
-    UIView *selectedBackgrounds[] = {
-        LGViewFromIvar(self, "_selectedStateBackgroundView"),
-        LGViewFromIvar(self, "_alternateSelectedStateBackgroundView"),
-    };
-    for (UIView *selected : selectedBackgrounds) {
-        if (selected && !selected.hidden && selected.alpha >= normal.alpha &&
-            [selected isDescendantOfView:self] && !CGRectIsEmpty(selected.bounds)) {
-            LGDetachControlCenterFlashlightGlass(self);
-            return;
-        }
-    }
-
-    CGFloat halfSide = MIN(CGRectGetWidth(normal.bounds), CGRectGetHeight(normal.bounds)) * 0.5;
-    CGFloat radius = normal.layer.cornerRadius > 0.0 ? MIN(halfSide, normal.layer.cornerRadius) : halfSide;
-    if (!LGApplySharedFolderMaterial(normal, radius, LGCurrentGlassLevel, LGFolderSurfacePanel)) {
+    CGFloat halfSide = MIN(CGRectGetWidth(background.bounds), CGRectGetHeight(background.bounds)) * 0.5;
+    CGFloat radius = background.layer.cornerRadius > 0.0 ? MIN(halfSide, background.layer.cornerRadius) : halfSide;
+    if (!LGApplySharedFolderMaterial(background, radius, LGCurrentGlassLevel, LGFolderSurfacePanel)) {
         LGDetachControlCenterFlashlightGlass(self);
         return;
     }
+    LGSuppressSingleNativeMaterialFilter(background);
     if (!objc_getAssociatedObject(self, &LGControlCenterFlashlightBackgroundKey)) {
-        objc_setAssociatedObject(self, &LGControlCenterFlashlightBackgroundKey, normal, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(self, &LGControlCenterFlashlightBackgroundKey, background, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         os_log(OS_LOG_DEFAULT, "[LiquidGlass16] Control Center flashlight: folder glass attached");
     }
 }
