@@ -11,8 +11,6 @@ static const CGFloat LGRimWidth = 0.8;
 static const CGFloat LGWallpaperCoreOpacity = 0.40;
 static const CGFloat LGWallpaperCoreClearRim = 1.5;
 static const CGFloat LGWallpaperCoreFeatherWidth = 12.0;
-static const CGFloat LGCompactWallpaperCoreClearRim = 0.75;
-static const CGFloat LGCompactWallpaperCoreFeatherWidth = 4.0;
 static const NSUInteger LGWallpaperCoreFeatherBands = 12;
 static const NSTimeInterval LGWallpaperCoreFadeDuration = 0.14;
 static const CGFloat LGRimBrightAlpha = 0.52;
@@ -249,10 +247,10 @@ static id LGConfiguredFilter(Class<LGMaterialFilterFactory> factory, NSString *t
     CGRect bounds = mask.bounds;
     CGFloat shortSide = MIN(CGRectGetWidth(bounds), CGRectGetHeight(bounds));
     CGFloat maxInset = shortSide * 0.25;
-    CGFloat clearRim = MIN(self.compactWallpaperCore ? LGCompactWallpaperCoreClearRim : LGWallpaperCoreClearRim, maxInset);
+    CGFloat clearRim = MIN(LGWallpaperCoreClearRim, maxInset);
     CGFloat featherWidth = self.wallpaperCoreFeatherWidth;
     if (featherWidth <= 0.0) {
-        featherWidth = self.compactWallpaperCore ? LGCompactWallpaperCoreFeatherWidth : LGWallpaperCoreFeatherWidth;
+        featherWidth = LGWallpaperCoreFeatherWidth;
     }
     CGFloat feather = MIN(featherWidth, maxInset - clearRim);
     [mask.sublayers enumerateObjectsUsingBlock:^(CALayer *band, NSUInteger index, BOOL *stop) {

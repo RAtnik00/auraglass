@@ -7,7 +7,6 @@
 // A live backdrop can be inserted immediately below this layer.
 @property (nonatomic, readonly, nonnull) CALayer *opticalOverlayAnchor;
 - (void)setLiveRefractionActive:(BOOL)active;
-@property (nonatomic) BOOL compactWallpaperCore;
 @property (nonatomic) CGFloat wallpaperCoreFeatherWidth;
 - (void)setWallpaperCoreImage:(nullable UIImage *)image;
 - (void)setWallpaperCoreImage:(nonnull UIImage *)image contentsRect:(CGRect)rect;
