@@ -2407,22 +2407,12 @@ static void LGTrackClosedFolderHandoff(UIView *background) {
 @interface CSQuickActionsButton : UIView @end
 @interface NCNotificationShortLookView : UIView @end
 @interface NCExpandedPlatterView : UIView @end
-@interface CCUIContentModuleBackgroundView : UIView @end
-@interface CCUIContentModuleContentContainerView : UIView @end
-@interface CCUIContinuousSliderView : UIView @end
-@interface CCUIButtonModuleView : UIView @end
-@interface CCUIMenuModuleViewController : UIViewController @end
-@interface CCUIModularControlCenterOverlayViewController : UIViewController @end
-@interface SBControlCenterController : NSObject @end
 @interface MRUContinuousSliderView : UIView @end
-@interface MRUControlCenterButton : UIView @end
-@interface MRUControlCenterView : UIView @end
 @interface SBElasticSliderMaterialWrapperView : UIView @end
 @interface SBHAddWidgetButton : UIView @end
 @interface SBHEditingDoneButton : UIView @end
 @interface SBHWidgetWrapperBackgroundView : UIView @end
 @interface WGWidgetPlatterView : UIView @end
-@interface CCUIRoundButton : UIView @end
 @interface PLPlatterActionButton : UIView @end
 @interface CSMediaControlsView : UIView @end
 @interface SBRingerPillView : UIView @end
@@ -2611,66 +2601,21 @@ static void LGStyleSystemChrome(UIView *owner, UIView *background, CGFloat fallb
 @end
 
 static char LGControlCenterClipKey;
-static char LGControlCenterScrimKey;
-static __weak UIView *LGControlCenterOverlayRoot;
-static CGFloat LGControlCenterScrimProgress = 1.0;
-static BOOL LGControlCenterTracksPresentation;
-
-// Proportional backdrop dimming adapted from Liquid (Gl)ass 0.1.0b by dylv and
-// contributors (GPL-3.0). Feed it the native presentation progress.
-// https://github.com/winaviation-tweaks/liquidass/blob/0.1.0b/Hooks/ControlCenter.x
-static CGFloat LGControlCenterScrimOpacity(void) {
-    CGFloat level = UIAccessibilityIsReduceTransparencyEnabled() ? 0.0 : LGCurrentGlassLevel;
-    return 0.53 * level * LGControlCenterScrimProgress;
-}
-
-static void LGSetControlCenterScrimProgress(CGFloat progress, NSTimeInterval duration = 0.0) {
-    if (!isfinite(progress)) {
-        return;
+static BOOL LGMaterialIsInControlCenter(UIView *view) {
+    static Class overlayClass;
+    static Class menuClass;
+    static Class mediaClass;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        overlayClass = NSClassFromString(@"CCUIModularControlCenterOverlayViewController");
+        menuClass = NSClassFromString(@"CCUIMenuModuleViewController");
+        mediaClass = NSClassFromString(@"MRUControlCenterView");
+    });
+    for (UIResponder *responder = view; responder; responder = responder.nextResponder) {
+        if ([responder isKindOfClass:overlayClass] || [responder isKindOfClass:menuClass] ||
+            [responder isKindOfClass:mediaClass]) return YES;
     }
-    LGControlCenterScrimProgress = fmin(1.0, fmax(0.0, progress));
-    CALayer *scrim = objc_getAssociatedObject(LGControlCenterOverlayRoot, &LGControlCenterScrimKey);
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    LGAnimateLayerOpacity(scrim, LGControlCenterScrimOpacity(), duration);
-    [CATransaction commit];
-}
-
-static BOOL LGIsControlCenterBackdrop(UIView *root, UIView *candidate) {
-    CGRect covered = CGRectIntersection(root.bounds, candidate.frame);
-    return candidate.superview == root && !CGRectIsEmpty(root.bounds) &&
-        CGRectGetWidth(covered) >= CGRectGetWidth(root.bounds) * 0.90 &&
-        CGRectGetHeight(covered) >= CGRectGetHeight(root.bounds) * 0.90;
-}
-
-static void LGUpdateControlCenterScrim(UIView *root, UIView *background) {
-    if (root.window) {
-        [LGGlassViews addObject:root];
-    }
-    CGFloat level = UIAccessibilityIsReduceTransparencyEnabled() ? 0.0 : LGCurrentGlassLevel;
-    CALayer *scrim = objc_getAssociatedObject(root, &LGControlCenterScrimKey);
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    if (!root.window || !background || level <= 0.0) {
-        [scrim removeFromSuperlayer];
-        objc_setAssociatedObject(root, &LGControlCenterScrimKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    } else {
-        LGControlCenterOverlayRoot = root;
-        UIView *host = [background isKindOfClass:UIVisualEffectView.class]
-            ? ((UIVisualEffectView *)background).contentView : background;
-        if (!scrim) {
-            scrim = [CALayer layer];
-            scrim.backgroundColor = UIColor.blackColor.CGColor;
-            objc_setAssociatedObject(root, &LGControlCenterScrimKey, scrim, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
-        if (scrim.superlayer != host.layer) {
-            [host.layer addSublayer:scrim];
-            NSLog(@"[LiquidGlass16] Control Center scrim installed on %@", NSStringFromClass(background.class));
-        }
-        scrim.frame = host.bounds;
-        scrim.opacity = LGControlCenterScrimOpacity();
-    }
-    [CATransaction commit];
+    return NO;
 }
 
 static BOOL LGSetControlCenterClip(UIView *owner, CALayer *target, CGFloat radius) {
@@ -3294,114 +3239,6 @@ static BOOL LGAppLibrarySearchIsResizing(UIView *search, UIView *background) {
 
 %end
 
-%hook CCUIContentModuleBackgroundView
-
-- (void)layoutSubviews {
-    %orig;
-    LGStyleControlCenter(self, self);
-}
-
-%end
-
-%hook CCUIContentModuleContentContainerView
-
-- (void)layoutSubviews {
-    %orig;
-    UIView *background = LGViewFromIvar(self, "_moduleMaterialView");
-    if ([background isKindOfClass:NSClassFromString(@"CCUIContentModuleBackgroundView")]) {
-        background = nil;
-    }
-    LGStyleControlCenter(self, background);
-}
-
-%end
-
-%hook CCUIButtonModuleView
-
-- (void)layoutSubviews {
-    %orig;
-    UIView *fill = LGViewFromIvar(self, "_highlightedBackgroundView");
-    CGSize size = fill.bounds.size;
-    BOOL fullSize = fabs(size.width - self.bounds.size.width) < 1.0 &&
-        fabs(size.height - self.bounds.size.height) < 1.0;
-    LGStyleControlCenter(self, fullSize ? fill : nil, LGControlCenterStyle::ActiveFill);
-}
-
-%end
-
-%hook CCUIMenuModuleViewController
-
-- (void)viewDidLayoutSubviews {
-    %orig;
-    LGStyleControlCenter(self.view, LGViewFromIvar(self, "_platterMaterialView"));
-}
-
-%end
-
-%hook CCUIModularControlCenterOverlayViewController
-
-- (void)viewWillAppear:(BOOL)animated {
-    LGControlCenterOverlayRoot = self.view;
-    if (!LGControlCenterTracksPresentation) {
-        LGSetControlCenterScrimProgress(1.0, animated ? 0.20 : 0.0);
-    }
-    %orig;
-}
-
-- (void)viewDidAppear:(BOOL)animated {
-    %orig;
-    LGControlCenterOverlayRoot = self.view;
-    LGSetControlCenterScrimProgress(1.0);
-}
-
-- (void)viewWillDisappear:(BOOL)animated {
-    if (!LGControlCenterTracksPresentation && LGControlCenterOverlayRoot == self.view) {
-        LGSetControlCenterScrimProgress(0.0, animated ? 0.20 : 0.0);
-    }
-    %orig;
-}
-
-- (void)viewDidDisappear:(BOOL)animated {
-    %orig;
-    if (LGControlCenterOverlayRoot == self.view) {
-        LGSetControlCenterScrimProgress(0.0);
-        LGControlCenterOverlayRoot = nil;
-    }
-}
-
-- (void)viewDidLayoutSubviews {
-    %orig;
-    UIView *root = self.view;
-    UIView *background = LGViewFromIvar(self, "_backgroundView");
-    if (!LGIsControlCenterBackdrop(root, background)) {
-        // Some iOS 16 layouts expose the full-screen material as a direct child of the overlay.
-        background = nil;
-        Class materialClass = NSClassFromString(@"MTMaterialView");
-        for (UIView *child in root.subviews) {
-            if ([child isKindOfClass:materialClass] && LGIsControlCenterBackdrop(root, child)) {
-                background = child;
-                break;
-            }
-        }
-    }
-    LGUpdateControlCenterScrim(root, background);
-}
-
-%end
-
-%group ControlCenterPresentation
-
-%hook SBControlCenterController
-
-- (void)controlCenterViewController:(id)controller significantPresentationProgressChange:(CGFloat)progress {
-    LGSetControlCenterScrimProgress(progress);
-    %orig;
-}
-
-%end
-
-%end
-
 %hook NCExpandedPlatterView
 
 - (void)layoutSubviews {
@@ -3412,39 +3249,12 @@ static BOOL LGAppLibrarySearchIsResizing(UIView *search, UIView *background) {
 
 %end
 
-%hook CCUIContinuousSliderView
-
-- (void)layoutSubviews {
-    %orig;
-    UIView *background = LGViewFromIvar(self, "_backgroundView");
-    LGStyleControlCenter(self, background, LGControlCenterStyle::Slider);
-}
-
-%end
-
 %hook MRUContinuousSliderView
 
 - (void)layoutSubviews {
     %orig;
+    if (LGMaterialIsInControlCenter(self)) return;
     LGStyleControlCenter(self, LGViewFromIvar(self, "_materialView"), LGControlCenterStyle::Slider);
-}
-
-%end
-
-%hook MRUControlCenterButton
-
-- (void)layoutSubviews {
-    %orig;
-    LGStyleControlCenter(self, LGViewFromIvar(self, "_backgroundView"));
-}
-
-%end
-
-%hook MRUControlCenterView
-
-- (void)layoutSubviews {
-    %orig;
-    LGStyleControlCenter(self, LGViewFromIvar(self, "_materialView"));
 }
 
 %end
@@ -3453,6 +3263,7 @@ static BOOL LGAppLibrarySearchIsResizing(UIView *search, UIView *background) {
 
 - (void)layoutSubviews {
     %orig;
+    if (LGMaterialIsInControlCenter(self)) return;
     UIView *background = LGViewFromIvar(self, "_baseMaterialView");
     LGStyleSystemChrome(self, background, 0.0, LGHostIdentifierControlCenter);
 }
@@ -3497,26 +3308,6 @@ static BOOL LGAppLibrarySearchIsResizing(UIView *search, UIView *background) {
 
 %end
 
-%hook CCUIRoundButton
-
-- (void)layoutSubviews {
-    %orig;
-    UIView *background = nil;
-    UIView *normal = LGViewFromIvar(self, "_normalStateBackgroundView");
-    UIView *backgrounds[] = {LGViewFromIvar(self, "_selectedStateBackgroundView"),
-                             LGViewFromIvar(self, "_alternateSelectedStateBackgroundView"), normal};
-    for (UIView *candidate : backgrounds) {
-        if (!candidate.hidden && candidate.alpha > background.alpha && [candidate isDescendantOfView:self] &&
-            !CGRectIsEmpty(candidate.bounds)) {
-            background = candidate;
-        }
-    }
-    LGStyleControlCenter(self, background, background == normal
-        ? LGControlCenterStyle::Plate : LGControlCenterStyle::ActiveFill);
-}
-
-%end
-
 %hook PLPlatterActionButton
 
 - (void)layoutSubviews {
@@ -3547,6 +3338,7 @@ static BOOL LGAppLibrarySearchIsResizing(UIView *search, UIView *background) {
 
 - (void)layoutSubviews {
     %orig;
+    if (LGMaterialIsInControlCenter(self)) return;
     LGStyleSystemChrome(self, LGViewFromIvar(self, "_materialView"), 0.0, LGHostIdentifierControlCenter);
 }
 
@@ -3665,18 +3457,6 @@ static void LGReadLiveRendererStatus(int token) {
             method_getReturnType(iconHighlight, returnType, sizeof(returnType));
             if (strcmp(argType, @encode(BOOL)) == 0 && strcmp(returnType, @encode(void)) == 0) {
                 %init(ClosedFolderHighlight);
-            }
-        }
-        Class controlCenterClass = NSClassFromString(@"SBControlCenterController");
-        Method controlCenterProgress = class_getInstanceMethod(controlCenterClass,
-            @selector(controlCenterViewController:significantPresentationProgressChange:));
-        if (controlCenterProgress && method_getNumberOfArguments(controlCenterProgress) == 4) {
-            char progressType[8] = {}, returnType[8] = {};
-            method_getArgumentType(controlCenterProgress, 3, progressType, sizeof(progressType));
-            method_getReturnType(controlCenterProgress, returnType, sizeof(returnType));
-            if (strcmp(progressType, @encode(CGFloat)) == 0 && strcmp(returnType, @encode(void)) == 0) {
-                %init(ControlCenterPresentation);
-                LGControlCenterTracksPresentation = YES;
             }
         }
         Class displayClass = NSClassFromString(@"CSProminentDisplayView");
