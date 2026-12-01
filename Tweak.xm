@@ -517,8 +517,8 @@ static void LGLogDockRenderState(UIView *dock, UIView *background, CGFloat level
         return;
     }
 
-    NSString *state = [NSString stringWithFormat:@"path=%@ level=%.2f tintAlpha=%.3f nativeView=%@ nativeAlpha=%.2f",
-        path, level, LGGlassTintOpacity(level), NSStringFromClass(background.class), background.alpha];
+    NSString *state = [NSString stringWithFormat:@"path=%@ level=%.2f tintAlpha=%.3f nativeView=%@ nativeAlpha=%.2f nativeOpacity=%.2f",
+        path, level, LGGlassTintOpacity(level), NSStringFromClass(background.class), background.alpha, background.layer.opacity];
     if ([state isEqualToString:objc_getAssociatedObject(dock, &DockDiagnosticStateKey)]) {
         return;
     }
@@ -829,6 +829,52 @@ static void LGUpdateDockMotionLighting(LGGlassView *glass) {
         }];
 }
 
+@interface LGDockNativeBackdrop : NSObject
+@property (nonatomic, weak) CALayer *layer;
+@property (nonatomic) float originalOpacity;
+@property (nonatomic) float appliedOpacity;
+@end
+
+@implementation LGDockNativeBackdrop
+@end
+
+static char LGDockNativeBackdropKey;
+static const CGFloat LGDockNativeBackdropReduction = 0.25;
+
+static void LGSetDockBackdropOpacity(CALayer *layer, float opacity) {
+    if (layer.opacity == opacity) return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    layer.opacity = opacity;
+    [CATransaction commit];
+}
+
+static void LGRestoreDockBackdrop(UIView *dock) {
+    LGDockNativeBackdrop *state = objc_getAssociatedObject(dock, &LGDockNativeBackdropKey);
+    if (!state) return;
+    CALayer *layer = state.layer;
+    if (layer && layer.opacity == state.appliedOpacity) {
+        LGSetDockBackdropOpacity(layer, state.originalOpacity);
+    }
+    objc_setAssociatedObject(dock, &LGDockNativeBackdropKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+static void LGReduceDockBackdrop(UIView *dock, CALayer *layer, CGFloat level) {
+    LGDockNativeBackdrop *state = objc_getAssociatedObject(dock, &LGDockNativeBackdropKey);
+    if (!state || state.layer != layer) {
+        LGRestoreDockBackdrop(dock);
+        state = [LGDockNativeBackdrop new];
+        state.layer = layer;
+        state.originalOpacity = layer.opacity;
+        objc_setAssociatedObject(dock, &LGDockNativeBackdropKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    } else if (layer.opacity != state.appliedOpacity) {
+        state.originalOpacity = layer.opacity;
+    }
+
+    state.appliedOpacity = state.originalOpacity * (1.0 - LGDockNativeBackdropReduction * level);
+    LGSetDockBackdropOpacity(layer, state.appliedOpacity);
+}
+
 %hook SBDockView
 
 - (void)layoutSubviews {
@@ -851,6 +897,7 @@ static void LGUpdateDockMotionLighting(LGGlassView *glass) {
     }
     if (![background isDescendantOfView:self] ||
         CGRectIsEmpty(background.bounds)) {
+        LGRestoreDockBackdrop(self);
         return;
     }
 
@@ -887,6 +934,11 @@ static void LGUpdateDockMotionLighting(LGGlassView *glass) {
                                          LGHostIdentifierDock, overlay.superlayer.cornerRadius,
                                          kCACornerCurveContinuous, 1.0);
         [glass setLiveRefractionActive:live];
+        if (live && self.window && background != self) {
+            LGReduceDockBackdrop(self, background.layer, level);
+        } else {
+            LGRestoreDockBackdrop(self);
+        }
         [CATransaction commit];
         LGUpdateDockAdaptiveTint(self, background, glass, live);
         LGSetDockTouchGlass(self, glass);
@@ -897,6 +949,7 @@ static void LGUpdateDockMotionLighting(LGGlassView *glass) {
         return;
     }
 
+    LGRestoreDockBackdrop(self);
     LGSetDockTouchGlass(self, nil);
     if (self.window) {
         LGReportDockMotionGate(level <= 0.0 ? @"glass level is zero" : @"Reduce Transparency is enabled");
@@ -935,6 +988,7 @@ static void LGUpdateDockMotionLighting(LGGlassView *glass) {
 - (void)didMoveToWindow {
     %orig;
     if (!self.window) {
+        LGRestoreDockBackdrop(self);
         LGGlassView *glass = objc_getAssociatedObject(self, &DockBaseGlassViewKey);
         [glass setWallpaperCoreImage:nil];
         LGSetDockTouchGlass(self, nil);
