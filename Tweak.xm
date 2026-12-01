@@ -34,6 +34,7 @@ static const NSTimeInterval LGDockTintSampleDelay = 0.25;
 static const NSTimeInterval LGDockTintRetryInterval = 2.0;
 static const CGFloat LGDockTintNeutralSample = 0.50;
 static const CGFloat LGDockFallbackCornerRatio = 0.32;
+static const CGFloat LGDockWallpaperFeatherWidth = 4.0;
 
 @protocol LGWallpaperController <NSObject>
 + (instancetype)sharedInstance;
@@ -910,6 +911,7 @@ static void LGReduceDockBackdrop(UIView *dock, CALayer *layer, CGFloat level) {
     if (level > 0.0 && !UIAccessibilityIsReduceTransparencyEnabled()) {
         if (!glass) {
             glass = [[LGGlassView alloc] initWithFrame:CGRectZero];
+            glass.wallpaperCoreFeatherWidth = LGDockWallpaperFeatherWidth;
             objc_setAssociatedObject(self, &DockBaseGlassViewKey, glass, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
 

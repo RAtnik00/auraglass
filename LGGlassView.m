@@ -250,8 +250,11 @@ static id LGConfiguredFilter(Class<LGMaterialFilterFactory> factory, NSString *t
     CGFloat shortSide = MIN(CGRectGetWidth(bounds), CGRectGetHeight(bounds));
     CGFloat maxInset = shortSide * 0.25;
     CGFloat clearRim = MIN(self.compactWallpaperCore ? LGCompactWallpaperCoreClearRim : LGWallpaperCoreClearRim, maxInset);
-    CGFloat feather = MIN(self.compactWallpaperCore ? LGCompactWallpaperCoreFeatherWidth : LGWallpaperCoreFeatherWidth,
-                          maxInset - clearRim);
+    CGFloat featherWidth = self.wallpaperCoreFeatherWidth;
+    if (featherWidth <= 0.0) {
+        featherWidth = self.compactWallpaperCore ? LGCompactWallpaperCoreFeatherWidth : LGWallpaperCoreFeatherWidth;
+    }
+    CGFloat feather = MIN(featherWidth, maxInset - clearRim);
     [mask.sublayers enumerateObjectsUsingBlock:^(CALayer *band, NSUInteger index, BOOL *stop) {
         CGFloat fraction = (CGFloat)index / (LGWallpaperCoreFeatherBands - 1);
         CGFloat inset = clearRim + feather * fraction;
