@@ -2677,6 +2677,23 @@ static UIImage *LGRefractAppLibraryWallpaper(UIImage *image, CGRect sample, CGFl
 
 static __weak UIView *LGAppLibraryEdgeTestCard;
 
+static char LGAppLibrarySearchOriginalClipKey;
+
+static void LGSyncAppLibrarySearchGlassBounds(UIView *background, LGGlassView *material) {
+    CALayer *presentation = background.layer.presentationLayer;
+    CGRect bounds = presentation ? presentation.bounds : background.bounds;
+    if (CGRectIsEmpty(bounds) || CGRectEqualToRect(material.frame, bounds)) return;
+
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    material.frame = bounds;
+    [material layoutIfNeeded];
+    CALayer *host = material.opticalOverlayAnchor.superlayer;
+    CALayer *backdrop = objc_getAssociatedObject(host, &LGBackdropLayerKey);
+    backdrop.frame = host.bounds;
+    [CATransaction commit];
+}
+
 // All cards sample the same window-sized image in window coordinates.
 @interface LGAppLibraryWallpaper : NSObject
 @property (nonatomic, weak) UIWindow *window;
@@ -2726,13 +2743,17 @@ static __weak UIView *LGAppLibraryEdgeTestCard;
                 return [LGWallpaperImageContext() createCGImage:softened fromRect:ciCrop];
             }, YES);
     }
-    if (!self.image || CGRectIsEmpty(bounds)) return;
+    if (CGRectIsEmpty(bounds)) return;
 
     CALayer *windowLayer = window.layer.presentationLayer ?: window.layer;
     for (UIView *card in cards) {
         if (card.window != window || card.hidden) continue;
         LGGlassView *material = objc_getAssociatedObject(card, &SharedFolderMaterialKey);
         if (material.superview != card) continue;
+        if (objc_getAssociatedObject(card, &LGAppLibrarySearchOriginalClipKey)) {
+            LGSyncAppLibrarySearchGlassBounds(card, material);
+        }
+        if (!self.image) continue;
 
         CALayer *presentation = card.layer.presentationLayer;
         CGRect rect = presentation
@@ -2825,6 +2846,11 @@ static void LGDetachAppLibrarySearchGlass(UIView *search) {
     UIView *background = objc_getAssociatedObject(search, &LGAppLibrarySearchBackgroundKey);
     if (!background) return;
 
+    NSNumber *originalClip = objc_getAssociatedObject(background, &LGAppLibrarySearchOriginalClipKey);
+    if (originalClip) {
+        background.clipsToBounds = originalClip.boolValue;
+        objc_setAssociatedObject(background, &LGAppLibrarySearchOriginalClipKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
     LGStopAppLibraryWallpaper(background);
     LGRestoreAppLibraryCardFill(background);
     LGDetachSharedFolderMaterial(background);
@@ -2883,11 +2909,7 @@ static BOOL LGAppLibrarySearchIsResizing(UIView *search, UIView *background) {
     if (objc_getAssociatedObject(self, &LGAppLibrarySearchBackgroundKey) != background) {
         LGDetachAppLibrarySearchGlass(self);
     }
-    if (LGAppLibrarySearchIsResizing(self, background)) {
-        LGDetachAppLibrarySearchGlass(self);
-        LGSurfaceGlassShouldApply(self, NO);
-        return;
-    }
+    BOOL resizing = LGAppLibrarySearchIsResizing(self, background);
     CGFloat halfHeight = CGRectGetHeight(background.bounds) * 0.5;
     CGFloat nativeRadius = background.layer.cornerRadius ?: self.layer.cornerRadius;
     const CGFloat fallbackRadius = 16.0;
@@ -2897,7 +2919,14 @@ static BOOL LGAppLibrarySearchIsResizing(UIView *search, UIView *background) {
         LGApplySharedFolderMaterial(background, radius, LGCurrentGlassLevel, LGFolderSurfacePanel, NO)) {
         LGSurfaceGlassShouldApply(self, NO);
         objc_setAssociatedObject(self, &LGAppLibrarySearchBackgroundKey, background, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (!objc_getAssociatedObject(background, &LGAppLibrarySearchOriginalClipKey)) {
+            objc_setAssociatedObject(background, &LGAppLibrarySearchOriginalClipKey,
+                                     @(background.clipsToBounds), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        background.clipsToBounds = YES;
         LGReduceAppLibraryCardFill(background);
+        LGGlassView *material = objc_getAssociatedObject(background, &SharedFolderMaterialKey);
+        if (resizing) LGSyncAppLibrarySearchGlassBounds(background, material);
         LGTrackAppLibraryWallpaper(background);
         static dispatch_once_t firstSearchMaterial;
         dispatch_once(&firstSearchMaterial, ^{
@@ -2906,7 +2935,11 @@ static BOOL LGAppLibrarySearchIsResizing(UIView *search, UIView *background) {
         });
     } else {
         LGDetachAppLibrarySearchGlass(self);
-        LGStyleWallpaperMaterial(self, background, halfHeight, YES, LGHostIdentifierAppLibSearch);
+        if (resizing) {
+            LGSurfaceGlassShouldApply(self, NO);
+        } else {
+            LGStyleWallpaperMaterial(self, background, halfHeight, YES, LGHostIdentifierAppLibSearch);
+        }
     }
 }
 
