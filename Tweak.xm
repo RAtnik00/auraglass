@@ -1,28 +1,86 @@
+#import <os/log.h>
+#import "LGGlassView.h"
+#import <CoreMotion/CoreMotion.h>
+#import <UIKit/UIGestureRecognizerSubclass.h>
 #import <UIKit/UIKit.h>
+#import <UIKit/UIGestureRecognizerSubclass.h>
 #import <QuartzCore/QuartzCore.h>
+#import <CoreImage/CoreImage.h>
+#import <notify.h>
 #import <objc/runtime.h>
 #import "DockRefraction.h"
 #import "ClockRefraction.h"
+#import "GlassPreferences.h"
+#import "GlassMaterial.h"
+#import "LiveRenderer/Backdrop.h"
+
+static CGFloat LGCurrentGlassLevel = 1.0;
+static BOOL LGClockGlassEnabled = YES;
+static BOOL LGLibraryCategoriesGlassEnabled = YES;
+static BOOL LGLibrarySearchGlassEnabled = YES;
+static BOOL LGQuickActionsGlassEnabled = YES;
+static BOOL LGAlertsGlassEnabled = YES;
+static NSHashTable<UIView *> *LGGlassViews;
 
 @interface SBDockView : UIView
+@property (nonatomic, readonly) UIView *backgroundView;
 @end
 
 static char DockRimKey;
+static char DockBaseGlassViewKey;
+static char DockTouchObserverKey;
+static char DockAdaptiveSampleKey;
+static const NSTimeInterval LGDockTintSampleDelay = 0.25;
+static const NSTimeInterval LGDockTintRetryInterval = 2.0;
+static const CGFloat LGDockTintNeutralSample = 0.50;
+static const CGFloat LGDockFallbackCornerRatio = 0.32;
 
-@protocol LGWallpaperController
+@protocol LGWallpaperController <NSObject>
 + (instancetype)sharedInstance;
+- (UIView *)homeScreenWallpaperView;
+- (UIView *)homescreenWallpaperView;
 @end
 
 @interface UIApplication (LGHomeScreenState)
 - (BOOL)isShowingHomescreen;
 @end
 
-static char DockGlassKey;
+@protocol LGLockScreenManager <NSObject>
++ (instancetype)sharedInstance;
+- (BOOL)isLockScreenVisible;
+@end
 
-static BOOL LGHomeScreenIsVisible(void) {
+static char DockGlassKey;
+static char DockGlassLayerKey;
+static char DockSolidLayerKey;
+static char DockTintKey;
+static char DockReportedSolidKey;
+static char DockDiagnosticStateKey;
+static NSString *const LGBuildStamp = @(__DATE__ " " __TIME__);
+
+static BOOL LGHomeScreenIsVisible(UIView *dock) {
+    UIWindow *window = dock.window;
+    if (!window || !CGRectIntersectsRect(window.bounds, [dock convertRect:dock.bounds toView:window])) {
+        return NO;
+    }
+    for (UIView *view = dock; view; view = view.superview) {
+        if (view.hidden || view.alpha < 0.01) {
+            return NO;
+        }
+    }
+
     UIApplication *application = UIApplication.sharedApplication;
-    return [application respondsToSelector:@selector(isShowingHomescreen)] &&
-           [application isShowingHomescreen];
+    if ([application respondsToSelector:@selector(isShowingHomescreen)] && [application isShowingHomescreen]) {
+        return YES;
+    }
+
+    if (!window.isKeyWindow || application.applicationState != UIApplicationStateActive) {
+        return NO;
+    }
+    Class<LGLockScreenManager> managerClass = (Class<LGLockScreenManager>)NSClassFromString(@"SBLockScreenManager");
+    id<LGLockScreenManager> manager = class_getClassMethod(managerClass, @selector(sharedInstance))
+        ? [managerClass sharedInstance] : nil;
+    return [manager respondsToSelector:@selector(isLockScreenVisible)] && ![manager isLockScreenVisible];
 }
 
 static BOOL LGWallpaperCropHasCoverage(CGImageRef image) {
@@ -43,31 +101,95 @@ static BOOL LGWallpaperCropHasCoverage(CGImageRef image) {
     return YES;
 }
 
-static UIView *LGWallpaperView(id controller, const char *name) {
-    Ivar ivar = class_getInstanceVariable([controller class], name);
+static UIView *LGViewFromIvar(id owner, const char *name) {
+    Ivar ivar = class_getInstanceVariable([owner class], name);
     if (!ivar || ivar_getTypeEncoding(ivar)[0] != '@') {
         return nil;
     }
-
-    id view = object_getIvar(controller, ivar);
+    id view = object_getIvar(owner, ivar);
     return [view isKindOfClass:[UIView class]] ? view : nil;
 }
 
 typedef CGImageRef (^LGWallpaperRenderer)(CGImageRef source, CGRect crop, CGFloat cropScale);
 
+@interface LGWallpaperFrame : NSObject
+@property (nonatomic, strong) UIImage *image;
+@property (nonatomic) CGRect bounds;
+@property (nonatomic) CFTimeInterval capturedAt;
+@end
+
+@implementation LGWallpaperFrame
+@end
+
+static char WallpaperFramesKey;
+
+static BOOL LGWallpaperCropFits(CGRect bounds, CGRect crop) {
+    const CGFloat edgeTolerance = 8.0;
+    if (CGRectIsEmpty(bounds) || CGRectIsEmpty(crop) || CGRectIsInfinite(crop) ||
+        !CGRectContainsRect(CGRectInset(bounds, -edgeTolerance, -edgeTolerance), crop)) {
+        return NO;
+    }
+    CGRect overlap = CGRectIntersection(bounds, crop);
+    return CGRectGetWidth(overlap) >= 0.85 * CGRectGetWidth(crop) &&
+           CGRectGetHeight(overlap) >= 0.85 * CGRectGetHeight(crop);
+}
+
+static UIImage *LGCaptureWallpaper(UIView *wallpaper, CGRect bounds, BOOL usePresentedFrame, BOOL reuseFrame) {
+    // Adjacent SpringBoard surfaces can share the same wallpaper capture during layout.
+    NSMutableDictionary<NSNumber *, LGWallpaperFrame *> *frames = nil;
+    if (reuseFrame) {
+        frames = objc_getAssociatedObject(wallpaper, &WallpaperFramesKey);
+        if (!frames) {
+            frames = [NSMutableDictionary dictionary];
+            objc_setAssociatedObject(wallpaper, &WallpaperFramesKey, frames, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        LGWallpaperFrame *recent = frames[@(usePresentedFrame)];
+        if (recent && CGRectEqualToRect(recent.bounds, bounds) && CACurrentMediaTime() - recent.capturedAt < 0.08) {
+            return recent.image;
+        }
+    }
+
+    UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat defaultFormat];
+    format.scale = 1.0;
+    format.opaque = NO;
+    format.preferredRange = UIGraphicsImageRendererFormatRangeStandard;
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:bounds.size format:format];
+    __block BOOL drewWallpaper = NO;
+    UIImage *image = [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
+        drewWallpaper = [wallpaper drawViewHierarchyInRect:(CGRect){CGPointZero, bounds.size}
+                                       afterScreenUpdates:!usePresentedFrame];
+    }];
+    if (!drewWallpaper || !image.CGImage) {
+        return nil;
+    }
+    if (frames) {
+        LGWallpaperFrame *frame = [LGWallpaperFrame new];
+        frame.image = image;
+        frame.bounds = bounds;
+        frame.capturedAt = CACurrentMediaTime();
+        frames[@(usePresentedFrame)] = frame;
+    }
+    return image;
+}
+
 static UIImage *LGRenderWallpaperView(UIView *wallpaper, UIView *target,
                                       BOOL usePresentedFrame, CGFloat cropScale,
-                                      LGWallpaperRenderer render, NSString **diagnostic) {
-    UIWindow *wallpaperWindow = wallpaper.window;
-    UIWindow *targetWindow = target.window;
-    if (!wallpaperWindow || !targetWindow || wallpaperWindow == targetWindow ||
-        wallpaperWindow.screen != targetWindow.screen) {
-        *diagnostic = @"Окно обоев недоступно";
+                                      BOOL reuseFrame, LGWallpaperRenderer render, NSString **diagnostic) {
+    BOOL sourceIsWindow = [wallpaper isKindOfClass:UIWindow.class];
+    UIWindow *wallpaperWindow = sourceIsWindow ? (UIWindow *)wallpaper : wallpaper.window;
+    UIWindow *targetWindow = [target isKindOfClass:UIWindow.class] ? (UIWindow *)target : target.window;
+    if (!wallpaperWindow || !targetWindow || wallpaperWindow.screen != targetWindow.screen) {
+        *diagnostic = [NSString stringWithFormat:@"window mismatch (source=%@ target=%@)",
+            NSStringFromClass(wallpaperWindow.class) ?: @"none", NSStringFromClass(targetWindow.class) ?: @"none"];
+        return nil;
+    }
+    if (wallpaper == targetWindow || [target isDescendantOfView:wallpaper]) {
+        *diagnostic = @"source also contains the target";
         return nil;
     }
 
     CGRect bounds = wallpaper.bounds;
-    CGRect targetRect = [target convertRect:target.bounds toView:targetWindow];
+    CGRect targetRect = target == targetWindow ? target.bounds : [target convertRect:target.bounds toView:targetWindow];
     CGRect windowRect = [targetWindow convertRect:targetRect toWindow:wallpaperWindow];
     CGRect crop = [wallpaper convertRect:windowRect fromView:wallpaperWindow];
     CGPoint displayCenter = CGPointMake(CGRectGetMidX(targetWindow.bounds), CGRectGetMidY(targetWindow.bounds));
@@ -86,24 +208,14 @@ static UIImage *LGRenderWallpaperView(UIView *wallpaper, UIView *target,
     crop.origin.y = cropCenter.y + (crop.origin.y - cropCenter.y) * cropScale;
     crop.size.width *= cropScale;
     crop.size.height *= cropScale;
-    if (CGRectIsEmpty(crop) || !CGRectContainsRect(bounds, crop)) {
-        *diagnostic = @"Участок за пределами снимка обоев";
+    if (!LGWallpaperCropFits(bounds, crop)) {
+        *diagnostic = [NSString stringWithFormat:@"crop %@ outside bounds %@ (target %@)",
+            NSStringFromCGRect(crop), NSStringFromCGRect(bounds), NSStringFromCGRect(targetRect)];
         return nil;
     }
 
-    UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat defaultFormat];
-    format.scale = 1.0;
-    format.opaque = NO;
-    format.preferredRange = UIGraphicsImageRendererFormatRangeStandard;
-    UIGraphicsImageRenderer *renderer =
-        [[UIGraphicsImageRenderer alloc] initWithSize:bounds.size format:format];
-
-    __block BOOL drewWallpaper = NO;
-    UIImage *snapshot = [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
-        drewWallpaper = [wallpaper drawViewHierarchyInRect:(CGRect){CGPointZero, bounds.size}
-                                       afterScreenUpdates:!usePresentedFrame];
-    }];
-    if (!drewWallpaper || !snapshot.CGImage) {
+    UIImage *snapshot = LGCaptureWallpaper(wallpaper, bounds, usePresentedFrame, reuseFrame);
+    if (!snapshot) {
         *diagnostic = @"UIKit не смог снять обои";
         return nil;
     }
@@ -111,18 +223,21 @@ static UIImage *LGRenderWallpaperView(UIView *wallpaper, UIView *target,
     CGRect pixels = CGRectIntegral(CGRectOffset(crop, -bounds.origin.x, -bounds.origin.y));
     CGRect imageBounds = CGRectMake(0, 0, CGImageGetWidth(snapshot.CGImage),
                                     CGImageGetHeight(snapshot.CGImage));
-    if (!CGRectContainsRect(imageBounds, pixels)) {
-        *diagnostic = @"Участок за пределами снимка обоев";
+    if (!LGWallpaperCropFits(imageBounds, pixels)) {
+        *diagnostic = [NSString stringWithFormat:@"pixel crop %@ outside image %@",
+            NSStringFromCGRect(pixels), NSStringFromCGRect(imageBounds)];
         return nil;
     }
 
-    CGRect sampleRect = CGRectIntersection(CGRectInset(pixels, -7.0, -7.0), imageBounds);
+    // Include pixels beyond the edge for the lens displacement and the Gaussian blur.
+    const CGFloat padding = LGMaximumRefractionShift + 12.0;
+    CGRect sampleRect = CGRectIntersection(CGRectInset(pixels, -padding, -padding), imageBounds);
     CGImageRef source = CGImageCreateWithImageInRect(snapshot.CGImage, sampleRect);
     if (!source || !LGWallpaperCropHasCoverage(source)) {
         if (source) {
             CGImageRelease(source);
         }
-        sampleRect = pixels;
+        sampleRect = CGRectIntersection(pixels, imageBounds);
         source = CGImageCreateWithImageInRect(snapshot.CGImage, sampleRect);
     }
 
@@ -136,6 +251,7 @@ static UIImage *LGRenderWallpaperView(UIView *wallpaper, UIView *target,
         return nil;
     }
 
+    // Keep the requested origin and dimensions. The renderer extends edge pixels when needed.
     CGRect targetInSource = CGRectOffset(pixels, -sampleRect.origin.x, -sampleRect.origin.y);
     CGImageRef refracted = render(source, targetInSource, cropScale);
     CGImageRelease(source);
@@ -149,7 +265,9 @@ static UIImage *LGRenderWallpaperView(UIView *wallpaper, UIView *target,
     return image;
 }
 
-static UIImage *LGRenderWallpaper(UIView *target, CGFloat layerCropScale, LGWallpaperRenderer render) {
+static UIImage *LGRenderWallpaper(UIView *target, NSString *surface, CGFloat layerCropScale,
+                                  LGWallpaperRenderer render, BOOL reuseFrame = NO, BOOL preferHomeWallpaper = YES,
+                                  BOOL preferPresentedFrame = YES) {
     Class<LGWallpaperController> controllerClass =
         (Class<LGWallpaperController>)NSClassFromString(@"SBWallpaperController");
     if (!class_getClassMethod(controllerClass, @selector(sharedInstance))) {
@@ -157,137 +275,625 @@ static UIImage *LGRenderWallpaper(UIView *target, CGFloat layerCropScale, LGWall
         return nil;
     }
 
-    id controller = [controllerClass sharedInstance];
+    id<LGWallpaperController> controller = [controllerClass sharedInstance];
+    UIView *homeWallpaper = nil;
+    if (preferHomeWallpaper) {
+        if ([controller respondsToSelector:@selector(homeScreenWallpaperView)]) {
+            homeWallpaper = controller.homeScreenWallpaperView;
+        }
+        if (![homeWallpaper isKindOfClass:UIView.class] &&
+            [controller respondsToSelector:@selector(homescreenWallpaperView)]) {
+            homeWallpaper = controller.homescreenWallpaperView;
+        }
+    }
     UIView *sources[] = {
-        LGWallpaperView(controller, "_wallpaperWindow"),
-        LGWallpaperView(controller, "_wallpaperContainerView"),
+        homeWallpaper,
+        LGViewFromIvar(controller, "_wallpaperWindow"),
+        LGViewFromIvar(controller, "_wallpaperContainerView"),
     };
-    NSString *sourceNames[] = {@"окно", @"слой"};
-    const CGFloat cropScales[] = {1.0, layerCropScale};
-    const BOOL captureModes[] = {YES, NO};
+    NSString *sourceNames[] = {@"home view", @"window", @"container"};
+    const CGFloat cropScales[] = {1.0, 1.0, layerCropScale};
+    const BOOL captureModes[] = {preferPresentedFrame, !preferPresentedFrame};
 
     for (BOOL usePresentedFrame : captureModes) {
-        for (NSUInteger index = 0; index < 2; ++index) {
+        for (NSUInteger index = 0; index < sizeof(sources) / sizeof(sources[0]); ++index) {
             UIView *wallpaper = sources[index];
-            if (!wallpaper) {
+            if (![wallpaper isKindOfClass:UIView.class]) {
                 continue;
             }
 
             NSString *failure = nil;
             CGFloat cropScale = cropScales[index];
             UIImage *image = LGRenderWallpaperView(wallpaper, target, usePresentedFrame,
-                                                   cropScale, render, &failure);
+                                                   cropScale, reuseFrame, render, &failure);
             if (image) {
-                NSLog(@"[LiquidGlass16] Wallpaper captured (%@, presented=%d, scale=%.3f)",
-                      sourceNames[index], usePresentedFrame, cropScale);
+                NSLog(@"[LiquidGlass16] %@ wallpaper captured (%@, presented=%d, scale=%.3f)",
+                      surface, sourceNames[index], usePresentedFrame, cropScale);
                 return image;
             }
 
-            NSLog(@"[LiquidGlass16] Wallpaper capture failed (%@, presented=%d): %@",
-                  sourceNames[index], usePresentedFrame, failure);
+            NSLog(@"[LiquidGlass16] %@ wallpaper capture failed (%@, presented=%d): %@",
+                  surface, sourceNames[index], usePresentedFrame, failure);
         }
     }
     return nil;
 }
 
-static UIImage *LGWallpaperUnderDock(UIView *background, CGFloat radius) {
+static CGFloat LGHomeWallpaperScale(UIView *target) {
     // Measured on the 375 × 812 pt portrait Home Screen with the stock wallpaper.
-    CGSize viewport = background.window.bounds.size;
-    CGFloat scale = CGSizeEqualToSize(viewport, CGSizeMake(375.0, 812.0)) ? 0.912 : 1.0;
-    return LGRenderWallpaper(background, scale, ^CGImageRef(CGImageRef source, CGRect crop, CGFloat cropScale) {
-        return LGCreateRefractedDockImage(source, crop, radius * cropScale);
-    });
+    UIWindow *window = [target isKindOfClass:UIWindow.class] ? (UIWindow *)target : target.window;
+    return CGSizeEqualToSize(window.bounds.size, CGSizeMake(375.0, 812.0)) ? 0.912 : 1.0;
 }
 
-static void LGShowDockGlass(UIView *background, CALayer *rim) {
-    if (!background.window || objc_getAssociatedObject(background, &DockGlassKey)) {
-        return;
+static CIContext *LGWallpaperImageContext(void) {
+    static CIContext *context;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        context = [CIContext contextWithOptions:@{kCIContextCacheIntermediates: @NO}];
+    });
+    return context;
+}
+
+static CGImageRef LGCreateDiffusedRefraction(CGImageRef source, CGRect crop, CGFloat radius,
+                                             CGFloat level, CGFloat sigma, CGFloat centerOpacity) {
+    CIContext *context = LGWallpaperImageContext();
+    CIImage *original = [CIImage imageWithCGImage:source];
+    CIImage *softened = [original.imageByClampingToExtent imageByApplyingGaussianBlurWithSigma:sigma];
+    CGImageRef blurred = [context createCGImage:softened fromRect:original.extent];
+    if (!blurred) {
+        return NULL;
+    }
+    CGImageRef result = LGCreateRefractedRoundedImage(blurred, crop, radius, level, centerOpacity);
+    CGImageRelease(blurred);
+    return result;
+}
+
+static UIColor *LGDockTint(CGImageRef crop) {
+    const size_t width = 8;
+    const size_t height = 3;
+    CGContextRef context = LGCreatePixelContext(width, height);
+    if (!context) {
+        return nil;
+    }
+    CGContextSetInterpolationQuality(context, kCGInterpolationHigh);
+    CGContextDrawImage(context, CGRectMake(0, 0, width, height), crop);
+
+    const uint8_t *pixels = (const uint8_t *)CGBitmapContextGetData(context);
+    size_t stride = CGBitmapContextGetBytesPerRow(context);
+    unsigned int channels[4] = {0};
+    for (size_t y = 0; y < height; ++y) {
+        for (size_t x = 0; x < width; ++x) {
+            const uint8_t *pixel = pixels + y * stride + x * 4;
+            for (size_t channel = 0; channel < 4; ++channel) {
+                channels[channel] += pixel[channel];
+            }
+        }
+    }
+    CGContextRelease(context);
+    if (!channels[3]) {
+        return nil;
     }
 
-    objc_setAssociatedObject(background, &DockGlassKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 4), dispatch_get_main_queue(), ^{
-        if (!LGHomeScreenIsVisible() || !background.window || rim.superlayer != background.layer) {
-            NSLog(@"[LiquidGlass16] Capture postponed: home screen not ready");
+    // Keep dark wallpapers readable while carrying their hue into the solid fill.
+    CGFloat weight = 0.60 / channels[3];
+    return [UIColor colorWithRed:0.24 + channels[0] * weight
+                           green:0.24 + channels[1] * weight
+                            blue:0.24 + channels[2] * weight
+                           alpha:1.0];
+}
+
+static void LGUpdateDockFill(UIView *background, CALayer *rim, CGFloat level) {
+    UIColor *tint = objc_getAssociatedObject(background, &DockTintKey);
+    CALayer *solid = objc_getAssociatedObject(background, &DockSolidLayerKey);
+    if (!solid && level >= 1.0) {
+        return;
+    }
+    if (!solid) {
+        solid = [CALayer layer];
+        objc_setAssociatedObject(background, &DockSolidLayerKey, solid, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+
+    CALayer *preview = objc_getAssociatedObject(background, &DockGlassLayerKey);
+    if (solid.superlayer != background.layer) {
+        [background.layer insertSublayer:solid below:preview.superlayer == background.layer ? preview : rim];
+    }
+    solid.frame = rim.frame;
+    solid.cornerRadius = rim.cornerRadius;
+    solid.cornerCurve = rim.cornerCurve;
+    solid.backgroundColor = (tint ?: [UIColor colorWithWhite:0.32 alpha:1.0]).CGColor;
+    solid.opacity = 1.0 - level;
+}
+
+static void LGShowDockGlass(UIView *background, CALayer *rim, CGFloat level, NSUInteger attempt = 0) {
+    CALayer *preview = objc_getAssociatedObject(background, &DockGlassLayerKey);
+    if (level <= 0.0) {
+        [preview removeFromSuperlayer];
+        objc_setAssociatedObject(background, &DockGlassLayerKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (objc_getAssociatedObject(background, &DockTintKey)) {
             objc_setAssociatedObject(background, &DockGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             return;
         }
+    }
 
-        UIImage *image = LGWallpaperUnderDock(background, rim.cornerRadius);
-        if (!image.CGImage) {
+    preview.opacity = 0.95 * level;
+    CGFloat tintAmount = level > 0.0 ? LGGlassTintAmount : 0.0;
+    NSArray *request = @[@(level), @(tintAmount)];
+    if (!background.window || [request isEqual:objc_getAssociatedObject(background, &DockGlassKey)]) {
+        return;
+    }
+
+    objc_setAssociatedObject(background, &DockGlassKey, request, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, attempt == 0 ? NSEC_PER_SEC / 4 : NSEC_PER_SEC / 2),
+                   dispatch_get_main_queue(), ^{
+        if (LGCurrentGlassLevel != level || (level > 0.0 && LGGlassTintAmount != tintAmount) ||
+            objc_getAssociatedObject(background, &DockGlassKey) != request) {
+            return;
+        }
+        if (!background.window || rim.superlayer != background.layer) {
+            objc_setAssociatedObject(background, &DockGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            return;
+        }
+        if (!LGHomeScreenIsVisible(background)) {
+            objc_setAssociatedObject(background, &DockGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            if (attempt < 2) {
+                LGShowDockGlass(background, rim, level, attempt + 1);
+            } else {
+                NSLog(@"[LiquidGlass16] Dock capture deferred (build=%@ level=%.0f keyWindow=%d)",
+                      LGBuildStamp, level * 100.0, background.window.isKeyWindow);
+            }
             return;
         }
 
-        CALayer *preview = [CALayer layer];
+        __block UIColor *tint = nil;
+        UIImage *image = LGRenderWallpaper(background, @"Dock", LGHomeWallpaperScale(background),
+            ^CGImageRef(CGImageRef source, CGRect crop, CGFloat cropScale) {
+                CGRect bounds = CGRectMake(0, 0, CGImageGetWidth(source), CGImageGetHeight(source));
+                CGImageRef sample = CGImageCreateWithImageInRect(source, CGRectIntersection(crop, bounds));
+                if (sample) {
+                    tint = LGDockTint(sample);
+                    if (level <= 0.0) {
+                        return sample;
+                    }
+                    CGImageRelease(sample);
+                }
+                return LGCreateDiffusedRefraction(source, crop, rim.cornerRadius * cropScale, level,
+                                                  0.25 + 1.65 * tintAmount, 1.0);
+            });
+        if (objc_getAssociatedObject(background, &DockGlassKey) != request) {
+            return;
+        }
+        if (!image.CGImage) {
+            objc_setAssociatedObject(background, &DockGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            if (attempt < 2) {
+                LGShowDockGlass(background, rim, level, attempt + 1);
+            }
+            return;
+        }
+        if (tint) {
+            objc_setAssociatedObject(background, &DockTintKey, tint, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            LGUpdateDockFill(background, rim, level);
+            [CATransaction commit];
+        }
+        if (level <= 0.0) {
+            NSLog(@"[LiquidGlass16] Dock solid wallpaper tint: %@", tint ? @"sampled" : @"fallback");
+            return;
+        }
+
+        CALayer *preview = objc_getAssociatedObject(background, &DockGlassLayerKey);
+        if (!preview) {
+            preview = [CALayer layer];
+            objc_setAssociatedObject(background, &DockGlassLayerKey, preview, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
         preview.frame = rim.frame;
         preview.cornerRadius = rim.cornerRadius;
         preview.cornerCurve = rim.cornerCurve;
         preview.masksToBounds = YES;
-        preview.opacity = 0.72;
+        preview.opacity = 0.95 * level;
         preview.contents = (__bridge id)image.CGImage;
         [background.layer insertSublayer:preview below:rim];
         NSLog(@"[LiquidGlass16] Dock glass installed");
     });
 }
 
+static void LGLogDockRenderState(UIView *dock, UIView *background, CGFloat level, NSString *path) {
+    if (!dock.window) {
+        return;
+    }
+
+    NSString *state = [NSString stringWithFormat:@"path=%@ level=%.2f tintAlpha=%.3f nativeView=%@ nativeAlpha=%.2f",
+        path, level, LGGlassTintOpacity(level), NSStringFromClass(background.class), background.alpha];
+    if ([state isEqualToString:objc_getAssociatedObject(dock, &DockDiagnosticStateKey)]) {
+        return;
+    }
+    objc_setAssociatedObject(dock, &DockDiagnosticStateKey, state, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    NSLog(@"[LiquidGlass16] Dock %@", state);
+}
+
+@interface LGDockAdaptiveSample : NSObject
+@property (nonatomic, weak) UIWindow *window;
+@property (nonatomic, weak) UIView *background;
+@property (nonatomic) CGRect rect;
+@property (nonatomic, strong) NSNumber *luma;
+@property (nonatomic) CFTimeInterval retryAt;
+@property (nonatomic) BOOL pending;
+@end
+
+@implementation LGDockAdaptiveSample
+@end
+
+static NSNumber *LGSampleDockBackdropLuma(UIView *background) {
+    UIImage *wallpaper = LGRenderWallpaper(background, @"Dock tint", LGHomeWallpaperScale(background),
+        ^CGImageRef(CGImageRef source, CGRect crop, CGFloat cropScale) {
+            CGRect bounds = CGRectMake(0, 0, CGImageGetWidth(source), CGImageGetHeight(source));
+            CGRect region = CGRectIntersection(bounds, crop);
+            return CGRectIsEmpty(region) ? NULL : CGImageCreateWithImageInRect(source, region);
+        }, YES);
+    if (!wallpaper.CGImage) {
+        return nil;
+    }
+    CGContextRef pixelContext = LGCreatePixelContext(1, 1);
+    if (!pixelContext) {
+        return nil;
+    }
+    CGContextSetInterpolationQuality(pixelContext, kCGInterpolationHigh);
+    CGContextDrawImage(pixelContext, CGRectMake(0, 0, 1, 1), wallpaper.CGImage);
+    const uint8_t *pixel = (const uint8_t *)CGBitmapContextGetData(pixelContext);
+    NSNumber *result = nil;
+    if (pixel && pixel[3] >= 250) {
+        CGFloat luma = (0.2126 * pixel[0] + 0.7152 * pixel[1] + 0.0722 * pixel[2]) / pixel[3];
+        result = @(luma);
+    }
+    CGContextRelease(pixelContext);
+    return result;
+}
+
+static void LGUpdateDockAdaptiveTint(UIView *dock, UIView *background, LGGlassView *glass) {
+    UIWindow *window = background.window;
+    if (!window) {
+        return;
+    }
+    CGRect rect = CGRectIntegral([background convertRect:background.bounds toView:window]);
+    LGDockAdaptiveSample *sample = objc_getAssociatedObject(dock, &DockAdaptiveSampleKey);
+    if (sample.background != background || sample.window != window || !CGRectEqualToRect(sample.rect, rect)) {
+        sample = [LGDockAdaptiveSample new];
+        sample.background = background;
+        sample.window = window;
+        sample.rect = rect;
+        objc_setAssociatedObject(dock, &DockAdaptiveSampleKey, sample, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    [glass updateBackdropLuma:sample.luma ? sample.luma.doubleValue : LGDockTintNeutralSample
+                 tintStrength:LGGlassTintAmount];
+    if (sample.luma || sample.pending || CACurrentMediaTime() < sample.retryAt) {
+        return;
+    }
+    sample.pending = YES;
+    __weak UIView *weakDock = dock;
+    __weak LGGlassView *weakGlass = glass;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, LGDockTintSampleDelay * NSEC_PER_SEC),
+                   dispatch_get_main_queue(), ^{
+        UIView *owner = weakDock;
+        LGGlassView *material = weakGlass;
+        UIView *target = sample.background;
+        sample.pending = NO;
+        if (!owner || objc_getAssociatedObject(owner, &DockAdaptiveSampleKey) != sample ||
+            !target.window || target.window != sample.window || material.window != target.window) {
+            return;
+        }
+        if (LGCurrentGlassLevel <= 0.0 || UIAccessibilityIsReduceTransparencyEnabled()) {
+            return;
+        }
+        sample.retryAt = CACurrentMediaTime() + LGDockTintRetryInterval;
+        if (!LGHomeScreenIsVisible(target)) {
+            return;
+        }
+        sample.luma = LGSampleDockBackdropLuma(target);
+        if (sample.luma) {
+            [material updateBackdropLuma:sample.luma.doubleValue tintStrength:LGGlassTintAmount];
+        }
+    });
+}
+
+// This recognizer only observes touches; it never recognizes a gesture.
+@interface LGDockTouchObserver : UIGestureRecognizer
+@property (nonatomic, weak) LGGlassView *glass;
+@property (nonatomic, weak) UITouch *trackedTouch;
+- (void)stopObserving;
+@end
+
+@implementation LGDockTouchObserver
+
+- (BOOL)canPreventGestureRecognizer:(UIGestureRecognizer *)other { return NO; }
+- (BOOL)canBePreventedByGestureRecognizer:(UIGestureRecognizer *)other { return NO; }
+
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    if (self.trackedTouch) {
+        return;
+    }
+    LGGlassView *glass = self.glass;
+    if (!glass.window) {
+        self.state = UIGestureRecognizerStateFailed;
+        return;
+    }
+    for (UITouch *touch in touches) {
+        CGPoint point = [touch locationInView:glass];
+        if (CGRectContainsPoint(glass.bounds, point)) {
+            self.trackedTouch = touch;
+            [glass beginPressAtPoint:point];
+            return;
+        }
+    }
+    self.state = UIGestureRecognizerStateFailed;
+}
+
+- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    UITouch *touch = self.trackedTouch;
+    if (touch && [touches containsObject:touch]) {
+        LGGlassView *glass = self.glass;
+        [glass movePressToPoint:[touch locationInView:glass]];
+    }
+}
+
+- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    UITouch *touch = self.trackedTouch;
+    if (touch && [touches containsObject:touch]) {
+        [self stopObserving];
+        self.state = UIGestureRecognizerStateFailed;
+    }
+}
+
+- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    [self touchesEnded:touches withEvent:event];
+}
+
+- (void)stopObserving {
+    [self.glass endPress];
+    self.trackedTouch = nil;
+}
+
+- (void)reset {
+    [super reset];
+    [self stopObserving];
+}
+
+@end
+
+static void LGSetDockTouchGlass(UIView *dock, LGGlassView *glass) {
+    LGDockTouchObserver *observer = objc_getAssociatedObject(dock, &DockTouchObserverKey);
+    if (!observer && glass) {
+        observer = [[LGDockTouchObserver alloc] initWithTarget:nil action:NULL];
+        observer.cancelsTouchesInView = NO;
+        observer.delaysTouchesBegan = NO;
+        observer.delaysTouchesEnded = NO;
+        [dock addGestureRecognizer:observer];
+        objc_setAssociatedObject(dock, &DockTouchObserverKey, observer, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (observer.glass != glass) {
+        [observer stopObserving];
+        observer.glass = glass;
+    }
+    observer.enabled = glass != nil;
+}
+
+static const NSTimeInterval LGDockMotionInterval = 1.0 / 20.0;
+static const CGFloat LGDockMotionBlend = 0.30;
+static const CGFloat LGDockMotionMaxOffsetX = 0.24;
+static const CGFloat LGDockMotionMaxOffsetY = 0.36;
+static const CGFloat LGDockMotionDeadZone = 0.002;
+
+static CMMotionManager *LGDockMotionManager;
+static __weak LGGlassView *LGDockMotionGlass;
+static CGPoint LGDockMotionOffset;
+static NSUInteger LGDockMotionGeneration;
+
+static NSString *LGDockMotionBlockReason(LGGlassView *glass) {
+    UIApplication *application = UIApplication.sharedApplication;
+    if (!glass.window) return @"no Dock window";
+    if (!glass.window.isKeyWindow) return @"Dock window is not key";
+    if (application.applicationState != UIApplicationStateActive) return @"SpringBoard is not active";
+    if (UIAccessibilityIsReduceMotionEnabled()) return @"Reduce Motion is enabled";
+    if (UIAccessibilityIsReduceTransparencyEnabled()) return @"Reduce Transparency is enabled";
+    if ([application respondsToSelector:@selector(isShowingHomescreen)] && ![application isShowingHomescreen]) {
+        return @"SpringBoard reports Home Screen hidden";
+    }
+    return LGHomeScreenIsVisible(glass) ? nil : @"Dock is not visible";
+}
+
+static void LGReportDockMotionGate(NSString *reason) {
+    static NSString *lastState;
+    NSString *state = reason ?: @"ready";
+    if ([lastState isEqualToString:state]) return;
+    lastState = state;
+    NSLog(@"[LiquidGlass16] Dock motion gate: %@", state);
+}
+
+static void LGStopDockMotionLighting(void) {
+    if (!LGDockMotionGlass && !LGDockMotionManager.deviceMotionActive) {
+        return;
+    }
+    ++LGDockMotionGeneration;
+    [LGDockMotionManager stopDeviceMotionUpdates];
+    NSLog(@"[LiquidGlass16] Dock motion stopped");
+    [LGDockMotionGlass updateRimLightingOffset:CGPointZero];
+    LGDockMotionGlass = nil;
+    LGDockMotionOffset = CGPointZero;
+}
+
+static void LGUpdateDockMotionLighting(LGGlassView *glass) {
+    NSString *reason = LGDockMotionBlockReason(glass);
+    if (reason) {
+        LGReportDockMotionGate(reason);
+        if (LGDockMotionGlass == glass) {
+            LGStopDockMotionLighting();
+        }
+        return;
+    }
+    if (LGDockMotionGlass == glass && LGDockMotionManager.deviceMotionActive) {
+        return;
+    }
+    LGStopDockMotionLighting();
+    if (!LGDockMotionManager) {
+        LGDockMotionManager = [CMMotionManager new];
+        LGDockMotionManager.deviceMotionUpdateInterval = LGDockMotionInterval;
+    }
+    if (!LGDockMotionManager.deviceMotionAvailable) {
+        LGReportDockMotionGate(@"device motion unavailable");
+        return;
+    }
+    LGReportDockMotionGate(nil);
+
+    LGDockMotionGlass = glass;
+    NSUInteger generation = ++LGDockMotionGeneration;
+    __block BOOL reportedFirstSample = NO;
+    NSLog(@"[LiquidGlass16] Dock motion start requested (%.0f Hz)", 1.0 / LGDockMotionInterval);
+    [LGDockMotionManager startDeviceMotionUpdatesToQueue:NSOperationQueue.mainQueue
+        withHandler:^(CMDeviceMotion *motion, NSError *error) {
+            if (generation != LGDockMotionGeneration) {
+                return;
+            }
+            LGGlassView *target = LGDockMotionGlass;
+            if (error) {
+                NSLog(@"[LiquidGlass16] Dock motion error: %@ (%ld)", error.domain, (long)error.code);
+            }
+            NSString *stopReason = error ? @"CoreMotion error" : LGDockMotionBlockReason(target);
+            if (stopReason) {
+                LGReportDockMotionGate(stopReason);
+                LGStopDockMotionLighting();
+                return;
+            }
+            if (!motion) {
+                return;
+            }
+
+            CMAcceleration gravity = motion.gravity;
+            if (!reportedFirstSample) {
+                reportedFirstSample = YES;
+                NSLog(@"[LiquidGlass16] Dock motion first sample: gravity=(%.3f, %.3f, %.3f)",
+                      gravity.x, gravity.y, gravity.z);
+            }
+            CGPoint desired = CGPointMake(gravity.x * LGDockMotionMaxOffsetX,
+                                          -gravity.y * LGDockMotionMaxOffsetY);
+            LGDockMotionOffset.x += (desired.x - LGDockMotionOffset.x) * LGDockMotionBlend;
+            LGDockMotionOffset.y += (desired.y - LGDockMotionOffset.y) * LGDockMotionBlend;
+            CGPoint offset = LGDockMotionOffset;
+            if (fabs(offset.x) < LGDockMotionDeadZone) offset.x = 0.0;
+            if (fabs(offset.y) < LGDockMotionDeadZone) offset.y = 0.0;
+            [target updateRimLightingOffset:offset];
+        }];
+}
+
 %hook SBDockView
 
 - (void)layoutSubviews {
     %orig;
+    [LGGlassViews addObject:self];
 
-    Ivar backgroundIvar = class_getInstanceVariable([self class], "_backgroundView");
-    if (!backgroundIvar || ivar_getTypeEncoding(backgroundIvar)[0] != '@') {
-        return;
+    UIView *background = [self respondsToSelector:@selector(backgroundView)] ? self.backgroundView : nil;
+    if (![background isKindOfClass:UIView.class]) {
+        background = LGViewFromIvar(self, "_backgroundView");
     }
-
-    UIView *background = object_getIvar(self, backgroundIvar);
-    if (![background isKindOfClass:[UIView class]] ||
-        ![background isDescendantOfView:self] ||
+    CGFloat level = LGCurrentGlassLevel;
+    BOOL reportedSolid = objc_getAssociatedObject(self, &DockReportedSolidKey) != nil;
+    if (level <= 0.0 && !reportedSolid && self.window) {
+        NSLog(@"[LiquidGlass16] Dock solid: host=%@ opacity=%.2f hidden=%d home=%d reduceTransparency=%d",
+              NSStringFromClass(background.class) ?: @"missing", background.alpha, background.hidden,
+              LGHomeScreenIsVisible(background), UIAccessibilityIsReduceTransparencyEnabled());
+        objc_setAssociatedObject(self, &DockReportedSolidKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    } else if (level > 0.0 && reportedSolid) {
+        objc_setAssociatedObject(self, &DockReportedSolidKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (![background isDescendantOfView:self] ||
         CGRectIsEmpty(background.bounds)) {
         return;
     }
 
-    CAGradientLayer *rim = objc_getAssociatedObject(background, &DockRimKey);
-    if (!rim) {
-        rim = [CAGradientLayer layer];
-        rim.startPoint = CGPointMake(0.15, 0.0);
-        rim.endPoint = CGPointMake(0.85, 1.0);
-        rim.colors = @[
-            (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.28].CGColor,
-            (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.06].CGColor,
-            (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.18].CGColor
-        ];
-        rim.locations = @[@0.0, @0.52, @1.0];
-
-        CALayer *outline = [CALayer layer];
-        outline.borderWidth = 0.75;
-        outline.borderColor = UIColor.whiteColor.CGColor;
-        rim.mask = outline;
-        objc_setAssociatedObject(background, &DockRimKey, rim, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    CGFloat radius = background.layer.cornerRadius;
+    if (radius <= 0.0) {
+        radius = MIN(CGRectGetWidth(background.bounds), CGRectGetHeight(background.bounds)) * LGDockFallbackCornerRatio;
     }
 
+    LGGlassView *glass = objc_getAssociatedObject(self, &DockBaseGlassViewKey);
+    if (level > 0.0 && !UIAccessibilityIsReduceTransparencyEnabled()) {
+        if (!glass) {
+            glass = [[LGGlassView alloc] initWithFrame:CGRectZero];
+            objc_setAssociatedObject(self, &DockBaseGlassViewKey, glass, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+
+        CALayer *solid = objc_getAssociatedObject(background, &DockSolidLayerKey);
+        [solid removeFromSuperlayer];
+        [objc_getAssociatedObject(background, &DockRimKey) removeFromSuperlayer];
+        objc_setAssociatedObject(background, &DockGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+        UIView *container = background.superview;
+        if (glass.superview != container) {
+            [container insertSubview:glass aboveSubview:background];
+        }
+        glass.frame = [background convertRect:background.bounds toView:container];
+        glass.alpha = level;
+        [glass updateCornerRadius:radius];
+        [glass layoutIfNeeded];
+
+        CALayer *overlay = glass.opticalOverlayAnchor;
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        BOOL live = LGUpdateLiveBackdrop(overlay.superlayer, overlay, glass.traitCollection,
+                                         LGHostIdentifierDock, overlay.superlayer.cornerRadius,
+                                         kCACornerCurveContinuous, 1.0);
+        [glass setLiveRefractionActive:live];
+        [CATransaction commit];
+        LGUpdateDockAdaptiveTint(self, background, glass);
+        LGSetDockTouchGlass(self, glass);
+        LGUpdateDockMotionLighting(glass);
+        LGLogDockRenderState(self, background, level,
+            live ? @"live lens attached" :
+                (glass.isUsingBackdropFilters ? @"base backdrop filters" : @"base system blur"));
+        return;
+    }
+
+    LGSetDockTouchGlass(self, nil);
+    if (self.window) {
+        LGReportDockMotionGate(level <= 0.0 ? @"glass level is zero" : @"Reduce Transparency is enabled");
+    }
+    if (glass && LGDockMotionGlass == glass) LGStopDockMotionLighting();
+    [glass removeFromSuperview];
+    if (level > 0.0) {
+        [objc_getAssociatedObject(background, &DockSolidLayerKey) removeFromSuperlayer];
+        [objc_getAssociatedObject(background, &DockRimKey) removeFromSuperlayer];
+        return;
+    }
+
+    // Keep the existing level-zero solid mode independent of the glass material.
+    LGGlassEdge *rim = objc_getAssociatedObject(background, &DockRimKey);
+    if (!rim) {
+        rim = [LGGlassEdge layer];
+        objc_setAssociatedObject(background, &DockRimKey, rim, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-
     if (rim.superlayer != background.layer) {
         [background.layer addSublayer:rim];
     }
-
-    rim.frame = background.bounds;
-    CGFloat radius = background.layer.cornerRadius;
-    if (radius > 0.0) {
-        rim.cornerRadius = radius;
-        rim.cornerCurve = background.layer.cornerCurve;
-    } else {
-        rim.cornerRadius = MIN(CGRectGetWidth(rim.bounds), CGRectGetHeight(rim.bounds)) * 0.32;
-        rim.cornerCurve = kCACornerCurveContinuous;
-    }
-
-    rim.mask.frame = rim.bounds;
-    rim.mask.cornerRadius = rim.cornerRadius;
-    rim.mask.cornerCurve = rim.cornerCurve;
-
+    rim.cornerRadius = radius;
+    rim.cornerCurve = kCACornerCurveContinuous;
+    [rim updateForBounds:background.bounds radius:radius cornerCurve:kCACornerCurveContinuous level:0.0];
+    [rim setMaterialTint:nil];
+    LGUpdateDockFill(background, rim, level);
     [CATransaction commit];
-    LGShowDockGlass(background, rim);
+    LGLogDockRenderState(self, background, level, @"solid");
+    LGShowDockGlass(background, rim, level);
+}
+
+- (void)didMoveToWindow {
+    %orig;
+    if (!self.window) {
+        LGSetDockTouchGlass(self, nil);
+        if (LGDockMotionGlass == objc_getAssociatedObject(self, &DockBaseGlassViewKey)) {
+            LGStopDockMotionLighting();
+        }
+    }
+    objc_setAssociatedObject(self, &DockAdaptiveSampleKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [self setNeedsLayout];
 }
 
 %end
@@ -295,12 +901,38 @@ static void LGShowDockGlass(UIView *background, CALayer *rim) {
 @property (nonatomic, readonly) UILabel *textLabel;
 @end
 
-static char ClockGlassViewKey;
+@interface CSProminentDisplayView : UIView
+@property (nonatomic, readonly) CSProminentTimeView *timeView;
+@end
+
+@interface LGClockGlass : NSObject
+@property (nonatomic, weak) UILabel *label;
+@property (nonatomic, strong) UIVisualEffectView *view;
+@property (nonatomic, strong) UIImageView *fillView;
+@property (nonatomic, strong) CALayer *opacityMask;
+@property (nonatomic) BOOL reportedSolid;
+@property (nonatomic) BOOL reportedSolidVisible;
+@end
+
+@implementation LGClockGlass
+@end
+
+static char ClockGlassKey;
 static char ClockGlassTextKey;
-static char ClockClearTextKey;
 static char ClockRimViewKey;
 static char ClockRefractionViewKey;
-static char ClockRefractionMaskKey;
+static char ClockRefractionRequestKey;
+
+@interface LGClockRefractionRequest : NSObject
+@property (nonatomic, strong) UIImage *glyphs;
+@property (nonatomic, weak) UIWindow *window;
+@property (nonatomic) CGRect rect;
+@property (nonatomic) CGFloat level;
+@property (nonatomic) CFTimeInterval failedAt;
+@end
+
+@implementation LGClockRefractionRequest
+@end
 
 static UIImage *LGClockMask(UILabel *label, NSAttributedString *text) {
     NSMutableAttributedString *filled = [text mutableCopy];
@@ -402,61 +1034,215 @@ static UIImage *LGClockRim(UIImage *mask) {
     return result;
 }
 
-static void LGShowClockRefraction(UILabel *label, UIVisualEffectView *glass) {
-    UIImageView *maskView = (UIImageView *)glass.maskView;
-    if (!label.window || glass.hidden || !maskView.image.CGImage) {
+static CGRect LGClockCaptureRect(UILabel *label, UIVisualEffectView *glass) {
+    UIWindow *window = label.window;
+    if (!window || glass.window != window || glass.hidden) {
+        return CGRectNull;
+    }
+    CGRect rect = CGRectIntegral([label convertRect:label.bounds toView:window]);
+    // Cover Sheet keeps the clock in its window even when it slides off screen.
+    return LGWallpaperCropFits(window.bounds, rect) ? rect : CGRectNull;
+}
+
+static void LGQueueClockRefraction(UILabel *label, UIVisualEffectView *glass, UIImageView *refraction,
+                                   LGClockRefractionRequest *request, BOOL canRetry) {
+    __weak UILabel *weakLabel = label;
+    __weak UIVisualEffectView *weakGlass = glass;
+    __weak UIImageView *weakRefraction = refraction;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 4), dispatch_get_main_queue(), ^{
+        UILabel *target = weakLabel;
+        UIVisualEffectView *material = weakGlass;
+        UIImageView *imageView = weakRefraction;
+        if (objc_getAssociatedObject(imageView, &ClockRefractionRequestKey) != request) {
+            return;
+        }
+        if (!request.window || target.window != request.window || LGCurrentGlassLevel != request.level ||
+            ((UIImageView *)material.maskView).image != request.glyphs ||
+            !CGRectEqualToRect(LGClockCaptureRect(target, material), request.rect)) {
+            objc_setAssociatedObject(imageView, &ClockRefractionRequestKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            return;
+        }
+
+        // After a respring the presented wallpaper can still be incomplete on Cover Sheet.
+        UIImage *image = LGRenderWallpaper(target, @"Clock", 1.0,
+            ^CGImageRef(CGImageRef source, CGRect crop, CGFloat cropScale) {
+                return LGCreateRefractedClockImage(source, crop, request.glyphs.CGImage, request.glyphs.scale, request.level);
+            }, NO, NO, NO);
+        if (objc_getAssociatedObject(imageView, &ClockRefractionRequestKey) != request) {
+            return;
+        }
+        if (image) {
+            imageView.image = image;
+        } else if (canRetry) {
+            LGQueueClockRefraction(target, material, imageView, request, NO);
+        } else {
+            request.failedAt = CACurrentMediaTime();
+        }
+    });
+}
+
+static void LGClearClockRefraction(UIImageView *refraction) {
+    refraction.image = nil;
+    if (refraction) {
+        objc_setAssociatedObject(refraction, &ClockRefractionRequestKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+}
+
+static void LGShowClockRefraction(UILabel *label, UIVisualEffectView *glass, CGFloat level) {
+    UIImageView *refraction = objc_getAssociatedObject(glass, &ClockRefractionViewKey);
+    CGRect rect = LGClockCaptureRect(label, glass);
+    UIImage *glyphs = ((UIImageView *)glass.maskView).image;
+    if (CGRectIsNull(rect) || !glyphs.CGImage) {
+        LGClearClockRefraction(refraction);
         return;
     }
 
-    UIImageView *refraction = objc_getAssociatedObject(glass, &ClockRefractionViewKey);
     if (!refraction) {
         refraction = [[UIImageView alloc] initWithFrame:(CGRect){CGPointZero, glass.bounds.size}];
         refraction.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        refraction.alpha = 0.72;
         [glass.contentView insertSubview:refraction atIndex:0];
         objc_setAssociatedObject(glass, &ClockRefractionViewKey, refraction, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 
-    UIImage *glyphs = maskView.image;
-    if (objc_getAssociatedObject(refraction, &ClockRefractionMaskKey) == glyphs) {
+    refraction.alpha = 0.72 * level;
+    LGClockRefractionRequest *previous = objc_getAssociatedObject(refraction, &ClockRefractionRequestKey);
+    if (previous.glyphs == glyphs && previous.window == label.window && previous.level == level &&
+        CGRectEqualToRect(previous.rect, rect) &&
+        (previous.failedAt == 0.0 || CACurrentMediaTime() - previous.failedAt < 1.0)) {
         return;
     }
 
     refraction.image = nil;
-    objc_setAssociatedObject(refraction, &ClockRefractionMaskKey, glyphs, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 4), dispatch_get_main_queue(), ^{
-        if (((UIImageView *)glass.maskView).image != glyphs ||
-            objc_getAssociatedObject(refraction, &ClockRefractionMaskKey) != glyphs) {
-            return;
-        }
-        if (!label.window || !glass.window || glass.hidden) {
-            objc_setAssociatedObject(refraction, &ClockRefractionMaskKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            return;
-        }
+    LGClockRefractionRequest *request = [LGClockRefractionRequest new];
+    request.glyphs = glyphs;
+    request.window = label.window;
+    request.rect = rect;
+    request.level = level;
+    objc_setAssociatedObject(refraction, &ClockRefractionRequestKey, request, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    LGQueueClockRefraction(label, glass, refraction, request, YES);
+}
 
-        refraction.image = LGRenderWallpaper(label, 1.0, ^CGImageRef(CGImageRef source, CGRect crop, CGFloat cropScale) {
-            return LGCreateRefractedClockImage(source, crop, glyphs.CGImage, glyphs.scale);
-        });
-    });
+static void LGSetClockGlyphHidden(CALayer *labelLayer, CALayer *mask, BOOL hidden) {
+    if (labelLayer.mask && labelLayer.mask != mask) {
+        return;
+    }
+
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    if (hidden) {
+        mask.frame = labelLayer.bounds;
+        labelLayer.mask = mask;
+    } else if (labelLayer.mask == mask) {
+        labelLayer.mask = nil;
+    }
+    [CATransaction commit];
+}
+
+static void LGHideClockBlur(UIVisualEffectView *glass) {
+    if (!glass.superview) {
+        return;
+    }
+    [glass removeFromSuperview];
+    LGClearClockRefraction(objc_getAssociatedObject(glass, &ClockRefractionViewKey));
+}
+
+static void LGDetachClockGlass(LGClockGlass *clockGlass) {
+    if (clockGlass) {
+        LGSetClockGlyphHidden(clockGlass.label.layer, clockGlass.opacityMask, NO);
+        [clockGlass.fillView removeFromSuperview];
+        LGHideClockBlur(clockGlass.view);
+    }
+}
+
+static UIColor *LGClockFillColor(UILabel *label, NSAttributedString *text) {
+    __block UIColor *color = label.textColor;
+    [text enumerateAttribute:NSForegroundColorAttributeName inRange:NSMakeRange(0, text.length) options:0
+                   usingBlock:^(id value, NSRange range, BOOL *stop) {
+        if ([value isKindOfClass:UIColor.class] && CGColorGetAlpha([value CGColor]) > 0.0) {
+            color = value;
+            *stop = YES;
+        }
+    }];
+    UIColor *resolved = [color resolvedColorWithTraitCollection:label.traitCollection];
+    return resolved && CGColorGetAlpha(resolved.CGColor) > 0.0
+        ? [resolved colorWithAlphaComponent:1.0] : UIColor.whiteColor;
+}
+
+static BOOL LGPlaceClockFill(UIImageView *fill, UILabel *label, CGFloat opacity, BOOL solid) {
+    Class vibrancyClass = NSClassFromString(@"BSUIVibrancyEffectView");
+    Class displayClass = NSClassFromString(@"CSProminentDisplayView");
+    UIView *vibrancy = nil;
+    UIView *anchor = label;
+    for (UIView *ancestor = label.superview; ancestor.superview; ancestor = ancestor.superview) {
+        if ([ancestor isKindOfClass:vibrancyClass]) {
+            vibrancy = ancestor;
+            anchor = ancestor;
+        }
+        if (vibrancy && [ancestor.superview isKindOfClass:displayClass]) {
+            anchor = ancestor;
+            break;
+        }
+    }
+
+    UIView *host = anchor.superview;
+    BOOL hidden = label.hidden;
+    // The portal renders its source even when the source views have zero alpha.
+    BOOL followSourceOpacity = !solid || !vibrancy;
+    for (UIView *ancestor = label.superview; ancestor && ancestor != host; ancestor = ancestor.superview) {
+        hidden |= ancestor.hidden;
+        if (followSourceOpacity && ancestor != vibrancy) {
+            opacity *= ancestor.alpha;
+        }
+    }
+
+    // Use the label's coordinate basis because the vibrancy view may be nested or scaled.
+    CGRect bounds = label.bounds;
+    CGPoint midpoint = CGPointMake(CGRectGetMidX(bounds), CGRectGetMidY(bounds));
+    CGPoint center = [label convertPoint:midpoint toView:host];
+    CGPoint right = [label convertPoint:CGPointMake(midpoint.x + 1.0, midpoint.y) toView:host];
+    CGPoint down = [label convertPoint:CGPointMake(midpoint.x, midpoint.y + 1.0) toView:host];
+    fill.bounds = bounds;
+    fill.center = center;
+    fill.transform = CGAffineTransformMake(right.x - center.x, right.y - center.y,
+                                           down.x - center.x, down.y - center.y, 0.0, 0.0);
+    fill.alpha = opacity;
+    fill.hidden = hidden;
+    fill.layer.zPosition = anchor.layer.zPosition;
+    if (fill.superview != host) {
+        [host insertSubview:fill aboveSubview:anchor];
+    }
+    return vibrancy != nil;
 }
 
 static void LGApplyClockGlass(CSProminentTimeView *clock) {
+    if (!LGClockGlassEnabled) {
+        LGClockGlass *clockGlass = objc_getAssociatedObject(clock, &ClockGlassKey);
+        if (clockGlass) {
+            LGDetachClockGlass(clockGlass);
+            objc_setAssociatedObject(clock, &ClockGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        return;
+    }
+
     if (![clock respondsToSelector:@selector(textLabel)]) {
         return;
     }
 
     UILabel *label = clock.textLabel;
-    UIVisualEffectView *glass = objc_getAssociatedObject(clock, &ClockGlassViewKey);
+    LGClockGlass *clockGlass = objc_getAssociatedObject(clock, &ClockGlassKey);
+    if (clockGlass && clockGlass.label != label) {
+        LGDetachClockGlass(clockGlass);
+        objc_setAssociatedObject(clock, &ClockGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        clockGlass = nil;
+    }
+
+    CGFloat level = LGCurrentGlassLevel;
     if (![label isKindOfClass:UILabel.class] || !label.superview || CGRectIsEmpty(label.bounds)) {
-        [glass removeFromSuperview];
+        LGDetachClockGlass(clockGlass);
         return;
     }
 
-    NSAttributedString *currentText = label.attributedText;
-    NSAttributedString *clearText = objc_getAssociatedObject(label, &ClockClearTextKey);
-    BOOL alreadyClear = clearText && [currentText isEqualToAttributedString:clearText];
-    NSAttributedString *previous = objc_getAssociatedObject(glass, &ClockGlassTextKey);
-    NSAttributedString *text = alreadyClear ? previous : currentText;
+    NSAttributedString *text = label.attributedText;
     if (!text.length && label.text.length) {
         text = [[NSAttributedString alloc] initWithString:label.text attributes:@{
             NSFontAttributeName: label.font ?: [UIFont systemFontOfSize:UIFont.labelFontSize],
@@ -464,42 +1250,47 @@ static void LGApplyClockGlass(CSProminentTimeView *clock) {
         }];
     }
     if (!text.length) {
-        [glass removeFromSuperview];
+        LGDetachClockGlass(clockGlass);
         return;
     }
 
-    if (!glass) {
+    if (!clockGlass) {
+        clockGlass = [LGClockGlass new];
+        clockGlass.label = label;
+        clockGlass.opacityMask = [CALayer layer];
+        clockGlass.opacityMask.backgroundColor = UIColor.clearColor.CGColor;
+        clockGlass.fillView = [[UIImageView alloc] init];
+        clockGlass.fillView.userInteractionEnabled = NO;
+        clockGlass.fillView.accessibilityElementsHidden = YES;
         UIBlurEffect *blur = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterial];
-        glass = [[UIVisualEffectView alloc] initWithEffect:blur];
-        glass.userInteractionEnabled = NO;
-        glass.accessibilityElementsHidden = YES;
-        objc_setAssociatedObject(clock, &ClockGlassViewKey, glass, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        clockGlass.view = [[UIVisualEffectView alloc] initWithEffect:blur];
+        clockGlass.view.userInteractionEnabled = NO;
+        clockGlass.view.accessibilityElementsHidden = YES;
+        objc_setAssociatedObject(clock, &ClockGlassKey, clockGlass, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 
+    UIVisualEffectView *glass = clockGlass.view;
+    UIImageView *fill = clockGlass.fillView;
+    BOOL hasNativeMask = label.maskView || (label.layer.mask && label.layer.mask != clockGlass.opacityMask);
     glass.bounds = label.bounds;
     glass.center = label.center;
     glass.transform = label.transform;
     glass.hidden = label.hidden;
-    if (glass.superview != label.superview) {
-        [label.superview insertSubview:glass belowSubview:label];
-    }
 
+    NSAttributedString *previous = objc_getAssociatedObject(glass, &ClockGlassTextKey);
     if (!previous || ![text isEqualToAttributedString:previous] ||
         !CGRectEqualToRect(glass.maskView.frame, label.bounds)) {
         UIImage *mask = LGClockMask(label, text);
         UIImage *rim = LGClockRim(mask);
         if (!mask.CGImage || !rim.CGImage) {
-            [glass removeFromSuperview];
-            if (alreadyClear) {
-                objc_setAssociatedObject(label, &ClockClearTextKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
-                label.attributedText = text;
-            }
+            LGDetachClockGlass(clockGlass);
             return;
         }
 
         UIImageView *maskView = [[UIImageView alloc] initWithImage:mask];
         maskView.frame = label.bounds;
         glass.maskView = maskView;
+        fill.image = [mask imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
 
         UIImageView *rimView = objc_getAssociatedObject(glass, &ClockRimViewKey);
         if (!rimView) {
@@ -513,23 +1304,42 @@ static void LGApplyClockGlass(CSProminentTimeView *clock) {
         objc_setAssociatedObject(glass, &ClockGlassTextKey, text, OBJC_ASSOCIATION_COPY_NONATOMIC);
     }
 
-    if (!alreadyClear) {
-        NSMutableAttributedString *invisible = [text mutableCopy];
-        NSRange characters = NSMakeRange(0, invisible.length);
-        [invisible addAttribute:NSForegroundColorAttributeName value:UIColor.clearColor range:characters];
-        [invisible addAttribute:NSStrokeColorAttributeName value:UIColor.clearColor range:characters];
-        [invisible removeAttribute:NSShadowAttributeName range:characters];
-        [invisible removeAttribute:NSBackgroundColorAttributeName range:characters];
-        label.attributedText = invisible;
-        objc_setAssociatedObject(label, &ClockClearTextKey, label.attributedText, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    // SpringBoard composites the native clock through a vibrancy portal on iOS 16.
+    fill.tintColor = LGClockFillColor(label, text);
+    BOOL solid = level <= 0.0;
+    CGFloat fillOpacity = 1.0 - level + 0.52 * LGGlassTintOpacity(level);
+    BOOL outsideVibrancy = LGPlaceClockFill(fill, label, hasNativeMask && !solid ? 0.0 : fillOpacity, solid);
+    if (solid) {
+        UIWindow *window = fill.window;
+        BOOL onScreen = window && CGRectIntersectsRect(window.bounds, [fill convertRect:fill.bounds toView:window]);
+        BOOL visible = onScreen && fill.alpha > 0.0 && !fill.hidden;
+        if (!clockGlass.reportedSolid || clockGlass.reportedSolidVisible != visible) {
+            NSLog(@"[LiquidGlass16] Clock solid: host=%@ outsideVibrancy=%d opacity=%.2f hidden=%d onScreen=%d",
+                  NSStringFromClass(fill.superview.class), outsideVibrancy, fill.alpha, fill.hidden, onScreen);
+        }
+        clockGlass.reportedSolidVisible = visible;
     }
-    LGShowClockRefraction(label, glass);
+    clockGlass.reportedSolid = solid;
+    if (solid || hasNativeMask) {
+        LGSetClockGlyphHidden(label.layer, clockGlass.opacityMask, NO);
+        LGHideClockBlur(glass);
+        return;
+    }
+
+    UIImageView *rimView = objc_getAssociatedObject(glass, &ClockRimViewKey);
+    rimView.alpha = level;
+    if (glass.superview != label.superview) {
+        [label.superview insertSubview:glass belowSubview:label];
+    }
+    LGSetClockGlyphHidden(label.layer, clockGlass.opacityMask, YES);
+    LGShowClockRefraction(label, glass, level);
 }
 
 %hook CSProminentTimeView
 
 - (void)layoutSubviews {
     %orig;
+    [LGGlassViews addObject:self];
     LGApplyClockGlass(self);
 }
 
@@ -538,4 +1348,2122 @@ static void LGApplyClockGlass(CSProminentTimeView *clock) {
     LGApplyClockGlass(self);
 }
 
+- (void)didMoveToWindow {
+    %orig;
+    if (self.window) {
+        [self setNeedsLayout];
+    } else {
+        LGDetachClockGlass(objc_getAssociatedObject(self, &ClockGlassKey));
+    }
+}
+
 %end
+
+%hook CSProminentDisplayView
+
+- (void)layoutSubviews {
+    %orig;
+    if (LGCurrentGlassLevel < 1.0 && [self respondsToSelector:@selector(timeView)]) {
+        [self.timeView setNeedsLayout];
+    }
+}
+
+%end
+
+%group ClockDisplayDate
+
+%hook CSProminentDisplayView
+
+- (void)setDisplayDate:(NSDate *)date {
+    %orig;
+    if ([self respondsToSelector:@selector(timeView)]) {
+        [self.timeView setNeedsLayout];
+    }
+}
+
+%end
+
+%end
+
+@interface SBFolderBackgroundView : UIView
+@property (nonatomic, readonly) CGFloat continuousCornerRadius;
+@end
+
+@interface SBFolderIconImageView : UIView
+@end
+
+@interface SBFolderTitleTextField : UITextField
+@property (nonatomic, readonly) BOOL showingEditUI;
+- (void)setShowsEditUI:(BOOL)shows animated:(BOOL)animated;
+@end
+
+@interface SBFloatyFolderView : UIView
+- (CGRect)_frameForScalingView;
+- (UIView *)borrowScalingView;
+- (void)returnScalingView;
+@end
+
+typedef NS_ENUM(NSUInteger, LGFolderSurface) {
+    LGFolderSurfacePreview,
+    LGFolderSurfacePanel,
+    LGFolderSurfaceRename,
+};
+
+@interface LGFolderGlass : NSObject
+@property (nonatomic, strong) CALayer *surface;
+@property (nonatomic, strong) LGGlassEdge *edge;
+@property (nonatomic, weak) CALayer *tintLayer;
+@property (nonatomic) float nativeTintOpacity;
+@property (nonatomic) float appliedTintOpacity;
+@property (nonatomic, weak) CALayer *nativeBlurLayer;
+@property (nonatomic) float nativeBlurOpacity;
+@property (nonatomic) float appliedBlurOpacity;
+@property (nonatomic, weak) UIWindow *wallpaperCoreWindow;
+@property (nonatomic) CGRect wallpaperCoreRect;
+@property (nonatomic, strong) NSObject *wallpaperCoreRequest;
+@property (nonatomic) BOOL wallpaperCorePending;
+@property (nonatomic) BOOL wallpaperCoreShown;
+@property (nonatomic, strong) UIImage *wallpaperCoreImage;
+@end
+
+@implementation LGFolderGlass
+@end
+
+static char FolderGlassKey;
+static char SharedFolderMaterialKey;
+static const CGFloat LGClosedFolderRimWidth = 0.55;
+static const CGFloat LGClosedFolderFallbackCornerRatio = 0.23;
+static const CGFloat LGFolderRimIntensity = 0.76;
+static const CGFloat LGFolderNativeBlurReduction = 0.58;
+static const CGFloat LGFolderWallpaperGeometryTolerance = 2.0;
+static const CGFloat LGFolderWallpaperBlurSigma = 3.0;
+static const NSTimeInterval LGFolderWallpaperDelay = 0.18;
+static const NSTimeInterval LGFolderWallpaperRetryDelay = 0.32;
+static const CGFloat LGOpenFolderFallbackCornerRatio = 0.13;
+static char FolderTitleLayoutKey;
+
+@interface LGFolderTitleLayout : NSObject
+@property (nonatomic, strong) UIFont *nativeFont;
+@property (nonatomic) NSTextAlignment nativeAlignment;
+@property (nonatomic) CGRect nativeBounds;
+@property (nonatomic) CGPoint nativeCenter;
+@property (nonatomic, strong) UIFont *font;
+@property (nonatomic) NSTextAlignment alignment;
+@property (nonatomic) CGRect bounds;
+@property (nonatomic) CGPoint center;
+@end
+
+@implementation LGFolderTitleLayout
+@end
+
+static void LGAnimateLayerOpacity(CALayer *layer, float opacity, CFTimeInterval duration) {
+    if (layer.opacity == opacity) {
+        return;
+    }
+    float fromOpacity = layer.presentationLayer ? layer.presentationLayer.opacity : layer.opacity;
+    layer.opacity = opacity;
+    [layer removeAnimationForKey:@"LGOpacity"];
+    if (duration <= 0.0 || fromOpacity == opacity) {
+        return;
+    }
+    CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
+    fade.fromValue = @(fromOpacity);
+    fade.toValue = @(opacity);
+    fade.duration = duration;
+    fade.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+    [layer addAnimation:fade forKey:@"LGOpacity"];
+}
+
+static SBFloatyFolderView *LGFloatyFolderContainingView(UIView *view) {
+    Class folderClass = NSClassFromString(@"SBFloatyFolderView");
+    for (UIView *ancestor = view.superview; ancestor; ancestor = ancestor.superview) {
+        if ([ancestor isKindOfClass:folderClass]) {
+            return (SBFloatyFolderView *)ancestor;
+        }
+    }
+    return nil;
+}
+
+static BOOL LGIsHomeFolderView(UIView *view, BOOL requireOpenFolder, BOOL allowBorrowedBackground = NO) {
+    Class openFolder = NSClassFromString(@"SBFloatyFolderView");
+    Class folderClip = NSClassFromString(@"SBFloatyFolderBackgroundClipView");
+    Class folderIcon = NSClassFromString(@"SBFolderIconImageView");
+    Class homeScreen = allowBorrowedBackground ? NSClassFromString(@"SBHomeScreenView") : Nil;
+    BOOL insideOpenFolder = NO;
+    BOOL foundFolderClip = NO;
+    BOOL requiresHomeAncestor = NO;
+    BOOL foundHomeAncestor = NO;
+    for (UIView *ancestor = view.superview; ancestor; ancestor = ancestor.superview) {
+        if ([NSStringFromClass(ancestor.class) hasPrefix:@"SBHLibrary"]) {
+            return NO;
+        }
+        if (requireOpenFolder && [ancestor isKindOfClass:folderIcon]) {
+            if (!allowBorrowedBackground || !foundFolderClip) {
+                return NO;
+            }
+            // iOS 16.7.5 can leave the expanded clip inside the originating Home Screen icon.
+            requiresHomeAncestor = YES;
+        }
+        foundFolderClip |= [ancestor isKindOfClass:folderClip];
+        insideOpenFolder |= [ancestor isKindOfClass:openFolder] || foundFolderClip;
+        if (requiresHomeAncestor && [ancestor isKindOfClass:homeScreen]) {
+            foundHomeAncestor = YES;
+        }
+    }
+    if (requiresHomeAncestor && !foundHomeAncestor) {
+        return NO;
+    }
+    if (requireOpenFolder && !insideOpenFolder) {
+        return NO;
+    }
+    return YES;
+}
+
+static void LGRestoreFolderTint(LGFolderGlass *glass) {
+    CALayer *tint = glass.tintLayer;
+    if (tint && tint.opacity == glass.appliedTintOpacity) {
+        tint.opacity = glass.nativeTintOpacity;
+    }
+    glass.tintLayer = nil;
+}
+
+static void LGSetFolderTintOpacity(LGFolderGlass *glass, CALayer *tintLayer, CGFloat multiplier) {
+    if (!tintLayer || multiplier >= 1.0) {
+        LGRestoreFolderTint(glass);
+        return;
+    }
+
+    if (glass.tintLayer != tintLayer) {
+        LGRestoreFolderTint(glass);
+        glass.tintLayer = tintLayer;
+        glass.nativeTintOpacity = tintLayer.opacity;
+    } else if (tintLayer.opacity != glass.appliedTintOpacity) {
+        glass.nativeTintOpacity = tintLayer.opacity;
+    }
+    glass.appliedTintOpacity = glass.nativeTintOpacity * multiplier;
+    tintLayer.opacity = glass.appliedTintOpacity;
+}
+
+static void LGUpdateFolderTint(LGFolderGlass *glass, UIView *panel, CGFloat level) {
+    UIView *tint = LGViewFromIvar(panel, "_tintView");
+    UIView *blur = LGViewFromIvar(panel, "_blurView");
+    if (tint == panel || blur == panel || blur == tint || blur.hidden || blur.alpha <= 0.01 ||
+        ![tint isDescendantOfView:panel] || ![blur isDescendantOfView:panel] ||
+        [blur isDescendantOfView:tint]) {
+        LGRestoreFolderTint(glass);
+        return;
+    }
+    // Keep the native blur and reduce the separate tint as the glass becomes clearer.
+    LGSetFolderTintOpacity(glass, tint.layer, (1.0 - level) * (1.0 - 0.35 * level));
+}
+
+static void LGRestoreFolderBlur(LGFolderGlass *glass) {
+    CALayer *blur = glass.nativeBlurLayer;
+    if (blur && blur.opacity == glass.appliedBlurOpacity) {
+        blur.opacity = glass.nativeBlurOpacity;
+    }
+    glass.nativeBlurLayer = nil;
+}
+
+static void LGUpdateFolderBlur(LGFolderGlass *glass, UIView *panel, LGGlassView *material,
+                               CGFloat level, CGFloat reduction) {
+    UIView *blur = LGViewFromIvar(panel, "_blurView");
+    UIView *tint = LGViewFromIvar(panel, "_tintView");
+    if (!blur || blur == panel || blur == tint || blur.hidden ||
+        ![blur isDescendantOfView:panel] || [material isDescendantOfView:blur] ||
+        [blur isDescendantOfView:material] ||
+        (tint && ([blur isDescendantOfView:tint] || [tint isDescendantOfView:blur]))) {
+        LGRestoreFolderBlur(glass);
+        return;
+    }
+
+    CALayer *layer = blur.layer;
+    if (layer != glass.nativeBlurLayer) {
+        LGRestoreFolderBlur(glass);
+        glass.nativeBlurLayer = layer;
+        glass.nativeBlurOpacity = layer.opacity;
+    } else if (layer.opacity != glass.appliedBlurOpacity) {
+        // SpringBoard may change the original opacity during a transition.
+        glass.nativeBlurOpacity = layer.opacity;
+    }
+    glass.appliedBlurOpacity = glass.nativeBlurOpacity * (1.0 - reduction * level);
+    layer.opacity = glass.appliedBlurOpacity;
+}
+
+static CALayer *LGFolderRenameBackground(UITextField *field) {
+    // UIKit's background provider installs a separate view below the text and controls.
+    Class backgroundClasses[] = {
+        NSClassFromString(@"UITextFieldBackgroundView"),
+        NSClassFromString(@"_UITextFieldRoundedRectBackgroundViewNeue"),
+        NSClassFromString(@"_UITextFieldSystemBackgroundView"),
+        NSClassFromString(@"_UITextFieldImageBackgroundView"),
+    };
+    for (CALayer *layer in field.layer.sublayers) {
+        for (Class backgroundClass : backgroundClasses) {
+            if (backgroundClass && [(id)layer.delegate isKindOfClass:backgroundClass]) {
+                return layer;
+            }
+        }
+    }
+    return nil;
+}
+
+static void LGRemoveFolderGlass(UIView *background) {
+    LGFolderGlass *glass = objc_getAssociatedObject(background, &FolderGlassKey);
+    if (!glass) {
+        return;
+    }
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    LGRestoreFolderTint(glass);
+    LGRestoreFolderBlur(glass);
+    [glass.surface removeFromSuperlayer];
+    [CATransaction commit];
+    objc_setAssociatedObject(background, &FolderGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+static LGFolderGlass *LGCreateFolderGlass(UIView *background, LGFolderSurface surface) {
+    BOOL behindContent = surface == LGFolderSurfaceRename;
+    LGFolderGlass *glass = [LGFolderGlass new];
+    glass.surface = [CALayer layer];
+    glass.surface.masksToBounds = YES;
+    glass.surface.opacity = behindContent ? 0.0 : 1.0;
+
+    glass.edge = [LGGlassEdge layer];
+    [glass.surface addSublayer:glass.edge];
+
+    if (behindContent) {
+        [background.layer insertSublayer:glass.surface atIndex:0];
+    } else {
+        [background.layer addSublayer:glass.surface];
+    }
+    objc_setAssociatedObject(background, &FolderGlassKey, glass, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return glass;
+}
+
+static UIColor *LGFolderFill(LGFolderSurface surface, CGFloat level) {
+    const CGFloat minimumOpacity[] = {0.05, 0.02, 0.24};
+    CGFloat opacity = 1.0 - level + minimumOpacity[surface] * level;
+    return [UIColor colorWithRed:0.31 green:0.35 blue:0.42 alpha:opacity];
+}
+
+static void LGApplyFolderGlass(UIView *owner, UIView *background, CGFloat radius, LGFolderSurface surface) {
+    if (!background.window || background.hidden || CGRectIsEmpty(background.bounds)) {
+        LGRemoveFolderGlass(background);
+        return;
+    }
+    [LGGlassViews addObject:owner];
+
+    CGFloat halfSide = MIN(CGRectGetWidth(background.bounds), CGRectGetHeight(background.bounds)) / 2.0;
+    radius = MIN(radius, halfSide);
+    CGFloat level = LGCurrentGlassLevel;
+    BOOL behindContent = surface == LGFolderSurfaceRename;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    LGFolderGlass *glass = objc_getAssociatedObject(background, &FolderGlassKey);
+    if (!glass) {
+        glass = LGCreateFolderGlass(background, surface);
+    }
+    glass.surface.hidden = NO;
+    glass.surface.frame = background.bounds;
+    glass.surface.cornerRadius = radius;
+    glass.surface.cornerCurve = behindContent ? kCACornerCurveCircular : kCACornerCurveContinuous;
+    glass.surface.backgroundColor = LGFolderFill(surface, level).CGColor;
+    [glass.edge updateForBounds:glass.surface.bounds radius:radius cornerCurve:glass.surface.cornerCurve
+                         level:(surface == LGFolderSurfacePreview ? 0.72 : 1.0) * level];
+    [glass.edge setMaterialTint:LGGlassTintColor(owner, level)];
+    if (!behindContent) {
+        // Use the native folder background through the crossfade from preview to panel.
+        LGUpdateFolderTint(glass, background, level);
+        enum LGHostIdentifier host = surface == LGFolderSurfacePreview ? LGHostIdentifierFolderIcon : LGHostIdentifierOpenFolder;
+        LGUpdateLiveBackdrop(glass.surface, glass.edge, owner.traitCollection, host, radius, glass.surface.cornerCurve, level);
+    }
+    [CATransaction commit];
+}
+
+static void LGApplyFolderTitleGlass(SBFolderTitleTextField *field) {
+    if (!field.window || field.hidden || CGRectIsEmpty(field.bounds) || !LGIsHomeFolderView(field, YES)) {
+        LGRemoveFolderGlass(field);
+        return;
+    }
+    [LGGlassViews addObject:field];
+    if (LGCurrentGlassLevel <= 0.0) {
+        LGRemoveFolderGlass(field);
+        return;
+    }
+
+    BOOL editing = field.isFirstResponder ||
+        ([field respondsToSelector:@selector(showingEditUI)] && field.showingEditUI);
+    if (editing) {
+        LGApplyFolderGlass(field, field, CGRectGetHeight(field.bounds) / 2.0, LGFolderSurfaceRename);
+    }
+
+    CALayer *nativeBackground = LGFolderRenameBackground(field);
+    LGFolderGlass *glass = objc_getAssociatedObject(field, &FolderGlassKey);
+    if (!glass && !nativeBackground) {
+        return;
+    }
+
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    if (!glass) {
+        glass = LGCreateFolderGlass(field, LGFolderSurfaceRename);
+    }
+    CFTimeInterval duration = UIAccessibilityIsReduceMotionEnabled() ? 0.0 : 0.16;
+    LGAnimateLayerOpacity(glass.surface, editing ? 1.0 : 0.0, duration);
+    if (nativeBackground && glass.tintLayer != nativeBackground) {
+        NSLog(@"[LiquidGlass16] Folder rename background: %@", NSStringFromClass([nativeBackground.delegate class]));
+    }
+    LGSetFolderTintOpacity(glass, nativeBackground, 0.0);
+    [CATransaction commit];
+}
+
+static void LGRestoreFloatyFolderTitle(UITextField *title) {
+    LGFolderTitleLayout *layout = objc_getAssociatedObject(title, &FolderTitleLayoutKey);
+    if (!layout) {
+        return;
+    }
+    objc_setAssociatedObject(title, &FolderTitleLayoutKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if ([title.font isEqual:layout.font]) {
+        title.font = layout.nativeFont;
+    }
+    if (title.textAlignment == layout.alignment) {
+        title.textAlignment = layout.nativeAlignment;
+    }
+    if (CGRectEqualToRect(title.bounds, layout.bounds)) {
+        title.bounds = layout.nativeBounds;
+    }
+    if (CGPointEqualToPoint(title.center, layout.center)) {
+        title.center = layout.nativeCenter;
+    }
+}
+
+static BOOL LGIsExpandedFolderFrame(CGRect frame, CGRect bounds) {
+    return CGRectGetWidth(frame) >= 140.0 && CGRectGetHeight(frame) >= 140.0 &&
+        CGRectGetWidth(frame) <= 0.94 * CGRectGetWidth(bounds) && CGRectIntersectsRect(frame, bounds);
+}
+
+static CGRect LGExpandedFolderFrame(SBFloatyFolderView *folder, UIView *titleContainer) {
+    // SpringBoard temporarily moves the scaling view outside the folder during its zoom.
+    if ([folder respondsToSelector:@selector(_frameForScalingView)]) {
+        CGRect frame = [folder _frameForScalingView];
+        if (LGIsExpandedFolderFrame(frame, folder.bounds)) {
+            return [folder convertRect:frame toView:titleContainer];
+        }
+    }
+
+    UIView *clip = LGViewFromIvar(folder, "_scrollClipView");
+    UIView *candidates[] = {LGViewFromIvar(clip, "_backgroundView"),
+                           LGViewFromIvar(folder, "_scalingView"), clip};
+    for (UIView *candidate : candidates) {
+        if (![candidate isDescendantOfView:folder]) {
+            continue;
+        }
+        CGRect frame = [candidate convertRect:candidate.bounds toView:folder];
+        if (LGIsExpandedFolderFrame(frame, folder.bounds)) {
+            return [folder convertRect:frame toView:titleContainer];
+        }
+    }
+    return CGRectNull;
+}
+
+static void LGLayoutFloatyFolderTitle(SBFloatyFolderView *folder) {
+    UITextField *title = (UITextField *)LGViewFromIvar(folder, "_titleTextField");
+    if (![title isKindOfClass:UITextField.class] || ![title isDescendantOfView:folder]) {
+        return;
+    }
+    if (LGCurrentGlassLevel <= 0.0 || !folder.window || !LGIsHomeFolderView(title, YES)) {
+        LGRestoreFloatyFolderTitle(title);
+        return;
+    }
+
+    CGRect panelFrame = LGExpandedFolderFrame(folder, title.superview);
+    LGFolderTitleLayout *layout = objc_getAssociatedObject(title, &FolderTitleLayoutKey);
+    if (CGRectIsNull(panelFrame) && !layout) {
+        return;
+    }
+    UIFont *font = [UIFont systemFontOfSize:28.0 weight:UIFontWeightBold];
+    NSTextAlignment alignment = title.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft
+        ? NSTextAlignmentRight : NSTextAlignmentLeft;
+    if (!layout) {
+        layout = [LGFolderTitleLayout new];
+        objc_setAssociatedObject(title, &FolderTitleLayoutKey, layout, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (!layout.font || ![title.font isEqual:layout.font]) {
+        layout.nativeFont = title.font;
+    }
+    if (title.textAlignment != layout.alignment) {
+        layout.nativeAlignment = title.textAlignment;
+    }
+    if (!CGRectEqualToRect(title.bounds, layout.bounds)) {
+        layout.nativeBounds = title.bounds;
+    }
+    if (!CGPointEqualToPoint(title.center, layout.center)) {
+        layout.nativeCenter = title.center;
+    }
+
+    if (!CGRectIsNull(panelFrame)) {
+        layout.bounds = (CGRect){title.bounds.origin, CGSizeMake(CGRectGetWidth(panelFrame) + 12.0, 54.0)};
+        layout.center = CGPointMake(CGRectGetMidX(panelFrame), CGRectGetMinY(panelFrame) - 46.0);
+    }
+    layout.font = font;
+    layout.alignment = alignment;
+    if (![title.font isEqual:font]) {
+        title.font = font;
+    }
+    if (title.textAlignment != alignment) {
+        title.textAlignment = alignment;
+    }
+    if (!CGRectEqualToRect(title.bounds, layout.bounds)) {
+        title.bounds = layout.bounds;
+    }
+    if (!CGPointEqualToPoint(title.center, layout.center)) {
+        title.center = layout.center;
+    }
+}
+
+static CGRect LGInsetFloatyFolderTitle(UITextField *title, CGRect bounds, CGRect textRect) {
+    if (LGCurrentGlassLevel <= 0.0 || !objc_getAssociatedObject(title, &FolderTitleLayoutKey)) {
+        return textRect;
+    }
+    if (title.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft) {
+        CGFloat right = MIN(CGRectGetMaxX(textRect), CGRectGetMaxX(bounds) - 24.0);
+        textRect.size.width = MAX(0.0, right - CGRectGetMinX(textRect));
+    } else {
+        CGFloat right = CGRectGetMaxX(textRect);
+        textRect.origin.x = MAX(CGRectGetMinX(textRect), CGRectGetMinX(bounds) + 24.0);
+        textRect.size.width = MAX(0.0, right - textRect.origin.x);
+    }
+    return textRect;
+}
+
+%hook SBFloatyFolderView
+
+- (void)layoutSubviews {
+    %orig;
+    if (self.window) {
+        [LGGlassViews addObject:self];
+    }
+    LGLayoutFloatyFolderTitle(self);
+}
+
+%end
+
+static void LGCaptureFolderWallpaper(UIView *panel, LGFolderGlass *state,
+                                         NSObject *request, BOOL preview, BOOL retry) {
+    __weak UIView *weakPanel = panel;
+    NSTimeInterval delay = retry ? LGFolderWallpaperRetryDelay : LGFolderWallpaperDelay;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        UIView *target = weakPanel;
+        if (!target || objc_getAssociatedObject(target, &FolderGlassKey) != state ||
+            state.wallpaperCoreRequest != request) {
+            return;
+        }
+
+        UIWindow *window = target.window;
+        if (!window) {
+            if (!retry) {
+                LGCaptureFolderWallpaper(target, state, request, preview, YES);
+                return;
+            }
+            state.wallpaperCorePending = NO;
+            return;
+        }
+        state.wallpaperCoreWindow = window;
+        state.wallpaperCoreRect = CGRectIntegral([target convertRect:target.bounds toView:window]);
+
+        NSString *surface = preview ? @"Closed folder wallpaper" : @"Open folder wallpaper";
+        UIImage *image = LGRenderWallpaper(target, surface, LGHomeWallpaperScale(target),
+            ^CGImageRef(CGImageRef source, CGRect crop, CGFloat cropScale) {
+                CGRect bounds = CGRectMake(0, 0, CGImageGetWidth(source), CGImageGetHeight(source));
+                if (!CGRectContainsRect(bounds, crop)) {
+                    return NULL;
+                }
+
+                CIImage *wallpaper = [CIImage imageWithCGImage:source];
+                CIImage *softened = [wallpaper.imageByClampingToExtent
+                    imageByApplyingGaussianBlurWithSigma:LGFolderWallpaperBlurSigma * cropScale];
+                // The wallpaper crop starts at the top; Core Image uses a bottom-left origin.
+                CGRect ciCrop = CGRectMake(CGRectGetMinX(crop),
+                    CGRectGetHeight(bounds) - CGRectGetMaxY(crop),
+                    CGRectGetWidth(crop), CGRectGetHeight(crop));
+                CGImageRef image = [LGWallpaperImageContext() createCGImage:softened fromRect:ciCrop];
+                return image ?: CGImageCreateWithImageInRect(source, crop);
+            }, YES);
+        if (image.CGImage) {
+            state.wallpaperCoreImage = image;
+            [target setNeedsLayout];
+        } else if (!retry) {
+            LGCaptureFolderWallpaper(target, state, request, preview, YES);
+            return;
+        }
+        state.wallpaperCorePending = NO;
+    });
+}
+
+static void LGUpdateFolderWallpaper(UIView *panel, LGGlassView *material, LGFolderGlass *state, BOOL preview) {
+    UIWindow *window = panel.window;
+    CGRect rect = CGRectIntegral([panel convertRect:panel.bounds toView:window]);
+    CGFloat tolerance = LGFolderWallpaperGeometryTolerance;
+    BOOL sameGeometry = CGRectContainsRect(CGRectInset(state.wallpaperCoreRect, -tolerance, -tolerance), rect) &&
+                        CGRectContainsRect(CGRectInset(rect, -tolerance, -tolerance), state.wallpaperCoreRect);
+    if (state.wallpaperCorePending ||
+        (state.wallpaperCoreRequest && state.wallpaperCoreWindow == window &&
+         (sameGeometry || !state.wallpaperCoreImage))) {
+        if (state.wallpaperCoreImage && sameGeometry && !state.wallpaperCoreShown &&
+            material.superview == panel) {
+            [material setWallpaperCoreImage:state.wallpaperCoreImage];
+            state.wallpaperCoreShown = YES;
+        }
+        return;
+    }
+
+    [material setWallpaperCoreImage:nil];
+    state.wallpaperCorePending = YES;
+    state.wallpaperCoreShown = NO;
+    state.wallpaperCoreImage = nil;
+    state.wallpaperCoreWindow = window;
+    state.wallpaperCoreRect = rect;
+    state.wallpaperCoreRequest = [NSObject new];
+    LGCaptureFolderWallpaper(panel, state, state.wallpaperCoreRequest, preview, NO);
+}
+
+static void LGDetachSharedFolderMaterial(UIView *panel) {
+    LGGlassView *material = objc_getAssociatedObject(panel, &SharedFolderMaterialKey);
+    LGRemoveLiveBackdrop(material.opticalOverlayAnchor.superlayer);
+    [material setWallpaperCoreImage:nil];
+    [material removeFromSuperview];
+}
+
+static BOOL LGApplySharedFolderMaterial(UIView *panel, CGFloat radius, CGFloat level,
+                                        LGFolderSurface surface, BOOL capturesWallpaper = YES,
+                                        NSString **failure = nullptr) {
+    BOOL preview = surface == LGFolderSurfacePreview;
+    NSString *reason = nil;
+    if (level <= 0.0) {
+        reason = @"intensity is zero";
+    } else if (UIAccessibilityIsReduceTransparencyEnabled()) {
+        reason = @"Reduce Transparency is enabled";
+    } else if (!preview && LGLiveRendererVersion < LGRendererDockAndFoldersVersion) {
+        reason = @"renderer version does not support folder glass";
+    }
+    if (failure) *failure = reason;
+    if (reason) {
+        LGDetachSharedFolderMaterial(panel);
+        return NO;
+    }
+
+    LGGlassView *material = objc_getAssociatedObject(panel, &SharedFolderMaterialKey);
+    if (!material) {
+        material = [[LGGlassView alloc] initWithFrame:panel.bounds];
+        [material updateRimIntensity:LGFolderRimIntensity];
+        if (preview) {
+            material.compactWallpaperCore = YES;
+            [material updateRimWidth:LGClosedFolderRimWidth];
+        }
+        objc_setAssociatedObject(panel, &SharedFolderMaterialKey, material, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    material.frame = panel.bounds;
+    material.alpha = level;
+    [material updateCornerRadius:radius];
+    [material layoutIfNeeded];
+
+    CALayer *overlay = material.opticalOverlayAnchor;
+    CALayer *host = overlay.superlayer;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    enum LGHostIdentifier identifier = preview ? LGHostIdentifierFolderIcon : LGHostIdentifierOpenFolder;
+    BOOL live = LGUpdateLiveBackdrop(host, overlay, panel.traitCollection,
+                                     identifier, host.cornerRadius,
+                                     kCACornerCurveContinuous, 1.0);
+    if (!live && failure) *failure = @"live backdrop setup failed";
+    BOOL useSharedMaterial = live || preview;
+    if (useSharedMaterial) {
+        // Both the live path and the native-background fallback keep the same folder overlay.
+        [material setLiveRefractionActive:YES];
+        if (material.superview != panel) {
+            [panel addSubview:material];
+        }
+        LGFolderGlass *state = objc_getAssociatedObject(panel, &FolderGlassKey);
+        if (state.surface) {
+            LGRemoveFolderGlass(panel);
+            state = nil;
+        }
+        if (!state) {
+            state = [LGFolderGlass new];
+            objc_setAssociatedObject(panel, &FolderGlassKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        LGUpdateFolderTint(state, panel, level);
+        if (live) {
+            LGUpdateFolderBlur(state, panel, material, level, LGFolderNativeBlurReduction);
+        } else {
+            LGRestoreFolderBlur(state);
+        }
+        if (capturesWallpaper) {
+            LGUpdateFolderWallpaper(panel, material, state, preview);
+        }
+    } else {
+        LGDetachSharedFolderMaterial(panel);
+    }
+    [CATransaction commit];
+    return useSharedMaterial;
+}
+
+static void LGApplyFolderBackground(UIView *owner, UIView *background, CGFloat radius, LGFolderSurface surface) {
+    [LGGlassViews addObject:owner];
+    if (LGApplySharedFolderMaterial(background, radius, LGCurrentGlassLevel, surface)) {
+        return;
+    }
+    LGFolderGlass *state = objc_getAssociatedObject(background, &FolderGlassKey);
+    if (state && !state.surface) {
+        LGRemoveFolderGlass(background);
+    }
+    LGApplyFolderGlass(owner, background, radius, surface);
+}
+
+%hook SBFolderIconImageView
+
+- (void)layoutSubviews {
+    %orig;
+    UIView *background = LGViewFromIvar(self, "_backgroundView");
+    if (!background.window || background.hidden || CGRectIsEmpty(background.bounds) ||
+        ![background isDescendantOfView:self] || !LGIsHomeFolderView(self, NO)) {
+        LGDetachSharedFolderMaterial(background);
+        LGRemoveFolderGlass(background);
+        return;
+    }
+
+    CGFloat radius = background.layer.cornerRadius;
+    if (radius <= 0.0) {
+        radius = MIN(CGRectGetWidth(background.bounds), CGRectGetHeight(background.bounds)) * LGClosedFolderFallbackCornerRatio;
+    }
+    LGApplyFolderBackground(self, background, radius, LGFolderSurfacePreview);
+}
+
+- (void)didMoveToWindow {
+    %orig;
+    if (self.window) {
+        [self setNeedsLayout];
+    } else {
+        UIView *background = LGViewFromIvar(self, "_backgroundView");
+        LGDetachSharedFolderMaterial(background);
+        LGRemoveFolderGlass(background);
+    }
+}
+
+%end
+
+%hook SBFolderBackgroundView
+
+- (void)layoutSubviews {
+    %orig;
+    if (!self.window || self.hidden || CGRectIsEmpty(self.bounds) || !LGIsHomeFolderView(self, YES, YES)) {
+        LGDetachSharedFolderMaterial(self);
+        LGRemoveFolderGlass(self);
+        return;
+    }
+    CGFloat radius = [self respondsToSelector:@selector(continuousCornerRadius)] ? self.continuousCornerRadius : 0.0;
+    if (radius <= 0.0) {
+        radius = MIN(CGRectGetWidth(self.bounds), CGRectGetHeight(self.bounds)) * LGOpenFolderFallbackCornerRatio;
+    }
+    LGApplyFolderBackground(self, self, radius, LGFolderSurfacePanel);
+}
+
+- (void)didMoveToWindow {
+    %orig;
+    if (self.window) {
+        [self setNeedsLayout];
+    } else {
+        LGDetachSharedFolderMaterial(self);
+        LGRemoveFolderGlass(self);
+    }
+}
+
+%end
+
+%hook SBFolderTitleTextField
+
+- (CGRect)textRectForBounds:(CGRect)bounds {
+    CGRect textRect = %orig;
+    return LGInsetFloatyFolderTitle(self, bounds, textRect);
+}
+
+- (CGRect)editingRectForBounds:(CGRect)bounds {
+    CGRect textRect = %orig;
+    return LGInsetFloatyFolderTitle(self, bounds, textRect);
+}
+
+- (void)layoutSubviews {
+    LGLayoutFloatyFolderTitle(LGFloatyFolderContainingView(self));
+    %orig;
+    LGApplyFolderTitleGlass(self);
+}
+
+- (BOOL)becomeFirstResponder {
+    BOOL result = %orig;
+    [self setNeedsLayout];
+    return result;
+}
+
+- (BOOL)resignFirstResponder {
+    BOOL result = %orig;
+    [self setNeedsLayout];
+    return result;
+}
+
+- (void)didMoveToWindow {
+    %orig;
+    if (self.window) {
+        LGLayoutFloatyFolderTitle(LGFloatyFolderContainingView(self));
+    } else {
+        LGRestoreFloatyFolderTitle(self);
+        LGRemoveFolderGlass(self);
+    }
+}
+
+%end
+
+%group FolderTitleEditing
+
+%hook SBFolderTitleTextField
+
+- (void)setShowsEditUI:(BOOL)shows animated:(BOOL)animated {
+    %orig;
+    LGLayoutFloatyFolderTitle(LGFloatyFolderContainingView(self));
+    [self setNeedsLayout];
+}
+
+%end
+
+%end
+
+%group FolderTitleTransition
+
+%hook SBFloatyFolderView
+
+- (UIView *)borrowScalingView {
+    LGLayoutFloatyFolderTitle(self);
+    return %orig;
+}
+
+- (void)returnScalingView {
+    %orig;
+    LGLayoutFloatyFolderTitle(self);
+}
+
+%end
+
+%end
+
+@interface SBHSearchTextField : UIView @end
+@interface SBHLibraryCategoryPodBackgroundView : UIView @end
+@interface CSQuickActionsButton : UIView @end
+@interface NCNotificationShortLookView : UIView @end
+@interface NCExpandedPlatterView : UIView @end
+@interface CCUIContentModuleBackgroundView : UIView @end
+@interface CCUIContentModuleContentContainerView : UIView @end
+@interface CCUIContinuousSliderView : UIView @end
+@interface CCUIButtonModuleView : UIView @end
+@interface CCUIMenuModuleViewController : UIViewController @end
+@interface CCUIModularControlCenterOverlayViewController : UIViewController @end
+@interface SBControlCenterController : NSObject @end
+@interface MRUContinuousSliderView : UIView @end
+@interface MRUControlCenterButton : UIView @end
+@interface MRUControlCenterView : UIView @end
+@interface SBElasticSliderMaterialWrapperView : UIView @end
+@interface SBHAddWidgetButton : UIView @end
+@interface SBHEditingDoneButton : UIView @end
+@interface SBHWidgetWrapperBackgroundView : UIView @end
+@interface WGWidgetPlatterView : UIView @end
+@interface CCUIRoundButton : UIView @end
+@interface PLPlatterActionButton : UIView @end
+@interface CSMediaControlsView : UIView @end
+@interface SBRingerPillView : UIView @end
+@interface SBUIPasscodePillButton : UIView @end
+@interface _UIContextMenuListView : UIView @end
+@interface _UIEditMenuListView : UIView @end
+@interface _UIAlertControllerInterfaceActionGroupView : UIView @end
+
+@interface LGMaterialWallpaperRequest : NSObject
+@property (nonatomic, weak) UIView *background;
+@property (nonatomic, weak) UIWindow *window;
+@property (nonatomic) CGRect rect;
+@property (nonatomic) CGFloat radius;
+@property (nonatomic) CGFloat level;
+@property (nonatomic) CGFloat tint;
+@property (nonatomic) BOOL rendered;
+@property (nonatomic) CFTimeInterval failedAt;
+@end
+
+@implementation LGMaterialWallpaperRequest
+@end
+
+static char LGMaterialWallpaperKey;
+
+static CGRect LGVisibleMaterialRect(UIView *view) {
+    UIWindow *window = view.window;
+    if (!window) {
+        return CGRectNull;
+    }
+    for (UIView *ancestor = view; ancestor; ancestor = ancestor.superview) {
+        if (ancestor.hidden || ancestor.alpha < 0.01) {
+            return CGRectNull;
+        }
+    }
+    CGRect rect = CGRectIntegral([view convertRect:view.bounds toView:window]);
+    return CGRectContainsRect(window.bounds, rect) && !CGRectIsEmpty(rect) ? rect : CGRectNull;
+}
+
+static void LGUpdateMaterialWallpaper(UIView *owner, UIView *background, CGFloat radius,
+                                      BOOL homeWallpaper, CGFloat level, CGFloat centerOpacity = 0.10) {
+    CGRect rect = LGVisibleMaterialRect(background);
+    if (level <= 0.0 || CGRectIsNull(rect)) {
+        objc_setAssociatedObject(owner, &LGMaterialWallpaperKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        LGSetMaterialRefraction(owner, NULL);
+        return;
+    }
+
+    LGMaterialWallpaperRequest *previous = objc_getAssociatedObject(owner, &LGMaterialWallpaperKey);
+    BOOL sameGeometry = previous.background == background && previous.window == background.window &&
+        CGRectEqualToRect(previous.rect, rect) && previous.radius == radius;
+    if (sameGeometry && previous.level == level && previous.tint == LGGlassTintAmount &&
+        (previous.rendered || previous.failedAt == 0.0 || CACurrentMediaTime() - previous.failedAt < 1.0)) {
+        return;
+    }
+    if (!sameGeometry) {
+        LGSetMaterialRefraction(owner, NULL);
+    }
+
+    LGMaterialWallpaperRequest *request = [LGMaterialWallpaperRequest new];
+    request.background = background;
+    request.window = background.window;
+    request.rect = rect;
+    request.radius = radius;
+    request.level = level;
+    request.tint = LGGlassTintAmount;
+    objc_setAssociatedObject(owner, &LGMaterialWallpaperKey, request, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    __weak UIView *weakOwner = owner;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 5), dispatch_get_main_queue(), ^{
+        UIView *targetOwner = weakOwner;
+        UIView *target = request.background;
+        if (!targetOwner || objc_getAssociatedObject(targetOwner, &LGMaterialWallpaperKey) != request ||
+            LGCurrentGlassLevel != request.level || LGGlassTintAmount != request.tint) {
+            return;
+        }
+        if (!target || target.window != request.window || !CGRectEqualToRect(LGVisibleMaterialRect(target), request.rect)) {
+            objc_setAssociatedObject(targetOwner, &LGMaterialWallpaperKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            [targetOwner setNeedsLayout];
+            return;
+        }
+
+        CGFloat scale = homeWallpaper ? LGHomeWallpaperScale(target) : 1.0;
+        NSString *surfaceName = NSStringFromClass(targetOwner.class);
+        UIImage *image = LGRenderWallpaper(target, surfaceName, scale,
+            ^CGImageRef(CGImageRef source, CGRect crop, CGFloat cropScale) {
+                CGFloat shortSide = MIN(CGRectGetWidth(crop), CGRectGetHeight(crop));
+                CGFloat sigma = MIN(3.5, 0.066 * shortSide) * (0.75 + 0.72 * request.tint);
+                return LGCreateDiffusedRefraction(source, crop, request.radius * cropScale,
+                                                   request.level, sigma, centerOpacity);
+            }, YES, homeWallpaper);
+        if (objc_getAssociatedObject(targetOwner, &LGMaterialWallpaperKey) != request) {
+            return;
+        }
+        LGSetMaterialRefraction(targetOwner, image.CGImage);
+        request.rendered = image.CGImage != NULL;
+        if (!request.rendered) {
+            request.failedAt = CACurrentMediaTime();
+        }
+    });
+}
+
+static BOOL LGUpdateSystemBackdrop(UIView *owner, enum LGHostIdentifier host, CGFloat opacity = 0.64) {
+    CALayer *surface = objc_getAssociatedObject(owner, &LGMaterialLayerKey);
+    if (!surface || !LGIsLiveSystemHost(host)) {
+        return NO;
+    }
+
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    // Keep the native material visible so system colors and control states stay legible.
+    BOOL live = LGUpdateLiveBackdrop(surface, surface.sublayers.lastObject, owner.traitCollection, host,
+        surface.cornerRadius, surface.cornerCurve, opacity * LGCurrentGlassLevel);
+    [CATransaction commit];
+    static BOOL reported[LGHostIdentifierCount];
+    if (live && !reported[host]) {
+        reported[host] = YES;
+        NSLog(@"[LiquidGlass16] Live %s glass installed on %@", kLGHostRegistry[host].identifier,
+              NSStringFromClass(owner.class));
+    }
+    return live;
+}
+
+static void LGStyleSpringBoardMaterial(UIView *owner, UIView *background, CGFloat fallbackRadius,
+                                       BOOL aboveNativeFill = NO) {
+    if (owner.window) {
+        [LGGlassViews addObject:owner];
+    }
+    CGFloat radius = background.layer.cornerRadius;
+    if (UIAccessibilityIsReduceTransparencyEnabled()) {
+        LGRemoveMaterial(owner);
+        return;
+    }
+    LGApplyMaterial(owner, background, radius > 0.0 ? radius : fallbackRadius, LGCurrentGlassLevel, NO, aboveNativeFill);
+}
+
+static void LGStyleWallpaperMaterial(UIView *owner, UIView *background, CGFloat fallbackRadius, BOOL homeWallpaper,
+                                     enum LGHostIdentifier host, CGFloat centerOpacity = 0.10, BOOL aboveNativeFill = NO) {
+    LGStyleSpringBoardMaterial(owner, background, fallbackRadius, aboveNativeFill);
+    CALayer *surface = objc_getAssociatedObject(owner, &LGMaterialLayerKey);
+    BOOL live = LGUpdateSystemBackdrop(owner, host);
+    LGUpdateMaterialWallpaper(owner, surface && !live ? background : nil, surface.cornerRadius,
+                              homeWallpaper, LGCurrentGlassLevel, centerOpacity);
+}
+
+static BOOL LGMaterialIsOnCoverSheet(UIView *view) {
+    Class coverSheet = NSClassFromString(@"CSCoverSheetView");
+    for (UIView *ancestor = view.superview; ancestor; ancestor = ancestor.superview) {
+        if ([ancestor isKindOfClass:coverSheet]) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
+static void LGStyleSystemChrome(UIView *owner, UIView *background, CGFloat fallbackRadius,
+                                enum LGHostIdentifier host = LGHostIdentifierCount, BOOL aboveNativeFill = NO) {
+    if (owner.window) {
+        [LGGlassViews addObject:owner];
+    }
+    if (LGCurrentGlassLevel <= 0.0 || UIAccessibilityIsReduceTransparencyEnabled()) {
+        LGRemoveMaterial(owner);
+        return;
+    }
+
+    BOOL hasBackground = background && !background.hidden && background.alpha >= 0.01 &&
+        !CGRectIsEmpty(background.bounds) && (background == owner || [background isDescendantOfView:owner]);
+    UIView *surface = hasBackground ? background : owner;
+    CGFloat radius = surface.layer.cornerRadius;
+    if (radius <= 0.0) {
+        radius = fallbackRadius > 0.0 ? fallbackRadius : MIN(CGRectGetWidth(surface.bounds), CGRectGetHeight(surface.bounds)) * 0.5;
+    }
+    // When the system exposes no separate material, keep the native fill and add only an edge.
+    LGApplyMaterial(owner, surface, radius, LGCurrentGlassLevel, !hasBackground, aboveNativeFill);
+    if (hasBackground) {
+        LGUpdateSystemBackdrop(owner, host);
+    } else {
+        LGRemoveLiveBackdrop(objc_getAssociatedObject(owner, &LGMaterialLayerKey));
+    }
+}
+
+@interface LGControlCenterClip : NSObject
+@property (nonatomic, weak) CALayer *target;
+@property (nonatomic, strong) CALayer *mask;
+@end
+
+@implementation LGControlCenterClip
+@end
+
+static char LGControlCenterClipKey;
+static char LGControlCenterScrimKey;
+static __weak UIView *LGControlCenterOverlayRoot;
+static CGFloat LGControlCenterScrimProgress = 1.0;
+static BOOL LGControlCenterTracksPresentation;
+
+// Proportional backdrop dimming adapted from Liquid (Gl)ass 0.1.0b by dylv and
+// contributors (GPL-3.0). Feed it the native presentation progress.
+// https://github.com/winaviation-tweaks/liquidass/blob/0.1.0b/Hooks/ControlCenter.x
+static CGFloat LGControlCenterScrimOpacity(void) {
+    CGFloat level = UIAccessibilityIsReduceTransparencyEnabled() ? 0.0 : LGCurrentGlassLevel;
+    return 0.53 * level * LGControlCenterScrimProgress;
+}
+
+static void LGSetControlCenterScrimProgress(CGFloat progress, NSTimeInterval duration = 0.0) {
+    if (!isfinite(progress)) {
+        return;
+    }
+    LGControlCenterScrimProgress = fmin(1.0, fmax(0.0, progress));
+    CALayer *scrim = objc_getAssociatedObject(LGControlCenterOverlayRoot, &LGControlCenterScrimKey);
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    LGAnimateLayerOpacity(scrim, LGControlCenterScrimOpacity(), duration);
+    [CATransaction commit];
+}
+
+static BOOL LGIsControlCenterBackdrop(UIView *root, UIView *candidate) {
+    CGRect covered = CGRectIntersection(root.bounds, candidate.frame);
+    return candidate.superview == root && !CGRectIsEmpty(root.bounds) &&
+        CGRectGetWidth(covered) >= CGRectGetWidth(root.bounds) * 0.90 &&
+        CGRectGetHeight(covered) >= CGRectGetHeight(root.bounds) * 0.90;
+}
+
+static void LGUpdateControlCenterScrim(UIView *root, UIView *background) {
+    if (root.window) {
+        [LGGlassViews addObject:root];
+    }
+    CGFloat level = UIAccessibilityIsReduceTransparencyEnabled() ? 0.0 : LGCurrentGlassLevel;
+    CALayer *scrim = objc_getAssociatedObject(root, &LGControlCenterScrimKey);
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    if (!root.window || !background || level <= 0.0) {
+        [scrim removeFromSuperlayer];
+        objc_setAssociatedObject(root, &LGControlCenterScrimKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    } else {
+        LGControlCenterOverlayRoot = root;
+        UIView *host = [background isKindOfClass:UIVisualEffectView.class]
+            ? ((UIVisualEffectView *)background).contentView : background;
+        if (!scrim) {
+            scrim = [CALayer layer];
+            scrim.backgroundColor = UIColor.blackColor.CGColor;
+            objc_setAssociatedObject(root, &LGControlCenterScrimKey, scrim, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        if (scrim.superlayer != host.layer) {
+            [host.layer addSublayer:scrim];
+            NSLog(@"[LiquidGlass16] Control Center scrim installed on %@", NSStringFromClass(background.class));
+        }
+        scrim.frame = host.bounds;
+        scrim.opacity = LGControlCenterScrimOpacity();
+    }
+    [CATransaction commit];
+}
+
+static BOOL LGSetControlCenterClip(UIView *owner, CALayer *target, CGFloat radius) {
+    LGControlCenterClip *clip = objc_getAssociatedObject(owner, &LGControlCenterClipKey);
+    if (clip && (!target || clip.target != target)) {
+        if (clip.target.mask == clip.mask) {
+            clip.target.mask = nil;
+        }
+        objc_setAssociatedObject(owner, &LGControlCenterClipKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        clip = nil;
+    }
+    if (!target || (target.mask && target.mask != clip.mask)) {
+        return NO;
+    }
+    if (!clip) {
+        clip = [LGControlCenterClip new];
+        clip.target = target;
+        clip.mask = [CALayer layer];
+        clip.mask.backgroundColor = UIColor.whiteColor.CGColor;
+        objc_setAssociatedObject(owner, &LGControlCenterClipKey, clip, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    clip.mask.frame = target.bounds;
+    clip.mask.cornerRadius = radius;
+    clip.mask.cornerCurve = kCACornerCurveContinuous;
+    if (target.mask != clip.mask) {
+        target.mask = clip.mask;
+    }
+    return YES;
+}
+
+enum class LGControlCenterStyle { Plate, Slider, ActiveFill };
+
+static void LGStyleControlCenter(UIView *owner, UIView *background,
+                                 LGControlCenterStyle style = LGControlCenterStyle::Plate) {
+    if (owner.window) {
+        [LGGlassViews addObject:owner];
+    }
+    CGFloat level = UIAccessibilityIsReduceTransparencyEnabled() ? 0.0 : LGCurrentGlassLevel;
+    BOOL activeFill = style == LGControlCenterStyle::ActiveFill;
+    BOOL hasBackground = !background.hidden && (activeFill || background.alpha >= 0.01) &&
+        !CGRectIsEmpty(background.bounds) && [background isDescendantOfView:owner];
+    CGRect windowBounds = owner.window.bounds;
+    CGSize plateSize = background.bounds.size;
+    // The expanded menu's full-screen blur must not sample or outline the underlying controls.
+    BOOL fullScreenBackdrop = plateSize.width >= CGRectGetWidth(windowBounds) * 0.90 &&
+        plateSize.height >= CGRectGetHeight(windowBounds) * 0.90;
+    BOOL visible = level > 0.0 && owner.window && !owner.hidden && !CGRectIsEmpty(owner.bounds) &&
+        hasBackground && !fullScreenBackdrop;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    if (!visible) {
+        LGSetControlCenterClip(owner, nil, 0.0);
+        LGRemoveMaterial(owner);
+        [CATransaction commit];
+        return;
+    }
+
+    UIView *clipView = style == LGControlCenterStyle::Slider ? owner : background;
+    CGFloat shortSide = MIN(CGRectGetWidth(clipView.bounds), CGRectGetHeight(clipView.bounds));
+    CGFloat compactLimit = MIN(CGRectGetWidth(windowBounds), CGRectGetHeight(windowBounds)) * 0.27;
+    CGFloat radius = shortSide <= compactLimit
+        ? shortSide * 0.5 : MAX(background.layer.cornerRadius, MIN(36.0, shortSide * 0.21));
+    if (!LGSetControlCenterClip(owner, clipView.layer, radius)) {
+        radius = background.layer.cornerRadius ?: owner.layer.cornerRadius;
+    }
+    LGApplyMaterial(owner, background, radius, level, activeFill, YES);
+    CGFloat tint = LGGlassTintOpacity(1.0);
+    BOOL opticalRim = NO;
+    if (!activeFill) {
+        // Blend more of the refracted backdrop in as the tint slider approaches clear.
+        opticalRim = LGUpdateSystemBackdrop(owner, LGHostIdentifierControlCenter, 0.86 * (1.0 - tint)) &&
+            LGLiveRendererVersion >= LGRendererControlCenterOpticsVersion;
+    } else {
+        LGRemoveLiveBackdrop(objc_getAssociatedObject(owner, &LGMaterialLayerKey));
+    }
+
+    CALayer *glass = objc_getAssociatedObject(owner, &LGMaterialLayerKey);
+    LGGlassEdge *edge = (LGGlassEdge *)glass.sublayers.lastObject;
+    // Keep the bevel readable on white or saturated native selection fills.
+    glass.borderColor = [UIColor colorWithWhite:0.0 alpha:(activeFill ? 0.34 : 0.20) * level].CGColor;
+    glass.borderWidth = activeFill ? 0.5 : 0.35;
+    edge.bevel.opacity *= opticalRim ? 0.35 : (shortSide <= compactLimit ? 0.55 : 0.78);
+    edge.highlight.mask.borderWidth = activeFill ? 0.75 : 0.95;
+    static NSArray *rimColors;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        rimColors = @[
+            (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.78].CGColor,
+            (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.40].CGColor,
+            (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.30].CGColor,
+            (__bridge id)[UIColor colorWithWhite:1.0 alpha:0.65].CGColor,
+        ];
+    });
+    edge.highlight.colors = rimColors;
+    BOOL dark = owner.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
+    CGFloat tintWhite = dark ? 1.0 - 0.82 * LGGlassTintAmount : 1.0;
+    CGFloat tintOpacity = level * (0.06 + (opticalRim ? 0.56 : 0.72) * tint);
+    [edge setMaterialTint:activeFill ? nil : [UIColor colorWithWhite:tintWhite alpha:tintOpacity]];
+    [CATransaction commit];
+}
+
+static BOOL LGSurfaceGlassShouldApply(UIView *owner, BOOL enabled) {
+    if (owner.window) {
+        [LGGlassViews addObject:owner];
+    }
+    if (!enabled) {
+        LGRemoveLiveBackdrop(objc_getAssociatedObject(owner, &LGMaterialLayerKey));
+        LGRemoveMaterial(owner);
+        objc_setAssociatedObject(owner, &LGMaterialWallpaperKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    return enabled;
+}
+
+static const CGFloat LGAppLibraryCategoryFallbackRadius = 20.0;
+static char LGAppLibraryCategoryLogKey;
+
+static void LGLogAppLibraryCategory(UIView *card, NSString *status) {
+    NSString *previous = objc_getAssociatedObject(card, &LGAppLibraryCategoryLogKey);
+    if ([previous isEqualToString:status]) return;
+    objc_setAssociatedObject(card, &LGAppLibraryCategoryLogKey, status, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    NSLog(@"[LiquidGlass16] App Library category: %@ (renderer=%llu)",
+          status, (unsigned long long)LGLiveRendererVersion);
+}
+
+static char LGAppLibraryNativeFiltersKey;
+
+static void LGSetAppLibraryCardFilters(UIView *card, NSArray *filters) {
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    card.layer.filters = filters;
+    [CATransaction commit];
+}
+
+static void LGRestoreAppLibraryCardFilters(UIView *card) {
+    NSArray *nativeFilters = objc_getAssociatedObject(card, &LGAppLibraryNativeFiltersKey);
+    if (!nativeFilters) return;
+
+    if (card.layer.filters.count == 0) {
+        LGSetAppLibraryCardFilters(card, nativeFilters);
+    }
+    objc_setAssociatedObject(card, &LGAppLibraryNativeFiltersKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
+}
+
+static void LGSuppressAppLibraryCardFilter(UIView *card) {
+    NSArray *filters = card.layer.filters;
+    if (filters.count == 0) return;
+
+    if (filters.count != 1 || ![filters.firstObject isKindOfClass:NSClassFromString(@"CAFilter")]) {
+        // SpringBoard supplied a different configuration. Leave it in place.
+        LGRestoreAppLibraryCardFilters(card);
+        return;
+    }
+
+    objc_setAssociatedObject(card, &LGAppLibraryNativeFiltersKey, filters, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    LGSetAppLibraryCardFilters(card, nil);
+}
+
+static char LGAppLibraryOriginalFillKey;
+static char LGAppLibraryAppliedFillKey;
+static const CGFloat LGAppLibraryNativeFillOpacity = 0.25;
+
+static void LGSetAppLibraryCardFill(CALayer *layer, CGColorRef fill) {
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    layer.backgroundColor = fill;
+    [CATransaction commit];
+}
+
+static void LGRestoreAppLibraryCardFill(UIView *card) {
+    UIColor *applied = objc_getAssociatedObject(card, &LGAppLibraryAppliedFillKey);
+    if (!applied) return;
+
+    CALayer *layer = card.layer;
+    if (layer.backgroundColor && CGColorEqualToColor(layer.backgroundColor, applied.CGColor)) {
+        UIColor *original = objc_getAssociatedObject(card, &LGAppLibraryOriginalFillKey);
+        LGSetAppLibraryCardFill(layer, original.CGColor);
+    }
+    objc_setAssociatedObject(card, &LGAppLibraryAppliedFillKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(card, &LGAppLibraryOriginalFillKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+static void LGReduceAppLibraryCardFill(UIView *card) {
+    CALayer *layer = card.layer;
+    CGColorRef fill = layer.backgroundColor;
+    if (!fill || CGColorGetAlpha(fill) <= 0.0) {
+        LGRestoreAppLibraryCardFill(card);
+        return;
+    }
+
+    UIColor *applied = objc_getAssociatedObject(card, &LGAppLibraryAppliedFillKey);
+    if (applied && CGColorEqualToColor(fill, applied.CGColor)) return;
+
+    UIColor *original = [UIColor colorWithCGColor:fill];
+    applied = [original colorWithAlphaComponent:CGColorGetAlpha(fill) * LGAppLibraryNativeFillOpacity];
+    objc_setAssociatedObject(card, &LGAppLibraryOriginalFillKey, original, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(card, &LGAppLibraryAppliedFillKey, applied, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    LGSetAppLibraryCardFill(layer, applied.CGColor);
+}
+
+static UIImage *LGRefractAppLibraryWallpaper(UIImage *image, CGRect sample, CGFloat cornerRatio) {
+    static CIWarpKernel *kernel;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        // Keep the experimental kernel inline for the single-card comparison.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        kernel = [CIWarpKernel kernelWithString:
+            @"kernel vec2 cardRefraction(vec2 center, vec2 halfSize, float radius, float width, float strength) {"
+             "  vec2 p = destCoord() - center;"
+             "  vec2 q = abs(p) - halfSize + vec2(radius);"
+             "  vec2 outside = max(q, vec2(0.0));"
+             "  float outsideLength = length(outside);"
+             "  float distance = radius - outsideLength - min(max(q.x, q.y), 0.0);"
+             "  vec2 axis = q.x > q.y ? vec2(1.0, 0.0) : vec2(0.0, 1.0);"
+             "  vec2 normal = (outsideLength > 0.001 ? outside / outsideLength : axis) * sign(p);"
+             "  float depth = max(0.0, distance);"
+             "  float peak = width * 0.40;"
+             "  float edge = smoothstep(0.0, peak, depth) * (1.0 - smoothstep(peak, width, depth));"
+             "  return destCoord() + normal * strength * edge;"
+             "}"];
+#pragma clang diagnostic pop
+    });
+    if (!kernel || !image.CGImage) return nil;
+
+    CIImage *source = [CIImage imageWithCGImage:image.CGImage];
+    CGFloat width = CGRectGetWidth(source.extent);
+    CGFloat height = CGRectGetHeight(source.extent);
+    CGRect crop = CGRectIntegral(CGRectMake(sample.origin.x * width,
+        (1.0 - CGRectGetMaxY(sample)) * height, sample.size.width * width, sample.size.height * height));
+    if (!CGRectContainsRect(source.extent, crop) || CGRectIsEmpty(crop)) return nil;
+
+    CGFloat shortSide = MIN(CGRectGetWidth(crop), CGRectGetHeight(crop));
+    CGFloat edgeWidth = shortSide * 0.22;
+    CGFloat strength = MIN(LGMaximumRefractionShift, shortSide * 0.125 * 0.55);
+    CIImage *warped = [kernel applyWithExtent:crop roiCallback:^CGRect(int index, CGRect rect) {
+        return CGRectInset(rect, -strength, -strength);
+    } inputImage:source.imageByClampingToExtent arguments:@[
+        [CIVector vectorWithX:CGRectGetMidX(crop) Y:CGRectGetMidY(crop)],
+        [CIVector vectorWithX:CGRectGetWidth(crop) * 0.5 Y:CGRectGetHeight(crop) * 0.5],
+        @(shortSide * cornerRatio), @(edgeWidth), @(strength)
+    ]];
+    if (!warped) return nil;
+
+    CGImageRef result = [LGWallpaperImageContext() createCGImage:warped fromRect:crop];
+    if (!result) return nil;
+    UIImage *output = [UIImage imageWithCGImage:result];
+    CGImageRelease(result);
+    return output;
+}
+
+static __weak UIView *LGAppLibraryEdgeTestCard;
+
+static char LGAppLibrarySearchOriginalClipKey;
+
+static void LGSyncAppLibrarySearchGlassBounds(UIView *background, LGGlassView *material) {
+    CALayer *presentation = background.layer.presentationLayer;
+    CGRect bounds = presentation ? presentation.bounds : background.bounds;
+    if (CGRectIsEmpty(bounds) || CGRectEqualToRect(material.frame, bounds)) return;
+
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    material.frame = bounds;
+    [material layoutIfNeeded];
+    CALayer *host = material.opticalOverlayAnchor.superlayer;
+    CALayer *backdrop = objc_getAssociatedObject(host, &LGBackdropLayerKey);
+    backdrop.frame = host.bounds;
+    [CATransaction commit];
+}
+
+// All cards sample the same window-sized image in window coordinates.
+@interface LGAppLibraryWallpaper : NSObject
+@property (nonatomic, weak) UIWindow *window;
+@property (nonatomic, strong) NSHashTable<UIView *> *cards;
+@property (nonatomic, strong) CADisplayLink *displayLink;
+@property (nonatomic, strong) UIImage *image;
+@property (nonatomic) CGRect capturedBounds;
+@property (nonatomic) CFTimeInterval nextCapture;
+@property (nonatomic) NSUInteger attempts;
+@property (nonatomic) CGRect refractionSample;
+@property (nonatomic) CFTimeInterval refractionSampleChanged;
+@property (nonatomic) BOOL refractionAttempted;
+@property (nonatomic, strong) UIImage *refractedImage;
+- (void)update:(CADisplayLink *)link;
+@end
+
+@implementation LGAppLibraryWallpaper
+- (void)update:(CADisplayLink *)link {
+    UIWindow *window = self.window;
+    NSArray<UIView *> *cards = self.cards.allObjects;
+    if (!window || cards.count == 0) {
+        [link invalidate];
+        self.displayLink = nil;
+        self.image = nil;
+        self.refractedImage = nil;
+        return;
+    }
+
+    CGRect bounds = window.bounds;
+    if (!CGRectEqualToRect(self.capturedBounds, bounds)) {
+        self.capturedBounds = bounds;
+        self.image = nil;
+        self.refractedImage = nil;
+        self.refractionAttempted = NO;
+        self.attempts = 0;
+    }
+    if (!self.image && self.attempts < 2 && link.timestamp >= self.nextCapture) {
+        self.attempts++;
+        self.nextCapture = link.timestamp + LGFolderWallpaperRetryDelay;
+        self.image = LGRenderWallpaper(window, @"App Library glass", LGHomeWallpaperScale(window),
+            ^CGImageRef(CGImageRef source, CGRect crop, CGFloat cropScale) {
+                CIImage *wallpaper = [CIImage imageWithCGImage:source];
+                CIImage *softened = [wallpaper.imageByClampingToExtent
+                    imageByApplyingGaussianBlurWithSigma:LGFolderWallpaperBlurSigma * cropScale];
+                CGRect ciCrop = CGRectMake(crop.origin.x, CGImageGetHeight(source) - CGRectGetMaxY(crop),
+                                           crop.size.width, crop.size.height);
+                return [LGWallpaperImageContext() createCGImage:softened fromRect:ciCrop];
+            }, YES);
+    }
+    if (CGRectIsEmpty(bounds)) return;
+
+    CALayer *windowLayer = window.layer.presentationLayer ?: window.layer;
+    for (UIView *card in cards) {
+        if (card.window != window || card.hidden) continue;
+        LGGlassView *material = objc_getAssociatedObject(card, &SharedFolderMaterialKey);
+        if (material.superview != card) continue;
+        if (objc_getAssociatedObject(card, &LGAppLibrarySearchOriginalClipKey)) {
+            LGSyncAppLibrarySearchGlassBounds(card, material);
+        }
+        if (!self.image) continue;
+
+        CALayer *presentation = card.layer.presentationLayer;
+        CGRect rect = presentation
+            ? [presentation convertRect:presentation.bounds toLayer:windowLayer]
+            : [card convertRect:card.bounds toView:window];
+        if (CGRectIsEmpty(rect) || !CGRectIntersectsRect(rect, bounds)) continue;
+        CGRect sample = CGRectMake((CGRectGetMinX(rect) - CGRectGetMinX(bounds)) / CGRectGetWidth(bounds),
+                                   (CGRectGetMinY(rect) - CGRectGetMinY(bounds)) / CGRectGetHeight(bounds),
+                                   CGRectGetWidth(rect) / CGRectGetWidth(bounds),
+                                   CGRectGetHeight(rect) / CGRectGetHeight(bounds));
+        // The left card in the third row overlaps the wallpaper's yellow-green boundary.
+        CGFloat testCardX = CGRectGetMinX(bounds) + CGRectGetWidth(bounds) * 0.06;
+        CGFloat testCardY = CGRectGetMinY(bounds) + CGRectGetHeight(bounds) * 0.64;
+        if (!LGAppLibraryEdgeTestCard && [card isKindOfClass:NSClassFromString(@"SBHLibraryCategoryPodBackgroundView")] &&
+            fabs(CGRectGetMinX(rect) - testCardX) < 12.0 &&
+            fabs(CGRectGetMinY(rect) - testCardY) < 20.0 &&
+            !CGRectIsNull(LGVisibleMaterialRect(card))) {
+            LGAppLibraryEdgeTestCard = card;
+            os_log(OS_LOG_DEFAULT, "[LiquidGlass16] App Library wallpaper lens card x=%.0f y=%.0f",
+                   CGRectGetMinX(rect), CGRectGetMinY(rect));
+        }
+        if (LGAppLibraryEdgeTestCard == card) {
+            if (!CGRectEqualToRect(self.refractionSample, sample)) {
+                self.refractionSample = sample;
+                self.refractionSampleChanged = link.timestamp;
+                self.refractionAttempted = NO;
+                self.refractedImage = nil;
+            } else if (!self.refractionAttempted && link.timestamp - self.refractionSampleChanged >= 0.10) {
+                self.refractionAttempted = YES;
+                CGFloat shortSide = MIN(CGRectGetWidth(card.bounds), CGRectGetHeight(card.bounds));
+                CGFloat radius = card.layer.cornerRadius ?: LGAppLibraryCategoryFallbackRadius;
+                self.refractedImage = LGRefractAppLibraryWallpaper(self.image, sample, MIN(0.5, radius / shortSide));
+                os_log(OS_LOG_DEFAULT, "[LiquidGlass16] App Library wallpaper lens rendered=%d",
+                       self.refractedImage != nil);
+            }
+            if (self.refractedImage) {
+                [material setWallpaperCoreImage:self.refractedImage contentsRect:CGRectMake(0.0, 0.0, 1.0, 1.0)];
+                continue;
+            }
+        }
+        [material setWallpaperCoreImage:self.image contentsRect:sample];
+    }
+}
+@end
+
+static char LGAppLibraryWallpaperKey;
+static char LGAppLibraryWallpaperOwnerKey;
+
+static void LGStopAppLibraryWallpaper(UIView *card) {
+    LGAppLibraryWallpaper *wallpaper = objc_getAssociatedObject(card, &LGAppLibraryWallpaperOwnerKey);
+    if (!wallpaper) return;
+    if (LGAppLibraryEdgeTestCard == card) {
+        LGAppLibraryEdgeTestCard = nil;
+        wallpaper.refractedImage = nil;
+        wallpaper.refractionAttempted = NO;
+    }
+    [wallpaper.cards removeObject:card];
+    objc_setAssociatedObject(card, &LGAppLibraryWallpaperOwnerKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+static void LGTrackAppLibraryWallpaper(UIView *card) {
+    UIWindow *window = card.window;
+    LGAppLibraryWallpaper *wallpaper = objc_getAssociatedObject(window, &LGAppLibraryWallpaperKey);
+    if (!wallpaper) {
+        wallpaper = [LGAppLibraryWallpaper new];
+        wallpaper.window = window;
+        wallpaper.cards = [NSHashTable weakObjectsHashTable];
+        objc_setAssociatedObject(window, &LGAppLibraryWallpaperKey, wallpaper, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (objc_getAssociatedObject(card, &LGAppLibraryWallpaperOwnerKey) != wallpaper) {
+        LGStopAppLibraryWallpaper(card);
+        [wallpaper.cards addObject:card];
+        objc_setAssociatedObject(card, &LGAppLibraryWallpaperOwnerKey, wallpaper, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (!wallpaper.displayLink) {
+        wallpaper.attempts = 0;
+        wallpaper.nextCapture = CACurrentMediaTime() + LGFolderWallpaperDelay;
+        wallpaper.displayLink = [CADisplayLink displayLinkWithTarget:wallpaper selector:@selector(update:)];
+        [wallpaper.displayLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+    }
+}
+
+static char LGAppLibrarySearchBackgroundKey;
+static char LGAppLibrarySearchWidthKey;
+static char LGAppLibrarySearchTransitionKey;
+static const NSTimeInterval LGAppLibrarySearchResizeDelay = 0.32;
+static const CGFloat LGAppLibrarySearchWidthTolerance = 0.5;
+
+static void LGDetachAppLibrarySearchGlass(UIView *search) {
+    UIView *background = objc_getAssociatedObject(search, &LGAppLibrarySearchBackgroundKey);
+    if (!background) return;
+
+    NSNumber *originalClip = objc_getAssociatedObject(background, &LGAppLibrarySearchOriginalClipKey);
+    if (originalClip) {
+        background.clipsToBounds = originalClip.boolValue;
+        objc_setAssociatedObject(background, &LGAppLibrarySearchOriginalClipKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    LGStopAppLibraryWallpaper(background);
+    LGRestoreAppLibraryCardFill(background);
+    LGDetachSharedFolderMaterial(background);
+    LGRemoveFolderGlass(background);
+    objc_setAssociatedObject(search, &LGAppLibrarySearchBackgroundKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+static void LGResetAppLibrarySearchTransition(UIView *search) {
+    objc_setAssociatedObject(search, &LGAppLibrarySearchTransitionKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(search, &LGAppLibrarySearchWidthKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+static BOOL LGAppLibrarySearchIsResizing(UIView *search, UIView *background) {
+    CGFloat width = CGRectGetWidth(background.bounds);
+    if (width <= 0.0) return NO;
+
+    NSNumber *previousWidth = objc_getAssociatedObject(search, &LGAppLibrarySearchWidthKey);
+    BOOL widthChanged = previousWidth && fabs(previousWidth.doubleValue - width) > LGAppLibrarySearchWidthTolerance;
+    if (!previousWidth || widthChanged) {
+        objc_setAssociatedObject(search, &LGAppLibrarySearchWidthKey, @(width), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    CALayer *presentation = background.layer.presentationLayer;
+    BOOL presentationDiffers = presentation &&
+        fabs(CGRectGetWidth(presentation.bounds) - width) > LGAppLibrarySearchWidthTolerance;
+    id pending = objc_getAssociatedObject(search, &LGAppLibrarySearchTransitionKey);
+    if (!widthChanged && (pending || !presentationDiffers)) return pending != nil;
+
+    NSObject *token = [NSObject new];
+    objc_setAssociatedObject(search, &LGAppLibrarySearchTransitionKey, token, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    NSTimeInterval delay = MAX(LGAppLibrarySearchResizeDelay, UIView.inheritedAnimationDuration);
+    __weak UIView *weakSearch = search;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        UIView *field = weakSearch;
+        if (!field || objc_getAssociatedObject(field, &LGAppLibrarySearchTransitionKey) != token) return;
+        objc_setAssociatedObject(field, &LGAppLibrarySearchTransitionKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [field setNeedsLayout];
+    });
+    return YES;
+}
+
+%hook SBHSearchTextField
+
+- (void)layoutSubviews {
+    %orig;
+    if (!LGSurfaceGlassShouldApply(self, LGLibrarySearchGlassEnabled) || !self.window) {
+        LGDetachAppLibrarySearchGlass(self);
+        LGResetAppLibrarySearchTransition(self);
+        return;
+    }
+
+    UIView *background = LGViewFromIvar(self, "_backgroundView");
+    if (objc_getAssociatedObject(self, &LGAppLibrarySearchBackgroundKey) != background) {
+        LGDetachAppLibrarySearchGlass(self);
+    }
+    BOOL resizing = LGAppLibrarySearchIsResizing(self, background);
+    CGFloat halfHeight = CGRectGetHeight(background.bounds) * 0.5;
+    CGFloat nativeRadius = background.layer.cornerRadius ?: self.layer.cornerRadius;
+    const CGFloat fallbackRadius = 16.0;
+    CGFloat radius = MIN(halfHeight, nativeRadius > 0.0 ? nativeRadius : fallbackRadius);
+    if (background && background != self && !background.hidden && !CGRectIsEmpty(background.bounds) &&
+        [background isDescendantOfView:self] &&
+        LGApplySharedFolderMaterial(background, radius, LGCurrentGlassLevel, LGFolderSurfacePanel, NO)) {
+        LGSurfaceGlassShouldApply(self, NO);
+        objc_setAssociatedObject(self, &LGAppLibrarySearchBackgroundKey, background, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (!objc_getAssociatedObject(background, &LGAppLibrarySearchOriginalClipKey)) {
+            objc_setAssociatedObject(background, &LGAppLibrarySearchOriginalClipKey,
+                                     @(background.clipsToBounds), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        background.clipsToBounds = YES;
+        LGReduceAppLibraryCardFill(background);
+        LGGlassView *material = objc_getAssociatedObject(background, &SharedFolderMaterialKey);
+        if (resizing) LGSyncAppLibrarySearchGlassBounds(background, material);
+        LGTrackAppLibraryWallpaper(background);
+        static dispatch_once_t firstSearchMaterial;
+        dispatch_once(&firstSearchMaterial, ^{
+            os_log(OS_LOG_DEFAULT, "[LiquidGlass16] App Library search shape native=%.1f glass=%.1f",
+                   nativeRadius, radius);
+        });
+    } else {
+        LGDetachAppLibrarySearchGlass(self);
+        if (resizing) {
+            LGSurfaceGlassShouldApply(self, NO);
+        } else {
+            LGStyleWallpaperMaterial(self, background, halfHeight, YES, LGHostIdentifierAppLibSearch);
+        }
+    }
+}
+
+- (void)didMoveToWindow {
+    %orig;
+    if (self.window) {
+        [self setNeedsLayout];
+    } else {
+        LGDetachAppLibrarySearchGlass(self);
+        LGResetAppLibrarySearchTransition(self);
+        LGSurfaceGlassShouldApply(self, NO);
+    }
+}
+
+%end
+
+%hook SBHLibraryCategoryPodBackgroundView
+
+- (void)layoutSubviews {
+    %orig;
+    BOOL enabled = LGSurfaceGlassShouldApply(self, LGLibraryCategoriesGlassEnabled);
+    if (!enabled || !self.window || self.hidden || CGRectIsEmpty(self.bounds)) {
+        if (self.window) {
+            LGLogAppLibraryCategory(self, enabled ? @"card hidden or empty" : @"category glass disabled");
+        }
+        LGStopAppLibraryWallpaper(self);
+        LGRestoreAppLibraryCardFill(self);
+        LGRestoreAppLibraryCardFilters(self);
+        LGDetachSharedFolderMaterial(self);
+        LGRemoveFolderGlass(self);
+        return;
+    }
+
+    CGFloat radius = self.layer.cornerRadius ?: LGAppLibraryCategoryFallbackRadius;
+    NSString *failure = nil;
+    // The category scrolls over a stationary backdrop.
+    if (LGApplySharedFolderMaterial(self, radius, LGCurrentGlassLevel, LGFolderSurfacePanel, NO, &failure)) {
+        LGLogAppLibraryCategory(self, @"folder material selected, live backdrop attached");
+        // This view sits behind the category's miniature icons.
+        LGRemoveLiveBackdrop(objc_getAssociatedObject(self, &LGMaterialLayerKey));
+        LGRemoveMaterial(self);
+        objc_setAssociatedObject(self, &LGMaterialWallpaperKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        LGSuppressAppLibraryCardFilter(self);
+        LGTrackAppLibraryWallpaper(self);
+        if (objc_getAssociatedObject(self, &LGAppLibraryNativeFiltersKey)) {
+            LGReduceAppLibraryCardFill(self);
+        } else {
+            LGRestoreAppLibraryCardFill(self);
+        }
+    } else {
+        LGStopAppLibraryWallpaper(self);
+        LGRestoreAppLibraryCardFill(self);
+        LGRestoreAppLibraryCardFilters(self);
+        LGLogAppLibraryCategory(self, [NSString stringWithFormat:@"fallback path: %@", failure]);
+        LGRemoveFolderGlass(self);
+        LGStyleSpringBoardMaterial(self, self, radius, LGCurrentGlassLevel > 0.0);
+        LGUpdateSystemBackdrop(self, LGHostIdentifierAppLibrary);
+    }
+}
+
+- (void)didMoveToWindow {
+    %orig;
+    if (self.window) {
+        static dispatch_once_t firstCard;
+        dispatch_once(&firstCard, ^{
+            os_log(OS_LOG_DEFAULT, "[LiquidGlass16] App Library probe: first category card entered a window");
+        });
+        [self setNeedsLayout];
+    } else {
+        LGStopAppLibraryWallpaper(self);
+        LGRestoreAppLibraryCardFill(self);
+        LGRestoreAppLibraryCardFilters(self);
+        LGDetachSharedFolderMaterial(self);
+        LGRemoveFolderGlass(self);
+        LGSurfaceGlassShouldApply(self, NO);
+    }
+}
+
+%end
+
+%hook CSQuickActionsButton
+
+- (void)layoutSubviews {
+    %orig;
+    if (!LGSurfaceGlassShouldApply(self, LGQuickActionsGlassEnabled)) {
+        return;
+    }
+    UIView *background = LGMaterialBackground(self, self.bounds.size, 2);
+    LGStyleWallpaperMaterial(self, background, CGRectGetHeight(background.bounds) * 0.5, NO,
+                             LGHostIdentifierQuickActions);
+}
+
+%end
+
+%hook NCNotificationShortLookView
+
+- (void)layoutSubviews {
+    %orig;
+    UIView *platter = LGViewFromIvar(self, "_platterView");
+    UIView *background = LGViewFromIvar(platter, "_backgroundView");
+    CGFloat radius = platter.layer.cornerRadius ?: 24.0;
+    if (LGMaterialIsOnCoverSheet(self)) {
+        LGStyleWallpaperMaterial(self, background, radius, NO, LGHostIdentifierNotification);
+    } else {
+        LGStyleSpringBoardMaterial(self, background, radius);
+        LGUpdateSystemBackdrop(self, LGHostIdentifierBanner);
+        LGUpdateMaterialWallpaper(self, nil, 0.0, NO, 0.0);
+    }
+}
+
+%end
+
+%hook CCUIContentModuleBackgroundView
+
+- (void)layoutSubviews {
+    %orig;
+    LGStyleControlCenter(self, self);
+}
+
+%end
+
+%hook CCUIContentModuleContentContainerView
+
+- (void)layoutSubviews {
+    %orig;
+    UIView *background = LGViewFromIvar(self, "_moduleMaterialView");
+    if ([background isKindOfClass:NSClassFromString(@"CCUIContentModuleBackgroundView")]) {
+        background = nil;
+    }
+    LGStyleControlCenter(self, background);
+}
+
+%end
+
+%hook CCUIButtonModuleView
+
+- (void)layoutSubviews {
+    %orig;
+    UIView *fill = LGViewFromIvar(self, "_highlightedBackgroundView");
+    CGSize size = fill.bounds.size;
+    BOOL fullSize = fabs(size.width - self.bounds.size.width) < 1.0 &&
+        fabs(size.height - self.bounds.size.height) < 1.0;
+    LGStyleControlCenter(self, fullSize ? fill : nil, LGControlCenterStyle::ActiveFill);
+}
+
+%end
+
+%hook CCUIMenuModuleViewController
+
+- (void)viewDidLayoutSubviews {
+    %orig;
+    LGStyleControlCenter(self.view, LGViewFromIvar(self, "_platterMaterialView"));
+}
+
+%end
+
+%hook CCUIModularControlCenterOverlayViewController
+
+- (void)viewWillAppear:(BOOL)animated {
+    LGControlCenterOverlayRoot = self.view;
+    if (!LGControlCenterTracksPresentation) {
+        LGSetControlCenterScrimProgress(1.0, animated ? 0.20 : 0.0);
+    }
+    %orig;
+}
+
+- (void)viewDidAppear:(BOOL)animated {
+    %orig;
+    LGControlCenterOverlayRoot = self.view;
+    LGSetControlCenterScrimProgress(1.0);
+}
+
+- (void)viewWillDisappear:(BOOL)animated {
+    if (!LGControlCenterTracksPresentation && LGControlCenterOverlayRoot == self.view) {
+        LGSetControlCenterScrimProgress(0.0, animated ? 0.20 : 0.0);
+    }
+    %orig;
+}
+
+- (void)viewDidDisappear:(BOOL)animated {
+    %orig;
+    if (LGControlCenterOverlayRoot == self.view) {
+        LGSetControlCenterScrimProgress(0.0);
+        LGControlCenterOverlayRoot = nil;
+    }
+}
+
+- (void)viewDidLayoutSubviews {
+    %orig;
+    UIView *root = self.view;
+    UIView *background = LGViewFromIvar(self, "_backgroundView");
+    if (!LGIsControlCenterBackdrop(root, background)) {
+        // Some iOS 16 layouts expose the full-screen material as a direct child of the overlay.
+        background = nil;
+        Class materialClass = NSClassFromString(@"MTMaterialView");
+        for (UIView *child in root.subviews) {
+            if ([child isKindOfClass:materialClass] && LGIsControlCenterBackdrop(root, child)) {
+                background = child;
+                break;
+            }
+        }
+    }
+    LGUpdateControlCenterScrim(root, background);
+}
+
+%end
+
+%group ControlCenterPresentation
+
+%hook SBControlCenterController
+
+- (void)controlCenterViewController:(id)controller significantPresentationProgressChange:(CGFloat)progress {
+    LGSetControlCenterScrimProgress(progress);
+    %orig;
+}
+
+%end
+
+%end
+
+%hook NCExpandedPlatterView
+
+- (void)layoutSubviews {
+    %orig;
+    UIView *background = LGViewFromIvar(self, "_backgroundView") ?: LGMaterialBackground(self, self.bounds.size, 2);
+    LGStyleSystemChrome(self, background, 24.0, LGHostIdentifierNotification);
+}
+
+%end
+
+%hook CCUIContinuousSliderView
+
+- (void)layoutSubviews {
+    %orig;
+    UIView *background = LGViewFromIvar(self, "_backgroundView");
+    LGStyleControlCenter(self, background, LGControlCenterStyle::Slider);
+}
+
+%end
+
+%hook MRUContinuousSliderView
+
+- (void)layoutSubviews {
+    %orig;
+    LGStyleControlCenter(self, LGViewFromIvar(self, "_materialView"), LGControlCenterStyle::Slider);
+}
+
+%end
+
+%hook MRUControlCenterButton
+
+- (void)layoutSubviews {
+    %orig;
+    LGStyleControlCenter(self, LGViewFromIvar(self, "_backgroundView"));
+}
+
+%end
+
+%hook MRUControlCenterView
+
+- (void)layoutSubviews {
+    %orig;
+    LGStyleControlCenter(self, LGViewFromIvar(self, "_materialView"));
+}
+
+%end
+
+%hook SBElasticSliderMaterialWrapperView
+
+- (void)layoutSubviews {
+    %orig;
+    UIView *background = LGViewFromIvar(self, "_baseMaterialView");
+    LGStyleSystemChrome(self, background, 0.0, LGHostIdentifierControlCenter);
+}
+
+%end
+
+%hook SBHAddWidgetButton
+
+- (void)layoutSubviews {
+    %orig;
+    LGStyleSystemChrome(self, LGViewFromIvar(self, "_backgroundView"), 0.0, LGHostIdentifierWidgets);
+}
+
+%end
+
+%hook SBHEditingDoneButton
+
+- (void)layoutSubviews {
+    %orig;
+    LGStyleSystemChrome(self, LGMaterialBackground(self, self.bounds.size, 2), 0.0, LGHostIdentifierWidgets);
+}
+
+%end
+
+%hook SBHWidgetWrapperBackgroundView
+
+- (void)layoutSubviews {
+    %orig;
+    UIView *background = LGViewFromIvar(self, "_underlyingBackgroundView");
+    // Widgets supply their own content; decorate only SpringBoard's background wrapper.
+    LGStyleSystemChrome(self, LGMaterialBackground(background, self.bounds.size, 1), 22.0, LGHostIdentifierWidgets);
+}
+
+%end
+
+%hook WGWidgetPlatterView
+
+- (void)layoutSubviews {
+    %orig;
+    LGStyleSystemChrome(self, LGViewFromIvar(self, "_backgroundView"), 18.0, LGHostIdentifierWidgets);
+}
+
+%end
+
+%hook CCUIRoundButton
+
+- (void)layoutSubviews {
+    %orig;
+    UIView *background = nil;
+    UIView *normal = LGViewFromIvar(self, "_normalStateBackgroundView");
+    UIView *backgrounds[] = {LGViewFromIvar(self, "_selectedStateBackgroundView"),
+                             LGViewFromIvar(self, "_alternateSelectedStateBackgroundView"), normal};
+    for (UIView *candidate : backgrounds) {
+        if (!candidate.hidden && candidate.alpha > background.alpha && [candidate isDescendantOfView:self] &&
+            !CGRectIsEmpty(candidate.bounds)) {
+            background = candidate;
+        }
+    }
+    LGStyleControlCenter(self, background, background == normal
+        ? LGControlCenterStyle::Plate : LGControlCenterStyle::ActiveFill);
+}
+
+%end
+
+%hook PLPlatterActionButton
+
+- (void)layoutSubviews {
+    %orig;
+    LGStyleSystemChrome(self, LGViewFromIvar(self, "_backgroundView"), 14.0, LGHostIdentifierNotification);
+}
+
+%end
+
+%hook CSMediaControlsView
+
+- (void)layoutSubviews {
+    %orig;
+    CGSize size = self.bounds.size;
+    BOOL isCard = self.subviews.count > 0 && size.width >= 160.0 && size.height >= 44.0 &&
+        size.height <= CGRectGetHeight(self.window.bounds) * 0.5 && LGMaterialIsOnCoverSheet(self);
+    if (isCard) {
+        // The player is remote. Draw the rim on its host without entering the remote view hierarchy.
+        LGStyleSystemChrome(self, nil, 24.0);
+    } else {
+        LGRemoveMaterial(self);
+    }
+}
+
+%end
+
+%hook SBRingerPillView
+
+- (void)layoutSubviews {
+    %orig;
+    LGStyleSystemChrome(self, LGViewFromIvar(self, "_materialView"), 0.0, LGHostIdentifierControlCenter);
+}
+
+%end
+
+%hook SBUIPasscodePillButton
+
+- (void)layoutSubviews {
+    %orig;
+    LGStyleSystemChrome(self, LGViewFromIvar(self, "_backdropView"), 0.0, LGHostIdentifierPasscode);
+}
+
+%end
+
+%hook _UIContextMenuListView
+
+- (void)layoutSubviews {
+    %orig;
+    LGStyleSystemChrome(self, LGMaterialBackground(self, self.bounds.size, 2), 15.0, LGHostIdentifierContextMenu);
+}
+
+%end
+
+%hook _UIEditMenuListView
+
+- (void)layoutSubviews {
+    %orig;
+    LGStyleSystemChrome(self, LGMaterialBackground(self, self.bounds.size, 2), 15.0, LGHostIdentifierContextMenu);
+}
+
+%end
+
+%hook _UIAlertControllerInterfaceActionGroupView
+
+- (void)layoutSubviews {
+    %orig;
+    if (!LGSurfaceGlassShouldApply(self, LGAlertsGlassEnabled)) {
+        return;
+    }
+    LGStyleSystemChrome(self, LGMaterialBackground(self, self.bounds.size, 2), 14.0, LGHostIdentifierAlerts);
+}
+
+%end
+
+static void LGReadLiveRendererStatus(int token) {
+    uint64_t version = 0;
+    if (notify_get_state(token, &version) != NOTIFY_STATUS_OK ||
+        version < LGRendererDockAndFoldersVersion || version > LGRendererProtocolVersion) {
+        version = 0;
+    }
+    if (LGLiveRendererVersion != version) {
+        LGLiveRendererVersion = version;
+        NSLog(@"[LiquidGlass16] Live renderer version: %llu", (unsigned long long)version);
+        [LGGlassViews.allObjects makeObjectsPerformSelector:@selector(setNeedsLayout)];
+    }
+}
+
+%ctor {
+    @autoreleasepool {
+        os_log(OS_LOG_DEFAULT, "[LiquidGlass16] App Library probe loaded (built " __DATE__ " " __TIME__ ")");
+        CFPreferencesAppSynchronize(LGGlassPreferencesDomain());
+        LGCurrentGlassLevel = LGReadGlassPreference(CFSTR("GlassLevel"));
+        LGGlassTintAmount = LGReadGlassPreference(CFSTR("GlassTint"));
+        LGClockGlassEnabled = LGReadGlassEnabled(LGClockGlassEnabledKey());
+        LGLibraryCategoriesGlassEnabled = LGReadGlassEnabled(LGLibraryCategoriesKey());
+        LGLibrarySearchGlassEnabled = LGReadGlassEnabled(LGLibrarySearchKey());
+        LGQuickActionsGlassEnabled = LGReadGlassEnabled(LGQuickActionsGlassKey());
+        LGAlertsGlassEnabled = LGReadGlassEnabled(LGAlertsGlassKey());
+        LGGlassViews = [NSHashTable weakObjectsHashTable];
+        int rendererToken;
+        if (notify_register_dispatch(LGRendererStatusNotification, &rendererToken, dispatch_get_main_queue(), ^(int changedToken) {
+            LGReadLiveRendererStatus(changedToken);
+        }) == NOTIFY_STATUS_OK) {
+            LGReadLiveRendererStatus(rendererToken);
+        }
+        int token;
+        uint32_t status = notify_register_dispatch(LGGlassPreferencesChanged, &token, dispatch_get_main_queue(), ^(int changedToken) {
+            CFPreferencesAppSynchronize(LGGlassPreferencesDomain());
+            CGFloat level = LGReadGlassPreference(CFSTR("GlassLevel"));
+            CGFloat tint = LGReadGlassPreference(CFSTR("GlassTint"));
+            BOOL clockEnabled = LGReadGlassEnabled(LGClockGlassEnabledKey());
+            BOOL categoriesEnabled = LGReadGlassEnabled(LGLibraryCategoriesKey());
+            BOOL searchEnabled = LGReadGlassEnabled(LGLibrarySearchKey());
+            BOOL quickActionsEnabled = LGReadGlassEnabled(LGQuickActionsGlassKey());
+            BOOL alertsEnabled = LGReadGlassEnabled(LGAlertsGlassKey());
+            if (level == LGCurrentGlassLevel && tint == LGGlassTintAmount &&
+                clockEnabled == LGClockGlassEnabled &&
+                categoriesEnabled == LGLibraryCategoriesGlassEnabled &&
+                searchEnabled == LGLibrarySearchGlassEnabled &&
+                quickActionsEnabled == LGQuickActionsGlassEnabled &&
+                alertsEnabled == LGAlertsGlassEnabled) {
+                return;
+            }
+
+            LGCurrentGlassLevel = level;
+            LGGlassTintAmount = tint;
+            LGClockGlassEnabled = clockEnabled;
+            LGLibraryCategoriesGlassEnabled = categoriesEnabled;
+            LGLibrarySearchGlassEnabled = searchEnabled;
+            LGQuickActionsGlassEnabled = quickActionsEnabled;
+            LGAlertsGlassEnabled = alertsEnabled;
+            NSLog(@"[LiquidGlass16] Glass level: %.0f tint: %.0f", level * 100.0, tint * 100.0);
+            [LGGlassViews.allObjects makeObjectsPerformSelector:@selector(setNeedsLayout)];
+        });
+        [NSNotificationCenter.defaultCenter addObserverForName:UIAccessibilityReduceTransparencyStatusDidChangeNotification
+                                                       object:nil queue:NSOperationQueue.mainQueue
+                                                   usingBlock:^(__unused NSNotification *note) {
+            [LGGlassViews.allObjects makeObjectsPerformSelector:@selector(setNeedsLayout)];
+        }];
+        %init;
+        Class controlCenterClass = NSClassFromString(@"SBControlCenterController");
+        Method controlCenterProgress = class_getInstanceMethod(controlCenterClass,
+            @selector(controlCenterViewController:significantPresentationProgressChange:));
+        if (controlCenterProgress && method_getNumberOfArguments(controlCenterProgress) == 4) {
+            char progressType[8] = {}, returnType[8] = {};
+            method_getArgumentType(controlCenterProgress, 3, progressType, sizeof(progressType));
+            method_getReturnType(controlCenterProgress, returnType, sizeof(returnType));
+            if (strcmp(progressType, @encode(CGFloat)) == 0 && strcmp(returnType, @encode(void)) == 0) {
+                %init(ControlCenterPresentation);
+                LGControlCenterTracksPresentation = YES;
+            }
+        }
+        Class displayClass = NSClassFromString(@"CSProminentDisplayView");
+        if (displayClass && class_getInstanceMethod(displayClass, @selector(setDisplayDate:))) {
+            %init(ClockDisplayDate);
+        }
+        Class folderTitleClass = NSClassFromString(@"SBFolderTitleTextField");
+        if (class_getInstanceMethod(folderTitleClass, @selector(setShowsEditUI:animated:))) {
+            %init(FolderTitleEditing);
+        }
+        Class folderClass = NSClassFromString(@"SBFloatyFolderView");
+        if (class_getInstanceMethod(folderClass, @selector(borrowScalingView)) &&
+            class_getInstanceMethod(folderClass, @selector(returnScalingView))) {
+            %init(FolderTitleTransition);
+        }
+        NSNotificationCenter *motionNotifications = NSNotificationCenter.defaultCenter;
+        [motionNotifications addObserverForName:UIApplicationWillResignActiveNotification
+                                        object:nil queue:NSOperationQueue.mainQueue
+                                    usingBlock:^(__unused NSNotification *notification) {
+            LGStopDockMotionLighting();
+        }];
+        for (NSNotificationName name in @[UIApplicationDidBecomeActiveNotification,
+                                         UIAccessibilityReduceMotionStatusDidChangeNotification]) {
+            [motionNotifications addObserverForName:name object:nil queue:NSOperationQueue.mainQueue
+                                         usingBlock:^(__unused NSNotification *notification) {
+                if (UIAccessibilityIsReduceMotionEnabled()) LGStopDockMotionLighting();
+                for (UIView *view in LGGlassViews.allObjects) {
+                    if (objc_getAssociatedObject(view, &DockBaseGlassViewKey)) [view setNeedsLayout];
+                }
+            }];
+        }
+        Class dockClass = NSClassFromString(@"SBDockView");
+        [NSNotificationCenter.defaultCenter addObserverForName:UIWindowDidBecomeKeyNotification
+                                                       object:nil queue:NSOperationQueue.mainQueue
+                                                   usingBlock:^(NSNotification *notification) {
+            for (UIView *view in LGGlassViews.allObjects) {
+                if ([view isKindOfClass:dockClass] && view.window == notification.object) {
+                    objc_setAssociatedObject(view, &DockAdaptiveSampleKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    [view setNeedsLayout];
+                }
+            }
+        }];
+        NSLog(@"[LiquidGlass16] Loaded build %@ level=%.0f notify=%u",
+              LGBuildStamp, LGCurrentGlassLevel * 100.0, status);
+    }
+}
