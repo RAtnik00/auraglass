@@ -246,6 +246,8 @@ struct Uniforms {
 };
 
 constant float kDockLensFalloffStart = 0.20;
+constant float kDockSpecularRimRange = 0.18;
+constant float kDockCenterTransmissionGamma = 0.80;
 constant float kOpenFolderRimLift = 0.14;
 constant float kOpenFolderRimLiftRange = 0.55;
 
@@ -635,7 +637,7 @@ float4 liquidGlassPixel(texture2d<float, access::sample> src,
     if (u.dockOptics) {
         // Recover midtone detail in the center without washing out the optical rim.
         float center = smoothstep(0.15, 1.0, bezelRatio);
-        outRGB = mix(outRGB, pow(saturate(outRGB), float3(0.68)), center);
+        outRGB = mix(outRGB, pow(saturate(outRGB), float3(kDockCenterTransmissionGamma)), center);
     }
     if (u.controlCenterOptics) {
         // Retain the color of the backdrop through the clear center and model a light-facing rim.
@@ -659,7 +661,7 @@ float4 liquidGlassPixel(texture2d<float, access::sample> src,
     if (u.dockOptics) {
         // Directional rim lighting inspired by DnV1eX/LiquidGlassKit (2eb41c5).
         float facing = saturate(dot(dir, float2(-0.6, -0.8)));
-        float rim = 1.0 - smoothstep(0.0, 0.35, bezelRatio);
+        float rim = 1.0 - smoothstep(0.0, kDockSpecularRimRange, bezelRatio);
         glare *= mix(0.45, 1.0, facing * facing) * rim;
     }
     outRGB = 1.0 - (1.0 - outRGB) * (1.0 - glare);

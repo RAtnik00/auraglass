@@ -34,6 +34,7 @@ static const NSTimeInterval LGDockTintSampleDelay = 0.25;
 static const NSTimeInterval LGDockTintRetryInterval = 2.0;
 static const CGFloat LGDockTintNeutralSample = 0.50;
 static const CGFloat LGDockFallbackCornerRatio = 0.32;
+static const CGFloat LGDockWallpaperFeatherWidth = 4.0;
 
 @protocol LGWallpaperController <NSObject>
 + (instancetype)sharedInstance;
@@ -334,6 +335,21 @@ static CIContext *LGWallpaperImageContext(void) {
     return context;
 }
 
+static const CGFloat LGWallpaperCoreBlurSigma = 3.0;
+
+static CGImageRef LGCreateBlurredWallpaperCore(CGImageRef source, CGRect crop, CGFloat cropScale) {
+    CGRect bounds = CGRectMake(0, 0, CGImageGetWidth(source), CGImageGetHeight(source));
+    if (!CGRectContainsRect(bounds, crop)) return NULL;
+
+    CIImage *wallpaper = [CIImage imageWithCGImage:source];
+    CIImage *softened = [wallpaper.imageByClampingToExtent
+        imageByApplyingGaussianBlurWithSigma:LGWallpaperCoreBlurSigma * cropScale];
+    CGRect ciCrop = CGRectMake(CGRectGetMinX(crop), CGRectGetHeight(bounds) - CGRectGetMaxY(crop),
+                               CGRectGetWidth(crop), CGRectGetHeight(crop));
+    CGImageRef image = [LGWallpaperImageContext() createCGImage:softened fromRect:ciCrop];
+    return image ?: CGImageCreateWithImageInRect(source, crop);
+}
+
 static CGImageRef LGCreateDiffusedRefraction(CGImageRef source, CGRect crop, CGFloat radius,
                                              CGFloat level, CGFloat sigma, CGFloat centerOpacity) {
     CIContext *context = LGWallpaperImageContext();
@@ -502,8 +518,8 @@ static void LGLogDockRenderState(UIView *dock, UIView *background, CGFloat level
         return;
     }
 
-    NSString *state = [NSString stringWithFormat:@"path=%@ level=%.2f tintAlpha=%.3f nativeView=%@ nativeAlpha=%.2f",
-        path, level, LGGlassTintOpacity(level), NSStringFromClass(background.class), background.alpha];
+    NSString *state = [NSString stringWithFormat:@"path=%@ level=%.2f tintAlpha=%.3f nativeView=%@ nativeAlpha=%.2f nativeOpacity=%.2f",
+        path, level, LGGlassTintOpacity(level), NSStringFromClass(background.class), background.alpha, background.layer.opacity];
     if ([state isEqualToString:objc_getAssociatedObject(dock, &DockDiagnosticStateKey)]) {
         return;
     }
@@ -516,6 +532,9 @@ static void LGLogDockRenderState(UIView *dock, UIView *background, CGFloat level
 @property (nonatomic, weak) UIView *background;
 @property (nonatomic) CGRect rect;
 @property (nonatomic, strong) NSNumber *luma;
+@property (nonatomic, strong) UIImage *wallpaperCore;
+@property (nonatomic) BOOL usesWallpaperCore;
+@property (nonatomic) BOOL wallpaperCoreShown;
 @property (nonatomic) CFTimeInterval retryAt;
 @property (nonatomic) BOOL pending;
 @end
@@ -523,16 +542,28 @@ static void LGLogDockRenderState(UIView *dock, UIView *background, CGFloat level
 @implementation LGDockAdaptiveSample
 @end
 
-static NSNumber *LGSampleDockBackdropLuma(UIView *background) {
+static NSNumber *LGSampleDockBackdropLuma(UIView *background, UIImage **wallpaperCore) {
+    BOOL includesWallpaperCore = wallpaperCore != nullptr;
+    __block UIImage *softenedWallpaper = nil;
     UIImage *wallpaper = LGRenderWallpaper(background, @"Dock tint", LGHomeWallpaperScale(background),
         ^CGImageRef(CGImageRef source, CGRect crop, CGFloat cropScale) {
             CGRect bounds = CGRectMake(0, 0, CGImageGetWidth(source), CGImageGetHeight(source));
             CGRect region = CGRectIntersection(bounds, crop);
-            return CGRectIsEmpty(region) ? NULL : CGImageCreateWithImageInRect(source, region);
+            if (CGRectIsEmpty(region)) return NULL;
+            CGImageRef cropImage = CGImageCreateWithImageInRect(source, region);
+            if (cropImage && includesWallpaperCore) {
+                CGImageRef softened = LGCreateBlurredWallpaperCore(source, crop, cropScale);
+                if (softened) {
+                    softenedWallpaper = [UIImage imageWithCGImage:softened];
+                    CGImageRelease(softened);
+                }
+            }
+            return cropImage;
         }, YES);
     if (!wallpaper.CGImage) {
         return nil;
     }
+    if (wallpaperCore) *wallpaperCore = softenedWallpaper;
     CGContextRef pixelContext = LGCreatePixelContext(1, 1);
     if (!pixelContext) {
         return nil;
@@ -549,7 +580,15 @@ static NSNumber *LGSampleDockBackdropLuma(UIView *background) {
     return result;
 }
 
-static void LGUpdateDockAdaptiveTint(UIView *dock, UIView *background, LGGlassView *glass) {
+static void LGShowDockWallpaperCore(LGDockAdaptiveSample *sample, LGGlassView *glass) {
+    BOOL show = sample.usesWallpaperCore && sample.wallpaperCore != nil;
+    if (sample.wallpaperCoreShown == show) return;
+    [glass setWallpaperCoreImage:show ? sample.wallpaperCore : nil];
+    sample.wallpaperCoreShown = show;
+    if (show) os_log(OS_LOG_DEFAULT, "[LiquidGlass16] Dock wallpaper core applied");
+}
+
+static void LGUpdateDockAdaptiveTint(UIView *dock, UIView *background, LGGlassView *glass, BOOL live) {
     UIWindow *window = background.window;
     if (!window) {
         return;
@@ -557,15 +596,19 @@ static void LGUpdateDockAdaptiveTint(UIView *dock, UIView *background, LGGlassVi
     CGRect rect = CGRectIntegral([background convertRect:background.bounds toView:window]);
     LGDockAdaptiveSample *sample = objc_getAssociatedObject(dock, &DockAdaptiveSampleKey);
     if (sample.background != background || sample.window != window || !CGRectEqualToRect(sample.rect, rect)) {
+        [glass setWallpaperCoreImage:nil];
         sample = [LGDockAdaptiveSample new];
         sample.background = background;
         sample.window = window;
         sample.rect = rect;
         objc_setAssociatedObject(dock, &DockAdaptiveSampleKey, sample, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
+    sample.usesWallpaperCore = live;
+    LGShowDockWallpaperCore(sample, glass);
     [glass updateBackdropLuma:sample.luma ? sample.luma.doubleValue : LGDockTintNeutralSample
                  tintStrength:LGGlassTintAmount];
-    if (sample.luma || sample.pending || CACurrentMediaTime() < sample.retryAt) {
+    if ((sample.luma && (!live || sample.wallpaperCore)) ||
+        sample.pending || CACurrentMediaTime() < sample.retryAt) {
         return;
     }
     sample.pending = YES;
@@ -588,8 +631,12 @@ static void LGUpdateDockAdaptiveTint(UIView *dock, UIView *background, LGGlassVi
         if (!LGHomeScreenIsVisible(target)) {
             return;
         }
-        sample.luma = LGSampleDockBackdropLuma(target);
-        if (sample.luma) {
+        UIImage *wallpaperCore = nil;
+        NSNumber *luma = LGSampleDockBackdropLuma(target, sample.usesWallpaperCore ? &wallpaperCore : nullptr);
+        if (wallpaperCore && !sample.wallpaperCore) sample.wallpaperCore = wallpaperCore;
+        LGShowDockWallpaperCore(sample, material);
+        if (luma) {
+            sample.luma = luma;
             [material updateBackdropLuma:sample.luma.doubleValue tintStrength:LGGlassTintAmount];
         }
     });
@@ -783,6 +830,52 @@ static void LGUpdateDockMotionLighting(LGGlassView *glass) {
         }];
 }
 
+@interface LGDockNativeBackdrop : NSObject
+@property (nonatomic, weak) CALayer *layer;
+@property (nonatomic) float originalOpacity;
+@property (nonatomic) float appliedOpacity;
+@end
+
+@implementation LGDockNativeBackdrop
+@end
+
+static char LGDockNativeBackdropKey;
+static const CGFloat LGDockNativeBackdropReduction = 0.25;
+
+static void LGSetDockBackdropOpacity(CALayer *layer, float opacity) {
+    if (layer.opacity == opacity) return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    layer.opacity = opacity;
+    [CATransaction commit];
+}
+
+static void LGRestoreDockBackdrop(UIView *dock) {
+    LGDockNativeBackdrop *state = objc_getAssociatedObject(dock, &LGDockNativeBackdropKey);
+    if (!state) return;
+    CALayer *layer = state.layer;
+    if (layer && layer.opacity == state.appliedOpacity) {
+        LGSetDockBackdropOpacity(layer, state.originalOpacity);
+    }
+    objc_setAssociatedObject(dock, &LGDockNativeBackdropKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+static void LGReduceDockBackdrop(UIView *dock, CALayer *layer, CGFloat level) {
+    LGDockNativeBackdrop *state = objc_getAssociatedObject(dock, &LGDockNativeBackdropKey);
+    if (!state || state.layer != layer) {
+        LGRestoreDockBackdrop(dock);
+        state = [LGDockNativeBackdrop new];
+        state.layer = layer;
+        state.originalOpacity = layer.opacity;
+        objc_setAssociatedObject(dock, &LGDockNativeBackdropKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    } else if (layer.opacity != state.appliedOpacity) {
+        state.originalOpacity = layer.opacity;
+    }
+
+    state.appliedOpacity = state.originalOpacity * (1.0 - LGDockNativeBackdropReduction * level);
+    LGSetDockBackdropOpacity(layer, state.appliedOpacity);
+}
+
 %hook SBDockView
 
 - (void)layoutSubviews {
@@ -805,6 +898,7 @@ static void LGUpdateDockMotionLighting(LGGlassView *glass) {
     }
     if (![background isDescendantOfView:self] ||
         CGRectIsEmpty(background.bounds)) {
+        LGRestoreDockBackdrop(self);
         return;
     }
 
@@ -817,6 +911,7 @@ static void LGUpdateDockMotionLighting(LGGlassView *glass) {
     if (level > 0.0 && !UIAccessibilityIsReduceTransparencyEnabled()) {
         if (!glass) {
             glass = [[LGGlassView alloc] initWithFrame:CGRectZero];
+            glass.wallpaperCoreFeatherWidth = LGDockWallpaperFeatherWidth;
             objc_setAssociatedObject(self, &DockBaseGlassViewKey, glass, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
 
@@ -841,8 +936,13 @@ static void LGUpdateDockMotionLighting(LGGlassView *glass) {
                                          LGHostIdentifierDock, overlay.superlayer.cornerRadius,
                                          kCACornerCurveContinuous, 1.0);
         [glass setLiveRefractionActive:live];
+        if (live && self.window && background != self) {
+            LGReduceDockBackdrop(self, background.layer, level);
+        } else {
+            LGRestoreDockBackdrop(self);
+        }
         [CATransaction commit];
-        LGUpdateDockAdaptiveTint(self, background, glass);
+        LGUpdateDockAdaptiveTint(self, background, glass, live);
         LGSetDockTouchGlass(self, glass);
         LGUpdateDockMotionLighting(glass);
         LGLogDockRenderState(self, background, level,
@@ -851,11 +951,14 @@ static void LGUpdateDockMotionLighting(LGGlassView *glass) {
         return;
     }
 
+    LGRestoreDockBackdrop(self);
     LGSetDockTouchGlass(self, nil);
     if (self.window) {
         LGReportDockMotionGate(level <= 0.0 ? @"glass level is zero" : @"Reduce Transparency is enabled");
     }
     if (glass && LGDockMotionGlass == glass) LGStopDockMotionLighting();
+    [glass setWallpaperCoreImage:nil];
+    objc_setAssociatedObject(self, &DockAdaptiveSampleKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [glass removeFromSuperview];
     if (level > 0.0) {
         [objc_getAssociatedObject(background, &DockSolidLayerKey) removeFromSuperlayer];
@@ -887,6 +990,9 @@ static void LGUpdateDockMotionLighting(LGGlassView *glass) {
 - (void)didMoveToWindow {
     %orig;
     if (!self.window) {
+        LGRestoreDockBackdrop(self);
+        LGGlassView *glass = objc_getAssociatedObject(self, &DockBaseGlassViewKey);
+        [glass setWallpaperCoreImage:nil];
         LGSetDockTouchGlass(self, nil);
         if (LGDockMotionGlass == objc_getAssociatedObject(self, &DockBaseGlassViewKey)) {
             LGStopDockMotionLighting();
@@ -1436,7 +1542,6 @@ static const CGFloat LGClosedFolderFallbackCornerRatio = 0.23;
 static const CGFloat LGFolderRimIntensity = 0.76;
 static const CGFloat LGFolderNativeBlurReduction = 0.58;
 static const CGFloat LGFolderWallpaperGeometryTolerance = 2.0;
-static const CGFloat LGFolderWallpaperBlurSigma = 3.0;
 static const NSTimeInterval LGFolderWallpaperDelay = 0.18;
 static const NSTimeInterval LGFolderWallpaperRetryDelay = 0.32;
 static const CGFloat LGOpenFolderFallbackCornerRatio = 0.13;
@@ -1876,20 +1981,7 @@ static void LGCaptureFolderWallpaper(UIView *panel, LGFolderGlass *state,
         NSString *surface = preview ? @"Closed folder wallpaper" : @"Open folder wallpaper";
         UIImage *image = LGRenderWallpaper(target, surface, LGHomeWallpaperScale(target),
             ^CGImageRef(CGImageRef source, CGRect crop, CGFloat cropScale) {
-                CGRect bounds = CGRectMake(0, 0, CGImageGetWidth(source), CGImageGetHeight(source));
-                if (!CGRectContainsRect(bounds, crop)) {
-                    return NULL;
-                }
-
-                CIImage *wallpaper = [CIImage imageWithCGImage:source];
-                CIImage *softened = [wallpaper.imageByClampingToExtent
-                    imageByApplyingGaussianBlurWithSigma:LGFolderWallpaperBlurSigma * cropScale];
-                // The wallpaper crop starts at the top; Core Image uses a bottom-left origin.
-                CGRect ciCrop = CGRectMake(CGRectGetMinX(crop),
-                    CGRectGetHeight(bounds) - CGRectGetMaxY(crop),
-                    CGRectGetWidth(crop), CGRectGetHeight(crop));
-                CGImageRef image = [LGWallpaperImageContext() createCGImage:softened fromRect:ciCrop];
-                return image ?: CGImageCreateWithImageInRect(source, crop);
+                return LGCreateBlurredWallpaperCore(source, crop, cropScale);
             }, YES);
         if (image.CGImage) {
             state.wallpaperCoreImage = image;
@@ -2737,7 +2829,7 @@ static void LGSyncAppLibrarySearchGlassBounds(UIView *background, LGGlassView *m
             ^CGImageRef(CGImageRef source, CGRect crop, CGFloat cropScale) {
                 CIImage *wallpaper = [CIImage imageWithCGImage:source];
                 CIImage *softened = [wallpaper.imageByClampingToExtent
-                    imageByApplyingGaussianBlurWithSigma:LGFolderWallpaperBlurSigma * cropScale];
+                    imageByApplyingGaussianBlurWithSigma:LGWallpaperCoreBlurSigma * cropScale];
                 CGRect ciCrop = CGRectMake(crop.origin.x, CGImageGetHeight(source) - CGRectGetMaxY(crop),
                                            crop.size.width, crop.size.height);
                 return [LGWallpaperImageContext() createCGImage:softened fromRect:ciCrop];
