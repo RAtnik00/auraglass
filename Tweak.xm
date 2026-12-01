@@ -1537,7 +1537,6 @@ typedef NS_ENUM(NSUInteger, LGFolderSurface) {
 
 static char FolderGlassKey;
 static char SharedFolderMaterialKey;
-static const CGFloat LGClosedFolderRimWidth = 0.55;
 static const CGFloat LGClosedFolderFallbackCornerRatio = 0.23;
 static const CGFloat LGFolderRimIntensity = 0.76;
 static const CGFloat LGFolderNativeBlurReduction = 0.58;
@@ -2050,10 +2049,6 @@ static BOOL LGApplySharedFolderMaterial(UIView *panel, CGFloat radius, CGFloat l
     if (!material) {
         material = [[LGGlassView alloc] initWithFrame:panel.bounds];
         [material updateRimIntensity:LGFolderRimIntensity];
-        if (preview) {
-            material.compactWallpaperCore = YES;
-            [material updateRimWidth:LGClosedFolderRimWidth];
-        }
         objc_setAssociatedObject(panel, &SharedFolderMaterialKey, material, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     material.frame = panel.bounds;
@@ -2065,9 +2060,8 @@ static BOOL LGApplySharedFolderMaterial(UIView *panel, CGFloat radius, CGFloat l
     CALayer *host = overlay.superlayer;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    enum LGHostIdentifier identifier = preview ? LGHostIdentifierFolderIcon : LGHostIdentifierOpenFolder;
     BOOL live = LGUpdateLiveBackdrop(host, overlay, panel.traitCollection,
-                                     identifier, host.cornerRadius,
+                                     LGHostIdentifierOpenFolder, host.cornerRadius,
                                      kCACornerCurveContinuous, 1.0);
     if (!live && failure) *failure = @"live backdrop setup failed";
     BOOL useSharedMaterial = live || preview;
