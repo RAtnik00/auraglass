@@ -2108,7 +2108,6 @@ static void LGApplyFolderBackground(UIView *owner, UIView *background, CGFloat r
     LGApplyFolderGlass(owner, background, radius, surface);
 }
 
-static __weak UIView *LGClosedFolderFilterTestBackground;
 static char LGClosedFolderNativeFiltersKey;
 
 static void LGSetClosedFolderNativeFilters(CALayer *layer, NSArray *filters) {
@@ -2118,58 +2117,36 @@ static void LGSetClosedFolderNativeFilters(CALayer *layer, NSArray *filters) {
     [CATransaction commit];
 }
 
-static void LGRestoreClosedFolderFilterTest(UIView *background) {
-    if (!background || LGClosedFolderFilterTestBackground != background) return;
+static void LGRestoreClosedFolderNativeFilters(UIView *background) {
+    if (!background) return;
 
     NSArray *original = objc_getAssociatedObject(background, &LGClosedFolderNativeFiltersKey);
-    if (original && background.layer.filters.count == 0) {
+    if (!original) return;
+    if (background.layer.filters.count == 0) {
         LGSetClosedFolderNativeFilters(background.layer, original);
     }
     objc_setAssociatedObject(background, &LGClosedFolderNativeFiltersKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
-    LGClosedFolderFilterTestBackground = nil;
 }
 
-static void LGUpdateClosedFolderFilterTest(UIView *background) {
-    UIView *selected = LGClosedFolderFilterTestBackground;
-    if (selected && selected != background) return;
-
+static void LGUpdateClosedFolderNativeFilters(UIView *background) {
     LGGlassView *material = objc_getAssociatedObject(background, &SharedFolderMaterialKey);
     CALayer *host = material.opticalOverlayAnchor.superlayer;
     CALayer *backdrop = host ? objc_getAssociatedObject(host, &LGBackdropLayerKey) : nil;
     CALayer *native = background.layer;
     if (material.superview != background || !backdrop ||
         ![native isKindOfClass:NSClassFromString(@"MTMaterialLayer")]) {
-        LGRestoreClosedFolderFilterTest(background);
+        LGRestoreClosedFolderNativeFilters(background);
         return;
-    }
-
-    UIWindow *window = background.window;
-    CGRect rect = CGRectIntegral([background convertRect:background.bounds toView:window]);
-    CGRect bounds = window.bounds;
-    if (!CGRectContainsRect(bounds, rect)) {
-        LGRestoreClosedFolderFilterTest(background);
-        return;
-    }
-    if (!selected) {
-        // The folder shown in the transition recording sits in the bottom-right slot.
-        CGFloat x = CGRectGetMinX(bounds) + CGRectGetWidth(bounds) * 0.77;
-        CGFloat y = CGRectGetMinY(bounds) + CGRectGetHeight(bounds) * 0.67;
-        if (fabs(CGRectGetMinX(rect) - x) > 20.0 || fabs(CGRectGetMinY(rect) - y) > 20.0) return;
     }
 
     NSArray *filters = native.filters;
     if (filters.count != 4) {
-        if (filters.count != 0) LGRestoreClosedFolderFilterTest(background);
+        if (filters.count != 0) LGRestoreClosedFolderNativeFilters(background);
         return;
     }
 
-    LGClosedFolderFilterTestBackground = background;
     objc_setAssociatedObject(background, &LGClosedFolderNativeFiltersKey, filters, OBJC_ASSOCIATION_COPY_NONATOMIC);
     LGSetClosedFolderNativeFilters(native, nil);
-    if (!selected) {
-        os_log(OS_LOG_DEFAULT, "[LiquidGlass16] Closed folder filter test x=%.0f y=%.0f removed=%lu remaining=%lu",
-               CGRectGetMinX(rect), CGRectGetMinY(rect), (unsigned long)filters.count, (unsigned long)native.filters.count);
-    }
 }
 
 %hook SBFolderIconImageView
@@ -2179,7 +2156,7 @@ static void LGUpdateClosedFolderFilterTest(UIView *background) {
     UIView *background = LGViewFromIvar(self, "_backgroundView");
     if (!background.window || background.hidden || CGRectIsEmpty(background.bounds) ||
         ![background isDescendantOfView:self] || !LGIsHomeFolderView(self, NO)) {
-        LGRestoreClosedFolderFilterTest(background);
+        LGRestoreClosedFolderNativeFilters(background);
         LGDetachSharedFolderMaterial(background);
         LGRemoveFolderGlass(background);
         return;
@@ -2190,7 +2167,7 @@ static void LGUpdateClosedFolderFilterTest(UIView *background) {
         radius = MIN(CGRectGetWidth(background.bounds), CGRectGetHeight(background.bounds)) * LGClosedFolderFallbackCornerRatio;
     }
     LGApplyFolderBackground(self, background, radius, LGFolderSurfacePreview);
-    LGUpdateClosedFolderFilterTest(background);
+    LGUpdateClosedFolderNativeFilters(background);
 }
 
 - (void)didMoveToWindow {
@@ -2199,7 +2176,7 @@ static void LGUpdateClosedFolderFilterTest(UIView *background) {
         [self setNeedsLayout];
     } else {
         UIView *background = LGViewFromIvar(self, "_backgroundView");
-        LGRestoreClosedFolderFilterTest(background);
+        LGRestoreClosedFolderNativeFilters(background);
         LGDetachSharedFolderMaterial(background);
         LGRemoveFolderGlass(background);
     }
