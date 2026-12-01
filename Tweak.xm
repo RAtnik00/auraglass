@@ -3294,6 +3294,7 @@ static void LGDetachControlCenterSteppedModuleGlass(UIView *button) {
     UIView *background = objc_getAssociatedObject(button, &LGControlCenterSteppedModuleBackgroundKey);
     if (!background) return;
 
+    LGStopAppLibraryWallpaper(background);
     LGRestoreSingleNativeMaterialFilter(background);
     LGDetachSharedFolderMaterial(background);
     LGRemoveFolderGlass(background);
@@ -3324,11 +3325,12 @@ static void LGUpdateControlCenterSteppedModuleGlass(UIView *button) {
     // The expanded radius can outlast the resize. Keep the glass on the tile's corner curve throughout.
     CGFloat maximumRadius = shortSide * LGControlCenterRoundedTileCornerRatio;
     CGFloat radius = background.layer.cornerRadius > 0.0 ? MIN(maximumRadius, background.layer.cornerRadius) : maximumRadius;
-    if (!LGApplySharedFolderMaterial(background, radius, LGCurrentGlassLevel, LGFolderSurfacePanel)) {
+    if (!LGApplySharedFolderMaterial(background, radius, LGCurrentGlassLevel, LGFolderSurfacePanel, NO)) {
         LGDetachControlCenterSteppedModuleGlass(button);
         return;
     }
     LGSuppressSingleNativeMaterialFilter(background);
+    LGTrackAppLibraryWallpaper(background);
     if (!objc_getAssociatedObject(button, &LGControlCenterSteppedModuleBackgroundKey)) {
         objc_setAssociatedObject(button, &LGControlCenterSteppedModuleBackgroundKey, background, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
@@ -3421,6 +3423,7 @@ static void LGUpdateControlCenterModuleGlass(UIView *container) {
     CGSize size = background.bounds.size;
     if (size.width >= windowSize.width * 0.9 && size.height >= windowSize.height * 0.9) valid = NO;
     if (previous && (previous != background || !valid)) {
+        LGStopAppLibraryWallpaper(previous);
         LGRestoreSingleNativeMaterialFilter(previous);
         LGDetachSharedFolderMaterial(previous);
         LGRemoveFolderGlass(previous);
@@ -3431,11 +3434,13 @@ static void LGUpdateControlCenterModuleGlass(UIView *container) {
     CGFloat shortSide = MIN(size.width, size.height);
     CGFloat radius = background.layer.cornerRadius > 0.0
         ? MIN(shortSide * 0.5, background.layer.cornerRadius) : shortSide * LGControlCenterRoundedTileCornerRatio;
-    if (LGApplySharedFolderMaterial(background, radius, LGCurrentGlassLevel, LGFolderSurfacePanel)) {
+    if (LGApplySharedFolderMaterial(background, radius, LGCurrentGlassLevel, LGFolderSurfacePanel, NO)) {
         LGSuppressSingleNativeMaterialFilter(background);
+        LGTrackAppLibraryWallpaper(background);
         objc_setAssociatedObject(container, &LGControlCenterModuleGlassKey, background, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [LGGlassViews addObject:container];
     } else {
+        LGStopAppLibraryWallpaper(background);
         LGRestoreSingleNativeMaterialFilter(background);
         LGDetachSharedFolderMaterial(background);
         LGRemoveFolderGlass(background);
