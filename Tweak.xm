@@ -2406,6 +2406,7 @@ static void LGTrackClosedFolderHandoff(UIView *background) {
 @interface SBHLibraryCategoryPodBackgroundView : UIView @end
 @interface CSQuickActionsButton : UIView @end
 @interface NCNotificationShortLookView : UIView @end
+@interface CCUIContentModuleContentContainerView : UIView @end
 @interface CCUIButtonModuleView : UIView @end
 @interface NCExpandedPlatterView : UIView @end
 @interface MRUContinuousSliderView : UIView @end
@@ -3240,20 +3241,20 @@ static BOOL LGAppLibrarySearchIsResizing(UIView *search, UIView *background) {
 
 %end
 
-static char LGControlCenterFlashlightBackgroundKey;
+static char LGControlCenterCompactTileBackgroundKey;
 
-static UIView *LGControlCenterFlashlightMaterial(UIView *button) {
+static UIView *LGControlCenterCompactTileMaterial(UIView *button) {
     // The device hierarchy places the button and the stepped level slider side by side.
     UIView *content = button.superview;
     Class steppedSliderClass = NSClassFromString(@"CCUISteppedSliderView");
-    BOOL hasSteppedSlider = NO;
+    UIView *steppedSlider = nil;
     for (UIView *child in content.subviews) {
         if ([child isKindOfClass:steppedSliderClass]) {
-            hasSteppedSlider = YES;
+            steppedSlider = child;
             break;
         }
     }
-    if (!hasSteppedSlider) return nil;
+    if (!steppedSlider || (!steppedSlider.hidden && steppedSlider.alpha > 0.01)) return nil;
 
     UIView *container = content.superview;
     if (![container isKindOfClass:NSClassFromString(@"CCUIContentModuleContentContainerView")]) return nil;
@@ -3266,52 +3267,64 @@ static UIView *LGControlCenterFlashlightMaterial(UIView *button) {
             }
         }
     }
-    return [background isKindOfClass:NSClassFromString(@"MTMaterialView")] && background.superview == container
-        ? background : nil;
+    if (![background isKindOfClass:NSClassFromString(@"MTMaterialView")] || background.superview != container) return nil;
+
+    CGSize size = background.bounds.size;
+    CGSize containerSize = container.bounds.size;
+    CGSize windowSize = button.window.bounds.size;
+    CGFloat compactLimit = MIN(windowSize.width, windowSize.height) * 0.28;
+    if (size.width > compactLimit || size.height > compactLimit ||
+        containerSize.width > compactLimit || containerSize.height > compactLimit ||
+        fabs(size.width - size.height) > 2.0) return nil;
+    return background;
 }
 
-static void LGDetachControlCenterFlashlightGlass(UIView *button) {
-    UIView *background = objc_getAssociatedObject(button, &LGControlCenterFlashlightBackgroundKey);
+static void LGDetachControlCenterCompactTileGlass(UIView *button) {
+    UIView *background = objc_getAssociatedObject(button, &LGControlCenterCompactTileBackgroundKey);
     if (!background) return;
 
     LGRestoreSingleNativeMaterialFilter(background);
     LGDetachSharedFolderMaterial(background);
     LGRemoveFolderGlass(background);
-    objc_setAssociatedObject(button, &LGControlCenterFlashlightBackgroundKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(button, &LGControlCenterCompactTileBackgroundKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
-%hook CCUIButtonModuleView
-
-- (void)layoutSubviews {
-    %orig;
-    UIView *background = self.window ? LGControlCenterFlashlightMaterial(self) : nil;
-    if (objc_getAssociatedObject(self, &LGControlCenterFlashlightBackgroundKey) != background) {
-        LGDetachControlCenterFlashlightGlass(self);
+static void LGUpdateControlCenterCompactTileGlass(UIView *button) {
+    UIView *background = button.window ? LGControlCenterCompactTileMaterial(button) : nil;
+    if (objc_getAssociatedObject(button, &LGControlCenterCompactTileBackgroundKey) != background) {
+        LGDetachControlCenterCompactTileGlass(button);
     }
     if (!background || background.hidden || background.alpha < 0.01 || CGRectIsEmpty(background.bounds)) {
-        LGDetachControlCenterFlashlightGlass(self);
+        LGDetachControlCenterCompactTileGlass(button);
         return;
     }
-    [LGGlassViews addObject:self];
+    [LGGlassViews addObject:button];
 
-    UIView *highlighted = LGViewFromIvar(self, "_highlightedBackgroundView");
-    if (!highlighted || ![highlighted isDescendantOfView:self] ||
+    UIView *highlighted = LGViewFromIvar(button, "_highlightedBackgroundView");
+    if (!highlighted || ![highlighted isDescendantOfView:button] ||
         (!highlighted.hidden && highlighted.alpha > 0.01)) {
-        LGDetachControlCenterFlashlightGlass(self);
+        LGDetachControlCenterCompactTileGlass(button);
         return;
     }
 
     CGFloat halfSide = MIN(CGRectGetWidth(background.bounds), CGRectGetHeight(background.bounds)) * 0.5;
     CGFloat radius = background.layer.cornerRadius > 0.0 ? MIN(halfSide, background.layer.cornerRadius) : halfSide;
     if (!LGApplySharedFolderMaterial(background, radius, LGCurrentGlassLevel, LGFolderSurfacePanel)) {
-        LGDetachControlCenterFlashlightGlass(self);
+        LGDetachControlCenterCompactTileGlass(button);
         return;
     }
     LGSuppressSingleNativeMaterialFilter(background);
-    if (!objc_getAssociatedObject(self, &LGControlCenterFlashlightBackgroundKey)) {
-        objc_setAssociatedObject(self, &LGControlCenterFlashlightBackgroundKey, background, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        os_log(OS_LOG_DEFAULT, "[LiquidGlass16] Control Center flashlight: folder glass attached");
+    if (!objc_getAssociatedObject(button, &LGControlCenterCompactTileBackgroundKey)) {
+        objc_setAssociatedObject(button, &LGControlCenterCompactTileBackgroundKey, background, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        os_log(OS_LOG_DEFAULT, "[LiquidGlass16] Control Center compact tile: folder glass attached");
     }
+}
+
+%hook CCUIButtonModuleView
+
+- (void)layoutSubviews {
+    %orig;
+    LGUpdateControlCenterCompactTileGlass(self);
 }
 
 - (void)didMoveToWindow {
@@ -3319,7 +3332,21 @@ static void LGDetachControlCenterFlashlightGlass(UIView *button) {
     if (self.window) {
         [self setNeedsLayout];
     } else {
-        LGDetachControlCenterFlashlightGlass(self);
+        LGDetachControlCenterCompactTileGlass(self);
+    }
+}
+
+%end
+
+%hook CCUIContentModuleContentContainerView
+
+- (void)layoutSubviews {
+    %orig;
+    Class buttonClass = NSClassFromString(@"CCUIButtonModuleView");
+    for (UIView *content in self.subviews) {
+        for (UIView *child in content.subviews) {
+            if ([child isKindOfClass:buttonClass]) LGUpdateControlCenterCompactTileGlass(child);
+        }
     }
 }
 
