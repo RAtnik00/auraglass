@@ -2406,6 +2406,7 @@ static void LGTrackClosedFolderHandoff(UIView *background) {
 @interface SBHLibraryCategoryPodBackgroundView : UIView @end
 @interface CSQuickActionsButton : UIView @end
 @interface NCNotificationShortLookView : UIView @end
+@interface CCUIRoundButton : UIControl @end
 @interface NCExpandedPlatterView : UIView @end
 @interface MRUContinuousSliderView : UIView @end
 @interface SBElasticSliderMaterialWrapperView : UIView @end
@@ -3234,6 +3235,84 @@ static BOOL LGAppLibrarySearchIsResizing(UIView *search, UIView *background) {
         LGStyleSpringBoardMaterial(self, background, radius);
         LGUpdateSystemBackdrop(self, LGHostIdentifierBanner);
         LGUpdateMaterialWallpaper(self, nil, 0.0, NO, 0.0);
+    }
+}
+
+%end
+
+static char LGControlCenterFlashlightBackgroundKey;
+
+static BOOL LGIsControlCenterFlashlight(UIView *button) {
+    for (UIView *view = button; view && view != button.window; view = view.superview) {
+        NSString *identifier = view.accessibilityIdentifier.lowercaseString;
+        NSString *label = view.accessibilityLabel.lowercaseString;
+        if ([identifier isEqualToString:@"flashlight"] || [identifier hasSuffix:@".flashlight"] ||
+            [label isEqualToString:@"flashlight"] || [label isEqualToString:@"torch"] ||
+            [label isEqualToString:@"фонарик"]) return YES;
+        if (view == button.superview.superview) break;
+    }
+    return NO;
+}
+
+static void LGDetachControlCenterFlashlightGlass(UIView *button) {
+    UIView *background = objc_getAssociatedObject(button, &LGControlCenterFlashlightBackgroundKey);
+    if (!background) return;
+
+    LGDetachSharedFolderMaterial(background);
+    LGRemoveFolderGlass(background);
+    objc_setAssociatedObject(button, &LGControlCenterFlashlightBackgroundKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+%hook CCUIRoundButton
+
+- (void)layoutSubviews {
+    %orig;
+    if (!self.window || !LGMaterialIsInControlCenter(self) || !LGIsControlCenterFlashlight(self)) {
+        LGDetachControlCenterFlashlightGlass(self);
+        return;
+    }
+    [LGGlassViews addObject:self];
+
+    UIView *normal = LGViewFromIvar(self, "_normalStateBackgroundView");
+    if (objc_getAssociatedObject(self, &LGControlCenterFlashlightBackgroundKey) != normal) {
+        LGDetachControlCenterFlashlightGlass(self);
+    }
+    if (!normal || normal.hidden || normal.alpha < 0.01 || CGRectIsEmpty(normal.bounds) ||
+        ![normal isDescendantOfView:self] || ([self isKindOfClass:UIControl.class] && self.selected)) {
+        LGDetachControlCenterFlashlightGlass(self);
+        return;
+    }
+
+    UIView *selectedBackgrounds[] = {
+        LGViewFromIvar(self, "_selectedStateBackgroundView"),
+        LGViewFromIvar(self, "_alternateSelectedStateBackgroundView"),
+    };
+    for (UIView *selected : selectedBackgrounds) {
+        if (selected && !selected.hidden && selected.alpha >= normal.alpha &&
+            [selected isDescendantOfView:self] && !CGRectIsEmpty(selected.bounds)) {
+            LGDetachControlCenterFlashlightGlass(self);
+            return;
+        }
+    }
+
+    CGFloat halfSide = MIN(CGRectGetWidth(normal.bounds), CGRectGetHeight(normal.bounds)) * 0.5;
+    CGFloat radius = normal.layer.cornerRadius > 0.0 ? MIN(halfSide, normal.layer.cornerRadius) : halfSide;
+    if (!LGApplySharedFolderMaterial(normal, radius, LGCurrentGlassLevel, LGFolderSurfacePanel)) {
+        LGDetachControlCenterFlashlightGlass(self);
+        return;
+    }
+    if (!objc_getAssociatedObject(self, &LGControlCenterFlashlightBackgroundKey)) {
+        objc_setAssociatedObject(self, &LGControlCenterFlashlightBackgroundKey, normal, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        os_log(OS_LOG_DEFAULT, "[LiquidGlass16] Control Center flashlight: folder glass attached");
+    }
+}
+
+- (void)didMoveToWindow {
+    %orig;
+    if (self.window) {
+        [self setNeedsLayout];
+    } else {
+        LGDetachControlCenterFlashlightGlass(self);
     }
 }
 
