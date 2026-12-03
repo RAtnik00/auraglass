@@ -3314,18 +3314,14 @@ static void LGUpdateControlCenterSteppedModuleGlass(UIView *button) {
     if (objc_getAssociatedObject(button, &LGControlCenterSteppedModuleBackgroundKey) != background) {
         LGDetachControlCenterSteppedModuleGlass(button);
     }
-    if (!background || background.hidden || background.alpha < 0.01 || CGRectIsEmpty(background.bounds)) {
+    if (!background) {
         LGDetachControlCenterSteppedModuleGlass(button);
         return;
     }
+    // Hidden and zero-sized states can be transient during expansion/collapse.
+    // Keep the installed material so it does not disappear and fade in again.
+    if (background.hidden || background.alpha < 0.01 || CGRectIsEmpty(background.bounds)) return;
     [LGGlassViews addObject:button];
-
-    UIView *highlighted = LGViewFromIvar(button, "_highlightedBackgroundView");
-    if (!expanded && (!highlighted || ![highlighted isDescendantOfView:button] ||
-        (!highlighted.hidden && highlighted.alpha > 0.01))) {
-        LGDetachControlCenterSteppedModuleGlass(button);
-        return;
-    }
 
     CGFloat shortSide = MIN(CGRectGetWidth(background.bounds), CGRectGetHeight(background.bounds));
     // The expanded radius can outlast the resize. Keep the glass on the tile's corner curve throughout.
@@ -3457,12 +3453,12 @@ static void LGUpdateControlCenterModuleGlass(UIView *container) {
     }
 
     UIView *previous = objc_getAssociatedObject(container, &LGControlCenterModuleGlassKey);
-    BOOL valid = container.window && background.superview == container && !background.hidden &&
-        background.alpha > 0.01 && !CGRectIsEmpty(background.bounds);
+    BOOL attached = container.window && background.superview == container;
+    BOOL valid = attached && !background.hidden && background.alpha > 0.01 && !CGRectIsEmpty(background.bounds);
     CGSize windowSize = container.window.bounds.size;
     CGSize size = background.bounds.size;
     if (size.width >= windowSize.width * 0.9 && size.height >= windowSize.height * 0.9) valid = NO;
-    if (previous && (previous != background || !valid)) {
+    if (previous && (previous != background || !attached)) {
         LGStopAppLibraryWallpaper(previous);
         LGRestoreAppLibraryCardFill(previous);
         LGRestoreSingleNativeMaterialFilter(previous);
