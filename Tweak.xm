@@ -3299,6 +3299,7 @@ static void LGDetachControlCenterSteppedModuleGlass(UIView *button) {
     if (!background) return;
 
     LGStopAppLibraryWallpaper(background);
+    LGRestoreAppLibraryCardFill(background);
     LGRestoreSingleNativeMaterialFilter(background);
     LGDetachSharedFolderMaterial(background);
     LGRemoveFolderGlass(background);
@@ -3334,6 +3335,7 @@ static void LGUpdateControlCenterSteppedModuleGlass(UIView *button) {
         return;
     }
     LGSuppressSingleNativeMaterialFilter(background);
+    LGReduceAppLibraryCardFill(background);
     LGTrackAppLibraryWallpaper(background);
     if (!objc_getAssociatedObject(button, &LGControlCenterSteppedModuleBackgroundKey)) {
         objc_setAssociatedObject(button, &LGControlCenterSteppedModuleBackgroundKey, background, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -3428,6 +3430,7 @@ static void LGUpdateControlCenterModuleGlass(UIView *container) {
     if (size.width >= windowSize.width * 0.9 && size.height >= windowSize.height * 0.9) valid = NO;
     if (previous && (previous != background || !valid)) {
         LGStopAppLibraryWallpaper(previous);
+        LGRestoreAppLibraryCardFill(previous);
         LGRestoreSingleNativeMaterialFilter(previous);
         LGDetachSharedFolderMaterial(previous);
         LGRemoveFolderGlass(previous);
@@ -3440,11 +3443,13 @@ static void LGUpdateControlCenterModuleGlass(UIView *container) {
         ? MIN(shortSide * 0.5, background.layer.cornerRadius) : shortSide * LGControlCenterRoundedTileCornerRatio;
     if (LGApplySharedFolderMaterial(background, radius, LGCurrentGlassLevel, LGFolderSurfacePanel, NO)) {
         LGSuppressSingleNativeMaterialFilter(background);
+        LGReduceAppLibraryCardFill(background);
         LGTrackAppLibraryWallpaper(background);
         objc_setAssociatedObject(container, &LGControlCenterModuleGlassKey, background, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [LGGlassViews addObject:container];
     } else {
         LGStopAppLibraryWallpaper(background);
+        LGRestoreAppLibraryCardFill(background);
         LGRestoreSingleNativeMaterialFilter(background);
         LGDetachSharedFolderMaterial(background);
         LGRemoveFolderGlass(background);
