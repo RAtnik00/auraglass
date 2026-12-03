@@ -3349,6 +3349,9 @@ static void LGUpdateControlCenterSteppedModuleGlass(UIView *button) {
         LGDetachControlCenterSteppedModuleGlass(button);
         return;
     }
+    // Keep the glass sized with the native material while the stepped slider expands.
+    LGGlassView *glass = objc_getAssociatedObject(background, &SharedFolderMaterialKey);
+    glass.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     LGSuppressSingleNativeMaterialFilter(background);
     LGReduceAppLibraryCardFill(background);
     LGTrackAppLibraryWallpaper(background);
