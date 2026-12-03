@@ -2943,8 +2943,11 @@ static void LGSyncAnimatedGlassBounds(UIView *background, LGGlassView *material)
         if (card.window != window || card.hidden) continue;
         LGGlassView *material = objc_getAssociatedObject(card, &SharedFolderMaterialKey);
         if (material.superview != card) continue;
-        if (objc_getAssociatedObject(card, &LGAppLibrarySearchOriginalClipKey) ||
-            LGMaterialIsInControlCenter(card)) {
+        // Control Center animates the material's parent as well. Driving a child
+        // with presentation bounds here applies that resize a second time and
+        // can leave a second rim during expansion. Keep this workaround scoped
+        // to the App Library search field, where it was originally needed.
+        if (objc_getAssociatedObject(card, &LGAppLibrarySearchOriginalClipKey)) {
             LGSyncAnimatedGlassBounds(card, material);
         }
         if (!self.image) continue;
