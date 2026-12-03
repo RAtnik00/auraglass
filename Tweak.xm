@@ -3025,6 +3025,9 @@ static void LGTrackAppLibraryWallpaper(UIView *card) {
         LGStopAppLibraryWallpaper(card);
         [wallpaper.cards addObject:card];
         objc_setAssociatedObject(card, &LGAppLibraryWallpaperOwnerKey, wallpaper, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (LGMaterialIsInControlCenter(card)) {
+            NSLog(@"[LiquidGlass16] CC diagnostic wallpaper tracking started cached=%d", wallpaper.image != nil);
+        }
     }
     if (!wallpaper.displayLink) {
         wallpaper.attempts = 0;
@@ -3248,6 +3251,13 @@ static BOOL LGAppLibrarySearchIsResizing(UIView *search, UIView *background) {
 
 static char LGControlCenterSteppedModuleBackgroundKey;
 static const CGFloat LGControlCenterRoundedTileCornerRatio = 0.30;
+static char LGControlCenterDiagnosticStateKey;
+
+static void LGLogControlCenterDiagnostic(UIView *view, NSString *state) {
+    if (!view || [objc_getAssociatedObject(view, &LGControlCenterDiagnosticStateKey) isEqualToString:state]) return;
+    objc_setAssociatedObject(view, &LGControlCenterDiagnosticStateKey, state, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    NSLog(@"[LiquidGlass16] CC diagnostic %@ %@", NSStringFromClass(view.class), state);
+}
 
 static BOOL LGControlCenterSteppedSliderIsFlashlight(UIView *slider) {
     Class flashlightClass = NSClassFromString(@"CCUIFlashlightModuleViewController");
@@ -3299,6 +3309,8 @@ static void LGDetachControlCenterSteppedModuleGlass(UIView *button) {
     UIView *background = objc_getAssociatedObject(button, &LGControlCenterSteppedModuleBackgroundKey);
     if (!background) return;
 
+    LGLogControlCenterDiagnostic(button, @"stepped detached");
+
     LGStopAppLibraryWallpaper(background);
     LGRestoreAppLibraryCardFill(background);
     LGRestoreSingleNativeMaterialFilter(background);
@@ -3308,6 +3320,9 @@ static void LGDetachControlCenterSteppedModuleGlass(UIView *button) {
 }
 
 static void LGUpdateControlCenterSteppedModuleGlass(UIView *button) {
+    // A module can briefly leave its window while Control Center reparents it.
+    // didMoveToWindow performs delayed cleanup if it does not come back.
+    if (!button.window) return;
     BOOL expanded = NO;
     BOOL flashlight = NO;
     UIView *background = button.window ? LGControlCenterSteppedModuleMaterial(button, &expanded, &flashlight) : nil;
@@ -3320,7 +3335,10 @@ static void LGUpdateControlCenterSteppedModuleGlass(UIView *button) {
     }
     // Hidden and zero-sized states can be transient during expansion/collapse.
     // Keep the installed material so it does not disappear and fade in again.
-    if (background.hidden || background.alpha < 0.01 || CGRectIsEmpty(background.bounds)) return;
+    if (background.hidden || background.alpha < 0.01 || CGRectIsEmpty(background.bounds)) {
+        LGLogControlCenterDiagnostic(button, @"stepped temporarily hidden or empty");
+        return;
+    }
     [LGGlassViews addObject:button];
 
     CGFloat shortSide = MIN(CGRectGetWidth(background.bounds), CGRectGetHeight(background.bounds));
@@ -3334,6 +3352,7 @@ static void LGUpdateControlCenterSteppedModuleGlass(UIView *button) {
     LGSuppressSingleNativeMaterialFilter(background);
     LGReduceAppLibraryCardFill(background);
     LGTrackAppLibraryWallpaper(background);
+    LGLogControlCenterDiagnostic(button, expanded ? @"stepped expanded glass attached" : @"stepped compact glass attached");
     if (!objc_getAssociatedObject(button, &LGControlCenterSteppedModuleBackgroundKey)) {
         objc_setAssociatedObject(button, &LGControlCenterSteppedModuleBackgroundKey, background, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
@@ -3357,7 +3376,12 @@ static void LGUpdateControlCenterSteppedModuleGlass(UIView *button) {
     if (self.window) {
         [self setNeedsLayout];
     } else {
-        LGDetachControlCenterSteppedModuleGlass(self);
+        __weak UIView *weakButton = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            UIView *button = weakButton;
+            if (button && !button.window) LGDetachControlCenterSteppedModuleGlass(button);
+        });
     }
 }
 
@@ -3402,6 +3426,7 @@ static void LGScheduleControlCenterMaterialRefresh(UIView *material) {
 
 - (void)layoutSubviews {
     %orig;
+    if (!self.window) return;
     Class buttonClass = NSClassFromString(@"CCUIButtonModuleView");
     BOOL hasSteppedModule = NO;
     Class steppedClass = NSClassFromString(@"CCUISteppedSliderView");
@@ -3423,7 +3448,12 @@ static void LGScheduleControlCenterMaterialRefresh(UIView *material) {
 - (void)didMoveToWindow {
     %orig;
     if (!self.window) {
-        LGUpdateControlCenterModuleGlass(self);
+        __weak UIView *weakContainer = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            UIView *container = weakContainer;
+            if (container && !container.window) LGUpdateControlCenterModuleGlass(container);
+        });
         return;
     }
     [self setNeedsLayout];
@@ -3459,6 +3489,7 @@ static void LGUpdateControlCenterModuleGlass(UIView *container) {
     CGSize size = background.bounds.size;
     if (size.width >= windowSize.width * 0.9 && size.height >= windowSize.height * 0.9) valid = NO;
     if (previous && (previous != background || !attached)) {
+        LGLogControlCenterDiagnostic(container, @"module detached");
         LGStopAppLibraryWallpaper(previous);
         LGRestoreAppLibraryCardFill(previous);
         LGRestoreSingleNativeMaterialFilter(previous);
@@ -3466,7 +3497,10 @@ static void LGUpdateControlCenterModuleGlass(UIView *container) {
         LGRemoveFolderGlass(previous);
         objc_setAssociatedObject(container, &LGControlCenterModuleGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    if (!valid) return;
+    if (!valid) {
+        LGLogControlCenterDiagnostic(container, attached ? @"module temporarily hidden or empty" : @"module background unavailable");
+        return;
+    }
 
     CGFloat shortSide = MIN(size.width, size.height);
     CGFloat radius = background.layer.cornerRadius > 0.0
@@ -3475,9 +3509,11 @@ static void LGUpdateControlCenterModuleGlass(UIView *container) {
         LGSuppressSingleNativeMaterialFilter(background);
         LGReduceAppLibraryCardFill(background);
         LGTrackAppLibraryWallpaper(background);
+        LGLogControlCenterDiagnostic(container, @"module glass attached");
         objc_setAssociatedObject(container, &LGControlCenterModuleGlassKey, background, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [LGGlassViews addObject:container];
     } else {
+        LGLogControlCenterDiagnostic(container, @"module glass setup failed");
         LGStopAppLibraryWallpaper(background);
         LGRestoreAppLibraryCardFill(background);
         LGRestoreSingleNativeMaterialFilter(background);
