@@ -2408,6 +2408,7 @@ static void LGTrackClosedFolderHandoff(UIView *background) {
 @interface NCNotificationShortLookView : UIView @end
 @interface CCUIContentModuleContentContainerView : UIView @end
 @interface CCUIButtonModuleView : UIView @end
+@interface MTMaterialView : UIView @end
 @interface NCExpandedPlatterView : UIView @end
 @interface MRUContinuousSliderView : UIView @end
 @interface SBElasticSliderMaterialWrapperView : UIView @end
@@ -3367,6 +3368,39 @@ static void LGUpdateControlCenterSteppedModuleGlass(UIView *button) {
 %end
 
 static void LGUpdateControlCenterModuleGlass(UIView *container);
+
+// A module's material can enter the window after its container's first layout.
+// Coalesce a parent refresh when that happens, without styling unrelated materials.
+static char LGControlCenterMaterialRefreshPendingKey;
+static void LGScheduleControlCenterMaterialRefresh(UIView *material) {
+    UIView *container = material.superview;
+    Class containerClass = NSClassFromString(@"CCUIContentModuleContentContainerView");
+    if (!material.window || ![container isKindOfClass:containerClass] ||
+        objc_getAssociatedObject(container, &LGControlCenterMaterialRefreshPendingKey)) return;
+    objc_setAssociatedObject(container, &LGControlCenterMaterialRefreshPendingKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    __weak UIView *weakContainer = container;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIView *target = weakContainer;
+        if (!target) return;
+        objc_setAssociatedObject(target, &LGControlCenterMaterialRefreshPendingKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (target.window) [target setNeedsLayout];
+    });
+}
+
+%hook MTMaterialView
+
+- (void)didMoveToWindow {
+    %orig;
+    LGScheduleControlCenterMaterialRefresh(self);
+}
+
+- (void)setHidden:(BOOL)hidden {
+    BOOL becameVisible = self.hidden && !hidden;
+    %orig;
+    if (becameVisible) LGScheduleControlCenterMaterialRefresh(self);
+}
+
+%end
 
 %hook CCUIContentModuleContentContainerView
 
