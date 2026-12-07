@@ -3,6 +3,7 @@
 #import <UIKit/UIKit.h>
 
 @interface LGGlassView : UIView
+@property (nonatomic) BOOL suppressWallpaperRevealAnimation;
 @property (nonatomic, readonly, getter=isUsingBackdropFilters) BOOL usingBackdropFilters;
 // A live backdrop can be inserted immediately below this layer.
 @property (nonatomic, readonly, nonnull) CALayer *opticalOverlayAnchor;
