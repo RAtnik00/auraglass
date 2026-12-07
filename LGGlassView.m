@@ -217,7 +217,8 @@ static id LGConfiguredFilter(Class<LGMaterialFilterFactory> factory, NSString *t
         [self layoutWallpaperCoreMaskWithRadius:self.glassContent.layer.cornerRadius];
     }
 
-    BOOL reveal = self.wallpaperCore.contents == nil && !UIAccessibilityIsReduceMotionEnabled();
+    BOOL reveal = !self.suppressWallpaperRevealAnimation && self.wallpaperCore.contents == nil &&
+        !UIAccessibilityIsReduceMotionEnabled();
     self.wallpaperCore.contents = (__bridge id)image.CGImage;
     if (reveal) {
         CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];

@@ -21,6 +21,7 @@ static BOOL LGLibrarySearchGlassEnabled = YES;
 static BOOL LGQuickActionsGlassEnabled = YES;
 static BOOL LGAlertsGlassEnabled = YES;
 static NSHashTable<UIView *> *LGGlassViews;
+static BOOL LGInstallControlCenterSliderHooks(void);
 
 @interface SBDockView : UIView
 @property (nonatomic, readonly) UIView *backgroundView;
@@ -936,6 +937,8 @@ static void LGReduceDockBackdrop(UIView *dock, CALayer *layer, CGFloat level) {
                                          LGHostIdentifierDock, overlay.superlayer.cornerRadius,
                                          kCACornerCurveContinuous, 1.0);
         [glass setLiveRefractionActive:live];
+        // Avoid stacking fallback blur over the native Dock during renderer startup.
+        glass.hidden = !live && LGLiveRendererVersion < LGRendererDockAndFoldersVersion;
         if (live && self.window && background != self) {
             LGReduceDockBackdrop(self, background.layer, level);
         } else {
@@ -2029,7 +2032,7 @@ static void LGDetachSharedFolderMaterial(UIView *panel) {
 
 static BOOL LGApplySharedFolderMaterial(UIView *panel, CGFloat radius, CGFloat level,
                                         LGFolderSurface surface, BOOL capturesWallpaper = YES,
-                                        NSString **failure = nullptr) {
+                                        NSString **failure = nullptr, BOOL besideNative = NO) {
     BOOL preview = surface == LGFolderSurfacePreview;
     NSString *reason = nil;
     if (level <= 0.0) {
@@ -2051,10 +2054,10 @@ static BOOL LGApplySharedFolderMaterial(UIView *panel, CGFloat radius, CGFloat l
         [material updateRimIntensity:LGFolderRimIntensity];
         objc_setAssociatedObject(panel, &SharedFolderMaterialKey, material, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    UIView *previewContainer = preview ? panel.superview : nil;
+    UIView *previewContainer = (preview || besideNative) ? panel.superview : nil;
     material.frame = material.superview && material.superview == previewContainer
         ? [panel convertRect:panel.bounds toView:previewContainer] : panel.bounds;
-    if (material.superview != previewContainer || !previewContainer) material.alpha = level;
+    if (!preview || material.superview != previewContainer || !previewContainer) material.alpha = level;
     [material updateCornerRadius:radius];
     [material layoutIfNeeded];
 
@@ -2518,7 +2521,7 @@ static void LGUpdateMaterialWallpaper(UIView *owner, UIView *background, CGFloat
 
 static BOOL LGUpdateSystemBackdrop(UIView *owner, enum LGHostIdentifier host, CGFloat opacity = 0.64) {
     CALayer *surface = objc_getAssociatedObject(owner, &LGMaterialLayerKey);
-    if (!surface || !LGIsLiveSystemHost(host)) {
+    if (!surface || (!LGIsLiveSystemHost(host) && host != LGHostIdentifierOpenFolder)) {
         return NO;
     }
 
@@ -2608,12 +2611,11 @@ static BOOL LGMaterialIsInControlCenter(UIView *view) {
     static Class overlayClass;
     static Class menuClass;
     static Class mediaClass;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        overlayClass = NSClassFromString(@"CCUIModularControlCenterOverlayViewController");
-        menuClass = NSClassFromString(@"CCUIMenuModuleViewController");
-        mediaClass = NSClassFromString(@"MRUControlCenterView");
-    });
+    // Control Center and MediaControls can load after the first material check.
+    // Retry missing classes instead of caching a failed lookup for this process.
+    if (!overlayClass) overlayClass = NSClassFromString(@"CCUIModularControlCenterOverlayViewController");
+    if (!menuClass) menuClass = NSClassFromString(@"CCUIMenuModuleViewController");
+    if (!mediaClass) mediaClass = NSClassFromString(@"MRUControlCenterView");
     for (UIResponder *responder = view; responder; responder = responder.nextResponder) {
         if ([responder isKindOfClass:overlayClass] || [responder isKindOfClass:menuClass] ||
             [responder isKindOfClass:mediaClass]) return YES;
@@ -2649,6 +2651,8 @@ static BOOL LGSetControlCenterClip(UIView *owner, CALayer *target, CGFloat radiu
     return YES;
 }
 
+static const CGFloat LGControlCenterRoundedTileCornerRatio = 0.30;
+
 enum class LGControlCenterStyle { Plate, Slider, ActiveFill };
 
 static void LGStyleControlCenter(UIView *owner, UIView *background,
@@ -2657,6 +2661,7 @@ static void LGStyleControlCenter(UIView *owner, UIView *background,
         [LGGlassViews addObject:owner];
     }
     CGFloat level = UIAccessibilityIsReduceTransparencyEnabled() ? 0.0 : LGCurrentGlassLevel;
+    BOOL folderPlate = style == LGControlCenterStyle::Plate && LGMaterialIsInControlCenter(owner);
     BOOL activeFill = style == LGControlCenterStyle::ActiveFill;
     BOOL hasBackground = !background.hidden && (activeFill || background.alpha >= 0.01) &&
         !CGRectIsEmpty(background.bounds) && [background isDescendantOfView:owner];
@@ -2667,6 +2672,10 @@ static void LGStyleControlCenter(UIView *owner, UIView *background,
         plateSize.height >= CGRectGetHeight(windowBounds) * 0.90;
     BOOL visible = level > 0.0 && owner.window && !owner.hidden && !CGRectIsEmpty(owner.bounds) &&
         hasBackground && !fullScreenBackdrop;
+    CALayer *installedPlate = objc_getAssociatedObject(owner, &LGMaterialLayerKey);
+    if (!visible && folderPlate && level > 0.0 && owner.window && !fullScreenBackdrop &&
+        installedPlate && installedPlate.superlayer == background.layer &&
+        [background isDescendantOfView:owner]) return;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     if (!visible) {
@@ -2681,7 +2690,15 @@ static void LGStyleControlCenter(UIView *owner, UIView *background,
     CGFloat compactLimit = MIN(CGRectGetWidth(windowBounds), CGRectGetHeight(windowBounds)) * 0.27;
     CGFloat radius = shortSide <= compactLimit
         ? shortSide * 0.5 : MAX(background.layer.cornerRadius, MIN(36.0, shortSide * 0.21));
-    if (!LGSetControlCenterClip(owner, clipView.layer, radius)) {
+    if (folderPlate) {
+        CGFloat nativeRadius = background.layer.cornerRadius;
+        CGFloat tileRadius = shortSide * LGControlCenterRoundedTileCornerRatio;
+        radius = nativeRadius > 0.0 ? MIN(nativeRadius, tileRadius) : tileRadius;
+    }
+    if (folderPlate) {
+        // The native track already clips its contents. Keep its transition mask intact.
+        LGSetControlCenterClip(owner, nil, 0.0);
+    } else if (!LGSetControlCenterClip(owner, clipView.layer, radius)) {
         radius = background.layer.cornerRadius ?: owner.layer.cornerRadius;
     }
     LGApplyMaterial(owner, background, radius, level, activeFill, YES);
@@ -2689,8 +2706,9 @@ static void LGStyleControlCenter(UIView *owner, UIView *background,
     BOOL opticalRim = NO;
     if (!activeFill) {
         // Blend more of the refracted backdrop in as the tint slider approaches clear.
-        opticalRim = LGUpdateSystemBackdrop(owner, LGHostIdentifierControlCenter, 0.86 * (1.0 - tint)) &&
-            LGLiveRendererVersion >= LGRendererControlCenterOpticsVersion;
+        opticalRim = LGUpdateSystemBackdrop(owner, folderPlate ? LGHostIdentifierOpenFolder : LGHostIdentifierControlCenter,
+                                           folderPlate ? 1.0 : 0.86 * (1.0 - tint)) &&
+            (folderPlate || LGLiveRendererVersion >= LGRendererControlCenterOpticsVersion);
     } else {
         LGRemoveLiveBackdrop(objc_getAssociatedObject(owner, &LGMaterialLayerKey));
     }
@@ -2713,10 +2731,14 @@ static void LGStyleControlCenter(UIView *owner, UIView *background,
         ];
     });
     edge.highlight.colors = rimColors;
+    if (folderPlate) {
+        edge.highlight.opacity *= 0.60;
+        edge.highlight.mask.borderWidth = 0.65;
+    }
     BOOL dark = owner.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
     CGFloat tintWhite = dark ? 1.0 - 0.82 * LGGlassTintAmount : 1.0;
     CGFloat tintOpacity = level * (0.06 + (opticalRim ? 0.56 : 0.72) * tint);
-    [edge setMaterialTint:activeFill ? nil : [UIColor colorWithWhite:tintWhite alpha:tintOpacity]];
+    [edge setMaterialTint:(activeFill || (folderPlate && opticalRim)) ? nil : [UIColor colorWithWhite:tintWhite alpha:tintOpacity]];
     [CATransaction commit];
 }
 
@@ -2762,11 +2784,18 @@ static void LGRestoreSingleNativeMaterialFilter(UIView *card) {
     objc_setAssociatedObject(card, &LGSingleNativeMaterialFilterKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
 }
 
-static void LGSuppressSingleNativeMaterialFilter(UIView *card) {
+static void LGSuppressSingleNativeMaterialFilter(UIView *card, BOOL sliderMaterial = NO) {
     NSArray *filters = card.layer.filters;
     if (filters.count == 0) return;
 
-    if (filters.count != 1 || ![filters.firstObject isKindOfClass:NSClassFromString(@"CAFilter")]) {
+    // The volume track can use the four-filter MTMaterialLayer configuration
+    // also seen on folder materials; brightness usually exposes a single filter.
+    BOOL supported = filters.count == 1 || (sliderMaterial && filters.count == 4 &&
+        [card.layer isKindOfClass:NSClassFromString(@"MTMaterialLayer")]);
+    for (id filter in filters) {
+        if (![filter isKindOfClass:NSClassFromString(@"CAFilter")]) supported = NO;
+    }
+    if (!supported) {
         // SpringBoard supplied a different configuration. Leave it in place.
         LGRestoreSingleNativeMaterialFilter(card);
         return;
@@ -2872,21 +2901,38 @@ static UIImage *LGRefractAppLibraryWallpaper(UIImage *image, CGRect sample, CGFl
 static __weak UIView *LGAppLibraryEdgeTestCard;
 
 static char LGAppLibrarySearchOriginalClipKey;
+static char LGControlCenterSliderTrackKey;
 
 static void LGSyncAnimatedGlassBounds(UIView *background, LGGlassView *material) {
     CALayer *presentation = background.layer.presentationLayer;
-    CGRect bounds = presentation ? presentation.bounds : background.bounds;
-    if (CGRectIsEmpty(bounds) || CGRectEqualToRect(material.frame, bounds)) return;
+    // Slider backgrounds already inherit the native elastic animation. Resizing
+    // their child from presentation bounds would apply that deformation twice.
+    BOOL sliderTrack = [objc_getAssociatedObject(background, &LGControlCenterSliderTrackKey) boolValue];
+    CGRect bounds = presentation && !sliderTrack ? presentation.bounds : background.bounds;
+    if (CGRectIsEmpty(bounds)) return;
 
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    material.frame = bounds;
-    [material layoutIfNeeded];
-    CALayer *host = material.opticalOverlayAnchor.superlayer;
-    CALayer *backdrop = objc_getAssociatedObject(host, &LGBackdropLayerKey);
-    backdrop.frame = host.bounds;
-    [CATransaction commit];
+    BOOL controlCenter = LGMaterialIsInControlCenter(background);
+    if (controlCenter) {
+        // UIKit can leave a competing animation on the glass when its parent is resized.
+        // The parent already supplies the animated geometry we sample below.
+        [material.layer removeAnimationForKey:@"bounds"];
+        [material.layer removeAnimationForKey:@"position"];
+    }
+    if (CGRectEqualToRect(material.frame, bounds)) return;
+
+    [UIView performWithoutAnimation:^{
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        material.frame = bounds;
+        [material layoutIfNeeded];
+        CALayer *host = material.opticalOverlayAnchor.superlayer;
+        CALayer *backdrop = objc_getAssociatedObject(host, &LGBackdropLayerKey);
+        backdrop.frame = host.bounds;
+        [CATransaction commit];
+    }];
 }
+
+static CFTimeInterval LGFirstControlCenterLayoutTime;
 
 // All cards sample the same window-sized image in window coordinates.
 @interface LGAppLibraryWallpaper : NSObject
@@ -2897,6 +2943,7 @@ static void LGSyncAnimatedGlassBounds(UIView *background, LGGlassView *material)
 @property (nonatomic) CGRect capturedBounds;
 @property (nonatomic) CFTimeInterval nextCapture;
 @property (nonatomic) NSUInteger attempts;
+@property (nonatomic) BOOL loggedControlCenterApply;
 @property (nonatomic) CGRect refractionSample;
 @property (nonatomic) CFTimeInterval refractionSampleChanged;
 @property (nonatomic) BOOL refractionAttempted;
@@ -2924,9 +2971,24 @@ static void LGSyncAnimatedGlassBounds(UIView *background, LGGlassView *material)
         self.refractionAttempted = NO;
         self.attempts = 0;
     }
-    if (!self.image && self.attempts < 2 && link.timestamp >= self.nextCapture) {
+    CFTimeInterval now = CACurrentMediaTime();
+    static const NSUInteger maxCaptureAttempts = 6;
+    BOOL shouldCapture = !self.image && self.attempts < maxCaptureAttempts && now >= self.nextCapture;
+    if (shouldCapture) {
+        // Control Center builds its hierarchy while the overlay is still hidden.
+        // Wait for a visible tile before caching the wallpaper for that window.
+        shouldCapture = NO;
+        for (UIView *card in cards) {
+            if (card.window != window) continue;
+            if (!LGMaterialIsInControlCenter(card) || !CGRectIsNull(LGVisibleMaterialRect(card))) {
+                shouldCapture = YES;
+                break;
+            }
+        }
+    }
+    if (shouldCapture) {
         self.attempts++;
-        self.nextCapture = link.timestamp + LGFolderWallpaperRetryDelay;
+        self.nextCapture = now + LGFolderWallpaperRetryDelay;
         self.image = LGRenderWallpaper(window, @"App Library glass", LGHomeWallpaperScale(window),
             ^CGImageRef(CGImageRef source, CGRect crop, CGFloat cropScale) {
                 CIImage *wallpaper = [CIImage imageWithCGImage:source];
@@ -2936,20 +2998,54 @@ static void LGSyncAnimatedGlassBounds(UIView *background, LGGlassView *material)
                                            crop.size.width, crop.size.height);
                 return [LGWallpaperImageContext() createCGImage:softened fromRect:ciCrop];
             }, YES);
+        if (self.image && LGFirstControlCenterLayoutTime > 0.0 &&
+            [cards indexOfObjectPassingTest:^BOOL(UIView *card, NSUInteger index, BOOL *stop) {
+                return LGMaterialIsInControlCenter(card);
+            }] != NSNotFound) {
+            NSLog(@"[LiquidGlass16] CC startup wallpaper ready elapsed=%.3fs",
+                  CACurrentMediaTime() - LGFirstControlCenterLayoutTime);
+        }
     }
     if (CGRectIsEmpty(bounds)) return;
 
+    UIApplication *application = UIApplication.sharedApplication;
+    BOOL homeVisible = ![application respondsToSelector:@selector(isShowingHomescreen)] ||
+        [application isShowingHomescreen];
+    NSUInteger appliedControlCenterTiles = 0;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
     CALayer *windowLayer = window.layer.presentationLayer ?: window.layer;
     for (UIView *card in cards) {
         if (card.window != window || card.hidden) continue;
         LGGlassView *material = objc_getAssociatedObject(card, &SharedFolderMaterialKey);
-        if (material.superview != card) continue;
-        // Control Center animates the material's parent as well. Driving a child
-        // with presentation bounds here applies that resize a second time and
-        // can leave a second rim during expansion. Keep this workaround scoped
-        // to the App Library search field, where it was originally needed.
-        if (objc_getAssociatedObject(card, &LGAppLibrarySearchOriginalClipKey)) {
+        BOOL siblingGlass = material.superview && material.superview == card.superview;
+        if (material.superview != card && !siblingGlass) continue;
+        if (siblingGlass) {
+            CALayer *source = card.layer.presentationLayer ?: card.layer;
+            CALayer *parent = source.superlayer;
+            CGRect frame = parent ? [source convertRect:source.bounds toLayer:parent] : card.frame;
+            if (!CGRectIsEmpty(frame) && !CGRectEqualToRect(material.frame, frame)) {
+                [UIView performWithoutAnimation:^{
+                    material.frame = frame;
+                    [material layoutIfNeeded];
+                    CALayer *host = material.opticalOverlayAnchor.superlayer;
+                    CALayer *backdrop = objc_getAssociatedObject(host, &LGBackdropLayerKey);
+                    backdrop.frame = host.bounds;
+                }];
+            }
+        }
+        BOOL controlCenter = LGMaterialIsInControlCenter(card);
+        if (!siblingGlass && (objc_getAssociatedObject(card, &LGAppLibrarySearchOriginalClipKey) || controlCenter)) {
             LGSyncAnimatedGlassBounds(card, material);
+        }
+        if (controlCenter) {
+            // White app backdrops need a darker glass tint to keep white glyphs visible.
+            [material updateBackdropLuma:homeVisible ? 0.50 : 1.0 tintStrength:1.0];
+        }
+        if (controlCenter && !homeVisible) {
+            // Over an app, use the live backdrop instead of mixing in Home Screen colors.
+            [material setWallpaperCoreImage:nil];
+            continue;
         }
         if (!self.image) continue;
 
@@ -2993,6 +3089,16 @@ static void LGSyncAnimatedGlassBounds(UIView *background, LGGlassView *material)
             }
         }
         [material setWallpaperCoreImage:self.image contentsRect:sample];
+        if (controlCenter && !self.loggedControlCenterApply && card.alpha > 0.01 && !CGRectIsNull(LGVisibleMaterialRect(card))) {
+            appliedControlCenterTiles++;
+        }
+    }
+    [CATransaction commit];
+    if (appliedControlCenterTiles && !self.loggedControlCenterApply) {
+        self.loggedControlCenterApply = YES;
+        NSLog(@"[LiquidGlass16] CC startup reflection applied tiles=%lu elapsed=%.3fs attempts=%lu",
+              (unsigned long)appliedControlCenterTiles, CACurrentMediaTime() - LGFirstControlCenterLayoutTime,
+              (unsigned long)self.attempts);
     }
 }
 @end
@@ -3015,6 +3121,7 @@ static void LGStopAppLibraryWallpaper(UIView *card) {
 static void LGTrackAppLibraryWallpaper(UIView *card) {
     UIWindow *window = card.window;
     LGAppLibraryWallpaper *wallpaper = objc_getAssociatedObject(window, &LGAppLibraryWallpaperKey);
+    if (!window) return;
     if (!wallpaper) {
         wallpaper = [LGAppLibraryWallpaper new];
         wallpaper.window = window;
@@ -3031,7 +3138,7 @@ static void LGTrackAppLibraryWallpaper(UIView *card) {
     }
     if (!wallpaper.displayLink) {
         wallpaper.attempts = 0;
-        wallpaper.nextCapture = CACurrentMediaTime() + LGFolderWallpaperDelay;
+        wallpaper.nextCapture = CACurrentMediaTime();
         wallpaper.displayLink = [CADisplayLink displayLinkWithTarget:wallpaper selector:@selector(update:)];
         [wallpaper.displayLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
     }
@@ -3192,6 +3299,10 @@ static BOOL LGAppLibrarySearchIsResizing(UIView *search, UIView *background) {
         LGRestoreSingleNativeMaterialFilter(self);
         LGLogAppLibraryCategory(self, [NSString stringWithFormat:@"fallback path: %@", failure]);
         LGRemoveFolderGlass(self);
+        if (LGLiveRendererVersion < LGRendererDockAndFoldersVersion) {
+            LGSurfaceGlassShouldApply(self, NO);
+            return;
+        }
         LGStyleSpringBoardMaterial(self, self, radius, LGCurrentGlassLevel > 0.0);
         LGUpdateSystemBackdrop(self, LGHostIdentifierAppLibrary);
     }
@@ -3250,13 +3361,38 @@ static BOOL LGAppLibrarySearchIsResizing(UIView *search, UIView *background) {
 %end
 
 static char LGControlCenterSteppedModuleBackgroundKey;
-static const CGFloat LGControlCenterRoundedTileCornerRatio = 0.30;
 static char LGControlCenterDiagnosticStateKey;
 
 static void LGLogControlCenterDiagnostic(UIView *view, NSString *state) {
     if (!view || [objc_getAssociatedObject(view, &LGControlCenterDiagnosticStateKey) isEqualToString:state]) return;
     objc_setAssociatedObject(view, &LGControlCenterDiagnosticStateKey, state, OBJC_ASSOCIATION_COPY_NONATOMIC);
     NSLog(@"[LiquidGlass16] CC diagnostic %@ %@", NSStringFromClass(view.class), state);
+}
+
+static void LGLogSteppedGeometry(UIView *button, UIView *background, LGGlassView *glass) {
+    __weak UIView *weakButton = button;
+    __weak UIView *weakBackground = background;
+    __weak LGGlassView *weakGlass = glass;
+    for (NSNumber *delay in @[@0.0, @0.12, @0.30]) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay.doubleValue * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            UIView *b = weakButton;
+            UIView *bg = weakBackground;
+            LGGlassView *g = weakGlass;
+            if (!b.window || !bg || !g) return;
+            UIView *slider = nil;
+            Class sliderClass = NSClassFromString(@"CCUISteppedSliderView");
+            for (UIView *child in b.superview.subviews) {
+                if ([child isKindOfClass:sliderClass]) { slider = child; break; }
+            }
+            CALayer *bp = bg.layer.presentationLayer ?: bg.layer;
+            CALayer *gp = g.layer.presentationLayer ?: g.layer;
+            CALayer *sp = slider.layer.presentationLayer ?: slider.layer;
+            NSLog(@"[LiquidGlass16] CC geometry t=%.2f bg=%@ glass=%@ slider=%@ sliderHidden=%d",
+                  delay.doubleValue, NSStringFromCGRect(bp.bounds), NSStringFromCGRect(gp.frame),
+                  NSStringFromCGRect(sp.frame), slider.hidden);
+        });
+    }
 }
 
 static BOOL LGControlCenterSteppedSliderIsFlashlight(UIView *slider) {
@@ -3310,6 +3446,7 @@ static void LGDetachControlCenterSteppedModuleGlass(UIView *button) {
     if (!background) return;
 
     LGLogControlCenterDiagnostic(button, @"stepped detached");
+    LGRemoveMaterial(background);
 
     LGStopAppLibraryWallpaper(background);
     LGRestoreAppLibraryCardFill(background);
@@ -3317,6 +3454,15 @@ static void LGDetachControlCenterSteppedModuleGlass(UIView *button) {
     LGDetachSharedFolderMaterial(background);
     LGRemoveFolderGlass(background);
     objc_setAssociatedObject(button, &LGControlCenterSteppedModuleBackgroundKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+static void LGApplyControlCenterStartupRim(UIView *background, CGFloat radius) {
+    if (LGCurrentGlassLevel <= 0.0 || UIAccessibilityIsReduceTransparencyEnabled()) {
+        LGRemoveMaterial(background);
+        return;
+    }
+    // Keep the native backdrop and add the glass edge while the live renderer is unavailable.
+    LGApplyMaterial(background, background, radius, LGCurrentGlassLevel, YES);
 }
 
 static void LGUpdateControlCenterSteppedModuleGlass(UIView *button) {
@@ -3347,15 +3493,26 @@ static void LGUpdateControlCenterSteppedModuleGlass(UIView *button) {
     CGFloat radius = background.layer.cornerRadius > 0.0 ? MIN(maximumRadius, background.layer.cornerRadius) : maximumRadius;
     if (!LGApplySharedFolderMaterial(background, radius, LGCurrentGlassLevel, LGFolderSurfacePanel, NO)) {
         LGDetachControlCenterSteppedModuleGlass(button);
+        LGApplyControlCenterStartupRim(background, radius);
+        objc_setAssociatedObject(button, &LGControlCenterSteppedModuleBackgroundKey, background, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         return;
     }
-    // Keep the glass sized with the native material while the stepped slider expands.
     LGGlassView *glass = objc_getAssociatedObject(background, &SharedFolderMaterialKey);
-    glass.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    LGRemoveMaterial(background);
+    // The native module already animates its shadow. Avoid a second shadow path.
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    glass.layer.shadowOpacity = 0.0;
+    glass.suppressWallpaperRevealAnimation = YES;
+    [CATransaction commit];
     LGSuppressSingleNativeMaterialFilter(background);
     LGReduceAppLibraryCardFill(background);
     LGTrackAppLibraryWallpaper(background);
-    LGLogControlCenterDiagnostic(button, expanded ? @"stepped expanded glass attached" : @"stepped compact glass attached");
+    NSString *state = expanded ? @"stepped expanded glass attached" : @"stepped compact glass attached";
+    if (![objc_getAssociatedObject(button, &LGControlCenterDiagnosticStateKey) isEqualToString:state]) {
+        LGLogSteppedGeometry(button, background, glass);
+    }
+    LGLogControlCenterDiagnostic(button, state);
     if (!objc_getAssociatedObject(button, &LGControlCenterSteppedModuleBackgroundKey)) {
         objc_setAssociatedObject(button, &LGControlCenterSteppedModuleBackgroundKey, background, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
@@ -3383,7 +3540,9 @@ static void LGUpdateControlCenterSteppedModuleGlass(UIView *button) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
             UIView *button = weakButton;
-            if (button && !button.window) LGDetachControlCenterSteppedModuleGlass(button);
+            if (button && !button.window) {
+                LGDetachControlCenterSteppedModuleGlass(button);
+            }
         });
     }
 }
@@ -3394,11 +3553,18 @@ static void LGUpdateControlCenterModuleGlass(UIView *container);
 
 // A module's material can enter the window after its container's first layout.
 // Coalesce a parent refresh when that happens, without styling unrelated materials.
+@interface CCUIContentModuleContentContainer : UIView @end
+
+static BOOL LGIsControlCenterContentContainer(UIView *view) {
+    return [view isKindOfClass:NSClassFromString(@"CCUIContentModuleContentContainerView")] ||
+           [view isMemberOfClass:NSClassFromString(@"CCUIContentModuleContentContainer")];
+}
+
 static char LGControlCenterMaterialRefreshPendingKey;
 static void LGScheduleControlCenterMaterialRefresh(UIView *material) {
     UIView *container = material.superview;
-    Class containerClass = NSClassFromString(@"CCUIContentModuleContentContainerView");
-    if (!material.window || ![container isKindOfClass:containerClass] ||
+    while (container && !LGIsControlCenterContentContainer(container)) container = container.superview;
+    if (!material.window || !LGIsControlCenterContentContainer(container) ||
         objc_getAssociatedObject(container, &LGControlCenterMaterialRefreshPendingKey)) return;
     objc_setAssociatedObject(container, &LGControlCenterMaterialRefreshPendingKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     __weak UIView *weakContainer = container;
@@ -3414,12 +3580,24 @@ static void LGScheduleControlCenterMaterialRefresh(UIView *material) {
 
 - (void)didMoveToWindow {
     %orig;
+    if (self.window && LGInstallControlCenterSliderHooks()) {
+        // Retry layout once the lazily loaded slider class has its hook.
+        Class sliderClass = NSClassFromString(@"CCUIContinuousSliderView");
+        for (UIView *view = self.superview; view; view = view.superview) {
+            if ([view isKindOfClass:sliderClass]) {
+                [view setNeedsLayout];
+                break;
+            }
+        }
+    }
     LGScheduleControlCenterMaterialRefresh(self);
 }
 
 - (void)setHidden:(BOOL)hidden {
     BOOL becameVisible = self.hidden && !hidden;
     %orig;
+    LGGlassView *glass = objc_getAssociatedObject(self, &SharedFolderMaterialKey);
+    if (glass.superview && glass.superview == self.superview) glass.hidden = hidden;
     if (becameVisible) LGScheduleControlCenterMaterialRefresh(self);
 }
 
@@ -3430,6 +3608,11 @@ static void LGScheduleControlCenterMaterialRefresh(UIView *material) {
 - (void)layoutSubviews {
     %orig;
     if (!self.window) return;
+    if (!LGFirstControlCenterLayoutTime) {
+        LGFirstControlCenterLayoutTime = CACurrentMediaTime();
+        NSLog(@"[LiquidGlass16] CC startup first module layout renderer=%llu",
+              (unsigned long long)LGLiveRendererVersion);
+    }
     Class buttonClass = NSClassFromString(@"CCUIButtonModuleView");
     BOOL hasSteppedModule = NO;
     Class steppedClass = NSClassFromString(@"CCUISteppedSliderView");
@@ -3472,32 +3655,96 @@ static void LGScheduleControlCenterMaterialRefresh(UIView *material) {
 
 %end
 
+%hook CCUIContentModuleContentContainer
+
+- (void)layoutSubviews {
+    %orig;
+    if ([self isMemberOfClass:NSClassFromString(@"CCUIContentModuleContentContainer")] &&
+        self.window && LGMaterialIsInControlCenter(self)) {
+        LGUpdateControlCenterModuleGlass(self);
+    }
+}
+
+- (void)didMoveToWindow {
+    %orig;
+    if (![self isMemberOfClass:NSClassFromString(@"CCUIContentModuleContentContainer")]) return;
+    if (self.window) {
+        [self setNeedsLayout];
+    } else {
+        __weak UIView *weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 250 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+            UIView *container = weakSelf;
+            if (container && !container.window) LGUpdateControlCenterModuleGlass(container);
+        });
+    }
+}
+
+%end
+
 static char LGControlCenterModuleGlassKey;
 
-static void LGUpdateControlCenterModuleGlass(UIView *container) {
+static UIView *LGControlCenterModuleBackground(UIView *container) {
+    CGSize size = container.bounds.size;
+    BOOL tallCard = size.width >= 220.0 && size.height > size.width * 1.2;
+    CGFloat minimumHeight = tallCard ? size.height * 0.85 : 0.0;
     UIView *background = LGViewFromIvar(container, "_moduleMaterialView");
-    if (![background isKindOfClass:NSClassFromString(@"MTMaterialView")]) {
+    if (![background isKindOfClass:NSClassFromString(@"MTMaterialView")] ||
+        CGRectGetHeight(background.bounds) < minimumHeight) {
+        background = nil;
         for (UIView *child in container.subviews) {
-            if ([child isKindOfClass:NSClassFromString(@"MTMaterialView")]) {
+            if ([child isKindOfClass:NSClassFromString(@"MTMaterialView")] &&
+                CGRectGetHeight(child.bounds) >= minimumHeight) {
                 background = child;
                 break;
             }
         }
     }
 
+    if (![background isDescendantOfView:container]) {
+        // Media and Focus can put their backdrop inside the module's content view.
+        CGSize reference = CGSizeMake(size.width, tallCard ? minimumHeight / 0.65 : size.height);
+        background = LGMaterialBackground(container, reference, 4);
+    }
+
+    return background;
+}
+
+static void LGUpdateControlCenterModuleGlass(UIView *container) {
+    UIView *background = LGControlCenterModuleBackground(container);
     UIView *previous = objc_getAssociatedObject(container, &LGControlCenterModuleGlassKey);
-    BOOL attached = container.window && background.superview == container;
+    // This module callback is also available when MTMaterialView or the media
+    // classes were loaded too late for the constructor's default hook group.
+    if (LGInstallControlCenterSliderHooks()) {
+        Class sliderClass = NSClassFromString(@"CCUIContinuousSliderView");
+        for (UIView *surface in @[background ?: container, previous ?: container]) {
+            for (UIView *view = surface; view; view = view.superview) {
+                if ([view isKindOfClass:sliderClass]) {
+                    [view setNeedsLayout];
+                    break;
+                }
+            }
+        }
+    }
+    BOOL attached = container.window && [background isDescendantOfView:container];
     BOOL valid = attached && !background.hidden && background.alpha > 0.01 && !CGRectIsEmpty(background.bounds);
     CGSize windowSize = container.window.bounds.size;
     CGSize size = background.bounds.size;
     if (size.width >= windowSize.width * 0.9 && size.height >= windowSize.height * 0.9) valid = NO;
     if (previous && (previous != background || !attached)) {
-        LGLogControlCenterDiagnostic(container, @"module detached");
-        LGStopAppLibraryWallpaper(previous);
-        LGRestoreAppLibraryCardFill(previous);
-        LGRestoreSingleNativeMaterialFilter(previous);
-        LGDetachSharedFolderMaterial(previous);
-        LGRemoveFolderGlass(previous);
+        LGGlassView *glass = objc_getAssociatedObject(previous, &SharedFolderMaterialKey);
+        BOOL sliderOwnsGlass = [objc_getAssociatedObject(previous, &LGControlCenterSliderTrackKey) boolValue] &&
+            previous.window && glass.superview;
+        LGLogControlCenterDiagnostic(container, sliderOwnsGlass ? @"module handed glass to slider236" : @"module detached");
+        // Volume reparents its track during expansion. The old module must not
+        // tear down the same material after the slider has taken ownership.
+        if (!sliderOwnsGlass) {
+            LGRemoveMaterial(previous);
+            LGStopAppLibraryWallpaper(previous);
+            LGRestoreAppLibraryCardFill(previous);
+            LGRestoreSingleNativeMaterialFilter(previous);
+            LGDetachSharedFolderMaterial(previous);
+            LGRemoveFolderGlass(previous);
+        }
         objc_setAssociatedObject(container, &LGControlCenterModuleGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     if (!valid) {
@@ -3505,16 +3752,25 @@ static void LGUpdateControlCenterModuleGlass(UIView *container) {
         return;
     }
 
+    // Include modules whose first attempt precedes renderer readiness.
+    [LGGlassViews addObject:container];
     CGFloat shortSide = MIN(size.width, size.height);
     CGFloat radius = background.layer.cornerRadius > 0.0
         ? MIN(shortSide * 0.5, background.layer.cornerRadius) : shortSide * LGControlCenterRoundedTileCornerRatio;
     if (LGApplySharedFolderMaterial(background, radius, LGCurrentGlassLevel, LGFolderSurfacePanel, NO)) {
+        objc_setAssociatedObject(background, &LGControlCenterSliderTrackKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        LGRemoveMaterial(background);
         LGSuppressSingleNativeMaterialFilter(background);
         LGReduceAppLibraryCardFill(background);
+        LGGlassView *glass = objc_getAssociatedObject(background, &SharedFolderMaterialKey);
+        glass.suppressWallpaperRevealAnimation = YES;
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        glass.layer.shadowOpacity = 0.0;
+        [CATransaction commit];
         LGTrackAppLibraryWallpaper(background);
         LGLogControlCenterDiagnostic(container, @"module glass attached");
         objc_setAssociatedObject(container, &LGControlCenterModuleGlassKey, background, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        [LGGlassViews addObject:container];
     } else {
         LGLogControlCenterDiagnostic(container, @"module glass setup failed");
         LGStopAppLibraryWallpaper(background);
@@ -3522,7 +3778,8 @@ static void LGUpdateControlCenterModuleGlass(UIView *container) {
         LGRestoreSingleNativeMaterialFilter(background);
         LGDetachSharedFolderMaterial(background);
         LGRemoveFolderGlass(background);
-        objc_setAssociatedObject(container, &LGControlCenterModuleGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        LGApplyControlCenterStartupRim(background, radius);
+        objc_setAssociatedObject(container, &LGControlCenterModuleGlassKey, background, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 }
 
@@ -3536,26 +3793,355 @@ static void LGUpdateControlCenterModuleGlass(UIView *container) {
 
 %end
 
+// These views own the expanded Focus rows and continuous slider tracks on iOS 16.
+@interface FCUIActivityControl : UIControl @end
+@interface FCUIActivityControlMenuItemView : UIView @end
+@interface CCUIContinuousSliderView : UIControl @end
+
+static char LGExpandedControlCenterGlassKey;
+static char LGControlCenterSliderPlateDiagnosticKey;
+
+static void LGUpdateExpandedControlCenterGlass(UIView *owner, UIView *background, CGFloat radius, BOOL replaceNativeFilter = NO, BOOL sliderTrack = NO) {
+    UIView *previous = objc_getAssociatedObject(owner, &LGExpandedControlCenterGlassKey);
+    BOOL eligible = owner.window && LGMaterialIsInControlCenter(owner) &&
+        [background isDescendantOfView:owner] && !CGRectIsEmpty(background.bounds);
+    if (previous && (!eligible || previous != background)) {
+        objc_setAssociatedObject(previous, &LGControlCenterSliderTrackKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        LGRemoveMaterial(previous);
+        LGRestoreSingleNativeMaterialFilter(previous);
+        LGRestoreAppLibraryCardFill(previous);
+        LGStopAppLibraryWallpaper(previous);
+        LGDetachSharedFolderMaterial(previous);
+        LGRemoveFolderGlass(previous);
+    }
+    objc_setAssociatedObject(owner, &LGExpandedControlCenterGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (!eligible) return;
+    [LGGlassViews addObject:owner];
+    // Keep the lens outside MTMaterialView's native compositing, like the
+    // brightness module plate. Its separate value clipping view stays above it.
+    UIView *valueClip = nil;
+    if (sliderTrack) {
+        for (UIView *view = owner; view; view = view.superview) {
+            valueClip = LGViewFromIvar(view, "_valueIndicatorClippingView");
+            if (valueClip) break;
+        }
+    }
+    BOOL besideNative = replaceNativeFilter && (!sliderTrack || !valueClip ||
+        ![valueClip isDescendantOfView:background]);
+    objc_setAssociatedObject(background, &LGControlCenterSliderTrackKey, @(sliderTrack), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (!LGApplySharedFolderMaterial(background, radius, LGCurrentGlassLevel, LGFolderSurfacePanel,
+                                     NO, nullptr, besideNative)) {
+        LGRestoreSingleNativeMaterialFilter(background);
+        LGRestoreAppLibraryCardFill(background);
+        LGStopAppLibraryWallpaper(background);
+        LGRemoveFolderGlass(background);
+        LGApplyControlCenterStartupRim(background, radius);
+        objc_setAssociatedObject(owner, &LGExpandedControlCenterGlassKey, background, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return;
+    }
+    LGRemoveMaterial(background);
+    if (replaceNativeFilter) LGSuppressSingleNativeMaterialFilter(background, sliderTrack);
+    if (replaceNativeFilter || sliderTrack) LGReduceAppLibraryCardFill(background);
+    LGGlassView *glass = objc_getAssociatedObject(background, &SharedFolderMaterialKey);
+    glass.hidden = background.hidden;
+    glass.autoresizingMask = sliderTrack && !besideNative
+        ? UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight : UIViewAutoresizingNone;
+    glass.suppressWallpaperRevealAnimation = YES;
+    [glass updateRimIntensity:sliderTrack ? LGFolderRimIntensity : 0.48];
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    glass.layer.shadowOpacity = 0.0;
+    glass.layer.zPosition = 0.0;
+    [CATransaction commit];
+    UIView *glassParent = glass.superview;
+    if (sliderTrack && valueClip && glassParent && [valueClip isDescendantOfView:glassParent]) {
+        UIView *fillBranch = valueClip;
+        while (fillBranch.superview && fillBranch.superview != glassParent) fillBranch = fillBranch.superview;
+        if (fillBranch.superview == glassParent && fillBranch != background && fillBranch != glass) {
+            [glassParent insertSubview:glass belowSubview:fillBranch];
+        } else if (glassParent == background && fillBranch != glass) {
+            [glassParent insertSubview:glass belowSubview:fillBranch];
+        }
+    }
+    if (sliderTrack) {
+        NSString *diagnostic = [NSString stringWithFormat:@"slider plate233 background=%@ parent=%@ sibling=%d valueClip=%@",
+            NSStringFromClass(background.class), NSStringFromClass(glass.superview.class), besideNative,
+            valueClip ? NSStringFromClass(valueClip.class) : @"missing"];
+        if (![objc_getAssociatedObject(owner, &LGControlCenterSliderPlateDiagnosticKey) isEqualToString:diagnostic]) {
+            objc_setAssociatedObject(owner, &LGControlCenterSliderPlateDiagnosticKey, diagnostic, OBJC_ASSOCIATION_COPY_NONATOMIC);
+            NSLog(@"[LiquidGlass16] CC diagnostic %@ %@", NSStringFromClass(owner.class), diagnostic);
+        }
+    }
+    objc_setAssociatedObject(owner, &LGExpandedControlCenterGlassKey, background, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    LGTrackAppLibraryWallpaper(background);
+}
+
+static void LGUpdateExpandedFocusRow(UIView *row) {
+    if (!row.window || !LGMaterialIsInControlCenter(row)) {
+        LGUpdateExpandedControlCenterGlass(row, nil, 0.0);
+        return;
+    }
+    UIView *background = LGViewFromIvar(row, "_backgroundView");
+    if (!background || ![background isDescendantOfView:row]) {
+        LGUpdateExpandedControlCenterGlass(row, nil, 0.0);
+        return;
+    }
+    CGFloat radius = MIN(CGRectGetWidth(background.bounds), CGRectGetHeight(background.bounds)) * 0.5;
+    LGUpdateExpandedControlCenterGlass(row, background, radius);
+    if (objc_getAssociatedObject(row, &LGExpandedControlCenterGlassKey)) {
+        CGColorRef fill = background.layer.backgroundColor;
+        if (fill && CGColorGetNumberOfComponents(fill) == 2 &&
+            CGColorGetComponents(fill)[0] < 0.5) {
+            LGReduceAppLibraryCardFill(background);
+        } else {
+            LGRestoreAppLibraryCardFill(background);
+        }
+    }
+    LGLogControlCenterDiagnostic(row, @"focus row background styled");
+}
+
+%hook FCUIActivityControl
+
+- (void)layoutSubviews {
+    %orig;
+    LGUpdateExpandedFocusRow(self);
+}
+
+%end
+
+%hook FCUIActivityControlMenuItemView
+
+- (void)layoutSubviews {
+    %orig;
+    LGUpdateExpandedFocusRow(self);
+}
+
+%end
+
+// Use the same native material surface for volume and brightness. A wrapper
+// itself may carry an additional dark material around its actual base view.
+static UIView *LGSliderMaterialInView(UIView *view, CGSize reference, NSUInteger depth) {
+    if (!view || [view isKindOfClass:LGGlassView.class]) return nil;
+    CGSize size = view.bounds.size;
+    if (([view isKindOfClass:NSClassFromString(@"MTMaterialView")] ||
+         [view isKindOfClass:UIVisualEffectView.class]) &&
+        size.width >= reference.width * 0.70 && size.height >= reference.height * 0.65) return view;
+    if (depth) {
+        for (UIView *child in view.subviews) {
+            UIView *material = LGSliderMaterialInView(child, reference, depth - 1);
+            if (material) return material;
+        }
+    }
+    return nil;
+}
+
+static UIView *LGSliderMaterialBackground(UIView *wrapper) {
+    UIView *base = LGViewFromIvar(wrapper, "_baseMaterialView");
+    return LGSliderMaterialInView(base ?: wrapper, wrapper.bounds.size, 4) ?: base;
+}
+
+static void LGUpdateElasticSliderGlass(UIView *wrapper) {
+    UIView *background = LGSliderMaterialBackground(wrapper);
+    CGFloat side = MIN(CGRectGetWidth(background.bounds), CGRectGetHeight(background.bounds));
+    CGFloat radius = background.layer.cornerRadius > 0.0
+        ? MIN(side * 0.5, background.layer.cornerRadius) : side * LGControlCenterRoundedTileCornerRatio;
+    LGUpdateExpandedControlCenterGlass(wrapper, background, radius, YES, YES);
+    LGLogControlCenterDiagnostic(wrapper, [NSString stringWithFormat:@"slider material=%@ filters=%lu glass=%d",
+        background ? NSStringFromClass(background.class) : @"missing",
+        (unsigned long)background.layer.filters.count,
+        [objc_getAssociatedObject(background, &SharedFolderMaterialKey) superview] == background && background != nil]);
+}
+
+static void LGUpdateContinuousSliderGlass(UIView *slider) {
+    if (!LGMaterialIsInControlCenter(slider)) {
+        LGUpdateExpandedControlCenterGlass(slider, nil, 0.0);
+        return;
+    }
+    UIView *valueClip = LGViewFromIvar(slider, "_valueIndicatorClippingView");
+    UIView *background = LGViewFromIvar(slider, "_backgroundView");
+    if ([slider isKindOfClass:NSClassFromString(@"MRUContinuousSliderView")]) {
+        // Verified on iOS 16: _backgroundView is the white value material
+        // inside valueIndicatorClippingView. _materialView is the full track.
+        UIView *track = LGViewFromIvar(slider, "_materialView");
+        if ([track isDescendantOfView:slider] &&
+            (!valueClip || ![track isDescendantOfView:valueClip])) background = track;
+    }
+    Class wrapperClass = NSClassFromString(@"SBElasticSliderMaterialWrapperView");
+    if ([background isKindOfClass:wrapperClass]) {
+        LGUpdateExpandedControlCenterGlass(slider, nil, 0.0);
+        LGUpdateElasticSliderGlass(background);
+        return;
+    }
+    if (!background || (valueClip && [background isDescendantOfView:valueClip])) {
+        LGUpdateExpandedControlCenterGlass(slider, nil, 0.0);
+        return;
+    }
+    CGFloat shortSide = MIN(CGRectGetWidth(background.bounds), CGRectGetHeight(background.bounds));
+    // Prefer the same module backdrop used by brightness when it matches the track.
+    BOOL hasModuleGlass = NO;
+    if (background && shortSide >= 30.0) {
+        for (UIView *view = slider.superview; view; view = view.superview) {
+            if (!LGIsControlCenterContentContainer(view)) continue;
+            UIView *moduleBackground = LGControlCenterModuleBackground(view);
+            if (!moduleBackground || moduleBackground.hidden || moduleBackground.alpha <= 0.01) break;
+            CGRect trackRect = [background convertRect:background.bounds toView:view];
+            CGRect moduleRect = [moduleBackground convertRect:moduleBackground.bounds toView:view];
+            if (CGRectContainsRect(CGRectInset(moduleRect, -1.0, -1.0), trackRect) &&
+                CGRectContainsRect(CGRectInset(trackRect, -1.0, -1.0), moduleRect)) {
+                if (objc_getAssociatedObject(slider, &LGExpandedControlCenterGlassKey)) {
+                    LGUpdateExpandedControlCenterGlass(slider, nil, 0.0);
+                }
+                LGUpdateControlCenterModuleGlass(view);
+                LGGlassView *glass = objc_getAssociatedObject(moduleBackground, &SharedFolderMaterialKey);
+                hasModuleGlass = glass.superview == moduleBackground;
+            }
+            break;
+        }
+    }
+    if (!hasModuleGlass && shortSide >= 30.0 &&
+        CGRectGetHeight(background.bounds) > CGRectGetWidth(background.bounds) * 1.5) {
+        CGFloat radius = background.layer.cornerRadius > 0.0
+            ? MIN(shortSide * 0.5, background.layer.cornerRadius) : shortSide * LGControlCenterRoundedTileCornerRatio;
+        LGUpdateExpandedControlCenterGlass(slider, background, radius, YES, YES);
+    } else {
+        LGUpdateExpandedControlCenterGlass(slider, nil, 0.0);
+    }
+    LGLogControlCenterDiagnostic(slider, [NSString stringWithFormat:@"continuous track background=%@ bounds=%@ covered=%d styled=%d",
+        background ? NSStringFromClass(background.class) : @"missing",
+        NSStringFromCGRect(background.bounds), hasModuleGlass,
+        objc_getAssociatedObject(slider, &LGExpandedControlCenterGlassKey) != nil]);
+}
+
+%group LGContinuousSliderHooks
+
+%hook CCUIContinuousSliderView
+
+- (void)layoutSubviews {
+    %orig;
+    // MRU lays out its custom material after this superclass returns. Its hook
+    // below applies the shared track styling once that final layout is complete.
+    if (![self isKindOfClass:NSClassFromString(@"MRUContinuousSliderView")]) {
+        LGUpdateContinuousSliderGlass(self);
+    }
+}
+
+%end
+
+%end
+
+%group LGMediaSliderHooks
+
 %hook MRUContinuousSliderView
 
 - (void)layoutSubviews {
     %orig;
-    if (LGMaterialIsInControlCenter(self)) return;
-    LGStyleControlCenter(self, LGViewFromIvar(self, "_materialView"), LGControlCenterStyle::Slider);
+    if (LGMaterialIsInControlCenter(self)) {
+        LGUpdateContinuousSliderGlass(self);
+    } else {
+        LGUpdateExpandedControlCenterGlass(self, nil, 0.0);
+        LGStyleControlCenter(self, LGViewFromIvar(self, "_materialView"), LGControlCenterStyle::Slider);
+    }
 }
 
 %end
+
+%end
+
+// Expanded media can own the full-screen presentation, with the actual card
+// nested below it. Select the largest card material, excluding the screen blur
+// and the smaller square artwork material.
+static UIView *LGExpandedPlayerBackground(UIView *root, CGSize minimum, CGSize screen, NSUInteger depth) {
+    if (!root || root.hidden || [root isKindOfClass:LGGlassView.class]) return nil;
+    CGSize size = root.bounds.size;
+    BOOL material = [root isKindOfClass:NSClassFromString(@"MTMaterialView")] ||
+        [root isKindOfClass:UIVisualEffectView.class];
+    if (material && size.width >= minimum.width && size.height >= minimum.height &&
+        size.height < screen.height * 0.90) return root;
+    UIView *best = nil;
+    if (depth) {
+        for (UIView *child in root.subviews) {
+            UIView *candidate = LGExpandedPlayerBackground(child, minimum, screen, depth - 1);
+            if (candidate && (!best || CGRectGetWidth(candidate.bounds) * CGRectGetHeight(candidate.bounds) >
+                CGRectGetWidth(best.bounds) * CGRectGetHeight(best.bounds))) best = candidate;
+        }
+    }
+    return best;
+}
+
+@interface MRUControlCenterView : UIView @end
+
+%hook MRUControlCenterView
+
+- (void)layoutSubviews {
+    %orig;
+    CGSize size = self.bounds.size;
+    CGSize screenSize = self.window.bounds.size;
+    if (!self.window || size.width < 220.0 || size.height < size.width * 1.2) {
+        LGUpdateExpandedControlCenterGlass(self, nil, 0.0);
+        return;
+    }
+    BOOL fullScreen = size.height >= screenSize.height * 0.90;
+    CGSize minimum = CGSizeMake(size.width * 0.70,
+        fullScreen ? screenSize.height * 0.45 : size.height * 0.85);
+    UIView *background = LGExpandedPlayerBackground(self, minimum, screenSize, 8);
+    if (background == self) background = nil;
+    CGFloat radius = background.layer.cornerRadius ?: size.width * 0.125;
+    LGUpdateExpandedControlCenterGlass(self, background, radius, YES);
+    LGLogControlCenterDiagnostic(self, [NSString stringWithFormat:@"expanded player background=%@ styled=%d",
+        background ? NSStringFromClass(background.class) : @"missing",
+        objc_getAssociatedObject(self, &LGExpandedControlCenterGlassKey) != nil]);
+}
+
+%end
+
+%group LGElasticSliderHooks
 
 %hook SBElasticSliderMaterialWrapperView
 
 - (void)layoutSubviews {
     %orig;
-    if (LGMaterialIsInControlCenter(self)) return;
-    UIView *background = LGViewFromIvar(self, "_baseMaterialView");
-    LGStyleSystemChrome(self, background, 0.0, LGHostIdentifierControlCenter);
+    if (LGMaterialIsInControlCenter(self)) {
+        LGUpdateElasticSliderGlass(self);
+    } else {
+        LGUpdateExpandedControlCenterGlass(self, nil, 0.0);
+        LGStyleSystemChrome(self, LGSliderMaterialBackground(self), 0.0, LGHostIdentifierControlCenter);
+    }
 }
 
 %end
+
+%end
+
+static BOOL LGInstallControlCenterSliderHooks(void) {
+    static BOOL continuousInstalled, mediaInstalled, elasticInstalled;
+    BOOL changed = NO;
+    if (!continuousInstalled && NSClassFromString(@"CCUIContinuousSliderView")) {
+        continuousInstalled = YES;
+        %init(LGContinuousSliderHooks);
+        changed = YES;
+        NSLog(@"[LiquidGlass16] slider hooks235 installed CCUIContinuousSliderView");
+    }
+    if (!mediaInstalled && NSClassFromString(@"MRUContinuousSliderView")) {
+        mediaInstalled = YES;
+        %init(LGMediaSliderHooks);
+        changed = YES;
+        NSLog(@"[LiquidGlass16] slider hooks235 installed MRUContinuousSliderView");
+    }
+    if (!elasticInstalled && NSClassFromString(@"SBElasticSliderMaterialWrapperView")) {
+        elasticInstalled = YES;
+        %init(LGElasticSliderHooks);
+        changed = YES;
+        NSLog(@"[LiquidGlass16] slider hooks235 installed SBElasticSliderMaterialWrapperView");
+    }
+    static unsigned lastStatus = ~0u;
+    unsigned status = (continuousInstalled ? 1u : 0u) | (mediaInstalled ? 2u : 0u) | (elasticInstalled ? 4u : 0u);
+    if (status != lastStatus) {
+        lastStatus = status;
+        NSLog(@"[LiquidGlass16] slider hooks236 status continuous=%d media=%d elastic=%d",
+              continuousInstalled, mediaInstalled, elasticInstalled);
+    }
+    return changed;
+}
 
 %hook SBHAddWidgetButton
 
@@ -3679,7 +4265,13 @@ static void LGReadLiveRendererStatus(int token) {
     if (LGLiveRendererVersion != version) {
         LGLiveRendererVersion = version;
         NSLog(@"[LiquidGlass16] Live renderer version: %llu", (unsigned long long)version);
-        [LGGlassViews.allObjects makeObjectsPerformSelector:@selector(setNeedsLayout)];
+        NSArray<UIView *> *views = LGGlassViews.allObjects;
+        for (UIView *view in views) [view setNeedsLayout];
+        if (version) {
+            for (UIView *view in views) {
+                if (view.window) [view layoutIfNeeded];
+            }
+        }
     }
 }
 
@@ -3736,6 +4328,7 @@ static void LGReadLiveRendererStatus(int token) {
             [LGGlassViews.allObjects makeObjectsPerformSelector:@selector(setNeedsLayout)];
         }];
         %init;
+        LGInstallControlCenterSliderHooks();
         Class iconClass = NSClassFromString(@"SBIconView");
         Method iconHighlight = iconClass ? class_getInstanceMethod(iconClass, @selector(setHighlighted:)) : NULL;
         if (iconHighlight && method_getNumberOfArguments(iconHighlight) == 3) {
@@ -3769,6 +4362,7 @@ static void LGReadLiveRendererStatus(int token) {
                                          UIAccessibilityReduceMotionStatusDidChangeNotification]) {
             [motionNotifications addObserverForName:name object:nil queue:NSOperationQueue.mainQueue
                                          usingBlock:^(__unused NSNotification *notification) {
+                LGInstallControlCenterSliderHooks();
                 if (UIAccessibilityIsReduceMotionEnabled()) LGStopDockMotionLighting();
                 for (UIView *view in LGGlassViews.allObjects) {
                     if (objc_getAssociatedObject(view, &DockBaseGlassViewKey)) [view setNeedsLayout];
@@ -3779,6 +4373,7 @@ static void LGReadLiveRendererStatus(int token) {
         [NSNotificationCenter.defaultCenter addObserverForName:UIWindowDidBecomeKeyNotification
                                                        object:nil queue:NSOperationQueue.mainQueue
                                                    usingBlock:^(NSNotification *notification) {
+            LGInstallControlCenterSliderHooks();
             for (UIView *view in LGGlassViews.allObjects) {
                 if ([view isKindOfClass:dockClass] && view.window == notification.object) {
                     objc_setAssociatedObject(view, &DockAdaptiveSampleKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);

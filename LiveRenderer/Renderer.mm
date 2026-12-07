@@ -1520,8 +1520,11 @@ static bool registerCustomFilter(void) {
         return false;
     }
     if (!*filterTableSlot) {
-        lglog("registerCustomFilter: filter_table null, retrying in 250ms");
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 250 * NSEC_PER_MSEC),
+        static unsigned startupRetries = 0;
+        const int delayMs = startupRetries < 5 ? 50 : 250;
+        if (startupRetries < 5) ++startupRetries;
+        lglog("registerCustomFilter: filter_table null, retrying in %dms", delayMs);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delayMs * NSEC_PER_MSEC),
                        dispatch_get_global_queue(QOS_CLASS_UTILITY, 0),
                        ^{ registerCustomFilter(); });
         return false;
