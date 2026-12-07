@@ -3887,16 +3887,11 @@ static void LGUpdateExpandedFocusRow(UIView *row) {
         return;
     }
     CGFloat radius = MIN(CGRectGetWidth(background.bounds), CGRectGetHeight(background.bounds)) * 0.5;
-    LGUpdateExpandedControlCenterGlass(row, background, radius);
-    if (objc_getAssociatedObject(row, &LGExpandedControlCenterGlassKey)) {
-        CGColorRef fill = background.layer.backgroundColor;
-        if (fill && CGColorGetNumberOfComponents(fill) == 2 &&
-            CGColorGetComponents(fill)[0] < 0.5) {
-            LGReduceAppLibraryCardFill(background);
-        } else {
-            LGRestoreAppLibraryCardFill(background);
-        }
-    }
+    // Focus places its colorMatrix on the native material itself. Keep the
+    // shared lens as a sibling below the content glyphs, outside that filter.
+    LGUpdateExpandedControlCenterGlass(row, background, radius, YES);
+    LGGlassView *glass = objc_getAssociatedObject(background, &SharedFolderMaterialKey);
+    if (glass.superview) [glass updateRimIntensity:LGFolderRimIntensity];
     LGLogControlCenterDiagnostic(row, @"focus row background styled");
 }
 
@@ -3907,6 +3902,17 @@ static void LGUpdateExpandedFocusRow(UIView *row) {
     LGUpdateExpandedFocusRow(self);
 }
 
+
+- (void)setSelected:(BOOL)selected {
+    %orig;
+    [self setNeedsLayout];
+}
+
+- (void)setHighlighted:(BOOL)highlighted {
+    %orig;
+    [self setNeedsLayout];
+}
+
 %end
 
 %hook FCUIActivityControlMenuItemView
@@ -3914,6 +3920,17 @@ static void LGUpdateExpandedFocusRow(UIView *row) {
 - (void)layoutSubviews {
     %orig;
     LGUpdateExpandedFocusRow(self);
+}
+
+
+- (void)setSelected:(BOOL)selected {
+    %orig;
+    [self setNeedsLayout];
+}
+
+- (void)setHighlighted:(BOOL)highlighted {
+    %orig;
+    [self setNeedsLayout];
 }
 
 %end
