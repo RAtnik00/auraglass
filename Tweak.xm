@@ -3946,6 +3946,7 @@ static void LGUpdateControlCenterRoundButtonGlass(UIControl *button) {
         NSString *name = NSStringFromClass(responder.class);
         if ([name isEqualToString:@"CCUIDisplayModuleViewController"] ||
             [name isEqualToString:@"CCUIDisplayBackgroundViewController"] ||
+            [name isEqualToString:@"RPControlCenterModuleBackgroundViewController"] ||
             [name isEqualToString:@"MTCCTimerViewController"] ||
             [name isEqualToString:@"MTCCTimerBackgroundViewController"]) { requested = YES; break; }
     }
