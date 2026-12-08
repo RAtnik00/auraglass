@@ -22,6 +22,8 @@ static BOOL LGQuickActionsGlassEnabled = YES;
 static BOOL LGAlertsGlassEnabled = YES;
 static NSHashTable<UIView *> *LGGlassViews;
 static BOOL LGInstallControlCenterSliderHooks(void);
+static BOOL LGInstallRequestedButtonHooks(void);
+static void LGRefreshEditingButtonLayouts(UIView *view);
 
 @interface SBDockView : UIView
 @property (nonatomic, readonly) UIView *backgroundView;
@@ -881,6 +883,7 @@ static void LGReduceDockBackdrop(UIView *dock, CALayer *layer, CGFloat level) {
 
 - (void)layoutSubviews {
     %orig;
+    if (LGInstallRequestedButtonHooks()) LGRefreshEditingButtonLayouts(self.window);
     [LGGlassViews addObject:self];
 
     UIView *background = [self respondsToSelector:@selector(backgroundView)] ? self.backgroundView : nil;
@@ -3801,9 +3804,9 @@ static void LGUpdateControlCenterModuleGlass(UIView *container) {
 static char LGExpandedControlCenterGlassKey;
 static char LGControlCenterSliderPlateDiagnosticKey;
 
-static void LGUpdateExpandedControlCenterGlass(UIView *owner, UIView *background, CGFloat radius, BOOL replaceNativeFilter = NO, BOOL sliderTrack = NO) {
+static void LGUpdateExpandedControlCenterGlass(UIView *owner, UIView *background, CGFloat radius, BOOL replaceNativeFilter = NO, BOOL sliderTrack = NO, BOOL controlCenterOnly = YES) {
     UIView *previous = objc_getAssociatedObject(owner, &LGExpandedControlCenterGlassKey);
-    BOOL eligible = owner.window && LGMaterialIsInControlCenter(owner) &&
+    BOOL eligible = owner.window && (!controlCenterOnly || LGMaterialIsInControlCenter(owner)) &&
         [background isDescendantOfView:owner] && !CGRectIsEmpty(background.bounds);
     if (previous && (!eligible || previous != background)) {
         objc_setAssociatedObject(previous, &LGControlCenterSliderTrackKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -3932,6 +3935,118 @@ static void LGUpdateExpandedFocusRow(UIView *row) {
     %orig;
     [self setNeedsLayout];
 }
+
+%end
+
+@interface CCUIRoundButton : UIControl @end
+
+static void LGUpdateControlCenterRoundButtonGlass(UIControl *button) {
+    BOOL requested = NO;
+    for (UIResponder *responder = button; responder; responder = responder.nextResponder) {
+        NSString *name = NSStringFromClass(responder.class);
+        if ([name isEqualToString:@"CCUIDisplayModuleViewController"] ||
+            [name isEqualToString:@"CCUIDisplayBackgroundViewController"] ||
+            [name isEqualToString:@"RPControlCenterModuleBackgroundViewController"] ||
+            [name isEqualToString:@"MTCCTimerViewController"] ||
+            [name isEqualToString:@"MTCCTimerBackgroundViewController"]) { requested = YES; break; }
+    }
+    if (!requested || !button.window || !LGMaterialIsInControlCenter(button)) {
+        LGUpdateExpandedControlCenterGlass(button, nil, 0.0);
+        return;
+    }
+
+    // CCUIRoundButton owns separate backgrounds for normal, selected and
+    // alternate selected states. Follow the visible surface, not the glyph.
+    const char *names[] = {"_alternateSelectedStateBackgroundView", "_selectedStateBackgroundView", "_normalStateBackgroundView"};
+    UIView *background = nil;
+    CGFloat highestAlpha = 0.01;
+    for (const char *name : names) {
+        UIView *candidate = LGViewFromIvar(button, name);
+        CGSize size = candidate.bounds.size;
+        if (!candidate || candidate.hidden || candidate.alpha < highestAlpha ||
+            ![candidate isDescendantOfView:button] || size.width <= 0.0 || size.height <= 0.0) continue;
+        if (fabs(size.width - size.height) > MAX(size.width, size.height) * 0.10) continue;
+        if (!background || candidate.alpha > highestAlpha) {
+            background = candidate;
+            highestAlpha = candidate.alpha;
+        }
+    }
+    CGFloat radius = MIN(CGRectGetWidth(background.bounds), CGRectGetHeight(background.bounds)) * 0.5;
+    LGUpdateExpandedControlCenterGlass(button, background, radius, YES);
+    LGGlassView *glass = objc_getAssociatedObject(background, &SharedFolderMaterialKey);
+    if (glass.superview) {
+        [glass updateRimIntensity:LGFolderRimIntensity];
+        glass.alpha = LGCurrentGlassLevel * background.alpha;
+    }
+}
+
+%group LGRoundButtonHooks
+
+%hook CCUIRoundButton
+
+- (void)layoutSubviews {
+    %orig;
+    LGUpdateControlCenterRoundButtonGlass(self);
+}
+
+- (void)_updateForStateChange {
+    %orig;
+    [self setNeedsLayout];
+}
+
+- (void)didMoveToWindow {
+    %orig;
+    if (self.window) {
+        [self setNeedsLayout];
+    } else {
+        __weak CCUIRoundButton *weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 250 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+            CCUIRoundButton *button = weakSelf;
+            if (button && !button.window) LGUpdateControlCenterRoundButtonGlass(button);
+        });
+    }
+}
+
+%end
+
+%end
+
+@interface MTCCRoundButton : UIControl @end
+
+%group LGTimerRoundButtonHooks
+
+%hook MTCCRoundButton
+
+- (void)layoutSubviews {
+    %orig;
+    LGUpdateControlCenterRoundButtonGlass(self);
+}
+
+- (void)didMoveToWindow {
+    %orig;
+    [self setNeedsLayout];
+}
+
+%end
+
+%end
+
+@interface _FCUIAddActivityControl : UIControl @end
+
+%group LGFocusAddActivityHooks
+
+%hook _FCUIAddActivityControl
+
+- (void)layoutSubviews {
+    %orig;
+    UIView *background = LGViewFromIvar(self, "_backgroundMaterialView");
+    CGFloat radius = MIN(CGRectGetWidth(background.bounds), CGRectGetHeight(background.bounds)) * 0.5;
+    LGUpdateExpandedControlCenterGlass(self, background, radius, YES);
+    LGGlassView *glass = objc_getAssociatedObject(background, &SharedFolderMaterialKey);
+    if (glass.superview) [glass updateRimIntensity:LGFolderRimIntensity];
+}
+
+%end
 
 %end
 
@@ -4131,7 +4246,7 @@ static UIView *LGExpandedPlayerBackground(UIView *root, CGSize minimum, CGSize s
 
 static BOOL LGInstallControlCenterSliderHooks(void) {
     static BOOL continuousInstalled, mediaInstalled, elasticInstalled;
-    BOOL changed = NO;
+    BOOL changed = LGInstallRequestedButtonHooks();
     if (!continuousInstalled && NSClassFromString(@"CCUIContinuousSliderView")) {
         continuousInstalled = YES;
         %init(LGContinuousSliderHooks);
@@ -4160,23 +4275,161 @@ static BOOL LGInstallControlCenterSliderHooks(void) {
     return changed;
 }
 
+static BOOL LGIsHomeScreenEditingMaterial(UIView *material) {
+    for (UIView *view = material.superview; view; view = view.superview) {
+        NSString *name = NSStringFromClass(view.class);
+        if ([name isEqualToString:@"SBHEditingDoneButton"] ||
+            [name isEqualToString:@"SBHEditingWidgetButton"] ||
+            [name isEqualToString:@"SBHAddWidgetButton"] ||
+            [name isEqualToString:@"SBMinusCloseBoxView"]) return YES;
+    }
+    return NO;
+}
+
+static void LGUpdateHomeScreenEditingMaterialGlass(UIView *material) {
+    if (!LGIsHomeScreenEditingMaterial(material)) return;
+    UIView *background = nil;
+    for (UIView *child in material.subviews) {
+        if ([child isKindOfClass:NSClassFromString(@"MTMaterialView")]) { background = child; break; }
+    }
+    CGFloat radius = MIN(CGRectGetWidth(background.bounds), CGRectGetHeight(background.bounds)) * 0.5;
+    LGUpdateExpandedControlCenterGlass(material, background, radius, YES, NO, NO);
+    LGGlassView *glass = objc_getAssociatedObject(background, &SharedFolderMaterialKey);
+    if (glass.superview) {
+        [glass updateRimIntensity:LGFolderRimIntensity];
+        // Home Screen materials keep their native tint and two glyph variants
+        // as siblings. Put the lens above the tint, below the original glyphs.
+        for (UIView *child in material.subviews) {
+            if ([child isKindOfClass:UIImageView.class]) {
+                [material insertSubview:glass belowSubview:child];
+                break;
+            }
+        }
+    }
+}
+
+static void LGUpdateHomeScreenEditingButtonGlass(UIView *button) {
+    UIView *material = LGViewFromIvar(button, "_materialView");
+    if ([material isKindOfClass:NSClassFromString(@"SBHomeScreenMaterialView")]) {
+        LGRemoveMaterial(button);
+        LGUpdateHomeScreenEditingMaterialGlass(material);
+    } else {
+        LGStyleSystemChrome(button, LGViewFromIvar(button, "_backgroundView"), 0.0, LGHostIdentifierWidgets);
+    }
+}
+
+@interface SBHomeScreenMaterialView : UIView @end
+
+%group LGHomeScreenEditingMaterialHooks
+
+%hook SBHomeScreenMaterialView
+
+- (void)layoutSubviews {
+    %orig;
+    LGUpdateHomeScreenEditingMaterialGlass(self);
+}
+
+- (void)didMoveToWindow {
+    %orig;
+    if (LGIsHomeScreenEditingMaterial(self)) [self setNeedsLayout];
+}
+
+%end
+
+%end
+
+%group LGAddWidgetButtonHooks
+
 %hook SBHAddWidgetButton
 
 - (void)layoutSubviews {
     %orig;
-    LGStyleSystemChrome(self, LGViewFromIvar(self, "_backgroundView"), 0.0, LGHostIdentifierWidgets);
+    LGUpdateHomeScreenEditingButtonGlass(self);
 }
 
 %end
+
+%end
+
+%group LGEditingDoneButtonHooks
 
 %hook SBHEditingDoneButton
 
 - (void)layoutSubviews {
     %orig;
-    LGStyleSystemChrome(self, LGMaterialBackground(self, self.bounds.size, 2), 0.0, LGHostIdentifierWidgets);
+    LGUpdateHomeScreenEditingButtonGlass(self);
 }
 
 %end
+
+%end
+
+@interface SBHEditingWidgetButton : UIView @end
+
+%group LGEditingWidgetButtonHooks
+
+%hook SBHEditingWidgetButton
+
+- (void)layoutSubviews {
+    %orig;
+    LGUpdateHomeScreenEditingButtonGlass(self);
+}
+
+%end
+
+%end
+
+static void LGRefreshEditingButtonLayouts(UIView *view) {
+    if (!view) return;
+    NSString *name = NSStringFromClass(view.class);
+    if ([name isEqualToString:@"SBHEditingWidgetButton"] ||
+        [name isEqualToString:@"SBHEditingDoneButton"] || [name isEqualToString:@"SBHAddWidgetButton"] ||
+        [name isEqualToString:@"SBHomeScreenMaterialView"]) {
+        [view setNeedsLayout];
+    }
+    for (UIView *child in view.subviews) LGRefreshEditingButtonLayouts(child);
+}
+
+static BOOL LGInstallRequestedButtonHooks(void) {
+    static BOOL roundInstalled, focusInstalled, timerInstalled, addInstalled, doneInstalled, widgetInstalled, materialInstalled;
+    BOOL changed = NO;
+    if (!roundInstalled && NSClassFromString(@"CCUIRoundButton")) {
+        roundInstalled = YES;
+        %init(LGRoundButtonHooks);
+        changed = YES;
+    }
+    if (!focusInstalled && NSClassFromString(@"_FCUIAddActivityControl")) {
+        focusInstalled = YES;
+        %init(LGFocusAddActivityHooks);
+        changed = YES;
+    }
+    if (!timerInstalled && NSClassFromString(@"MTCCRoundButton")) {
+        timerInstalled = YES;
+        %init(LGTimerRoundButtonHooks);
+        changed = YES;
+    }
+    if (!addInstalled && NSClassFromString(@"SBHAddWidgetButton")) {
+        addInstalled = YES;
+        %init(LGAddWidgetButtonHooks);
+        changed = YES;
+    }
+    if (!doneInstalled && NSClassFromString(@"SBHEditingDoneButton")) {
+        doneInstalled = YES;
+        %init(LGEditingDoneButtonHooks);
+        changed = YES;
+    }
+    if (!widgetInstalled && NSClassFromString(@"SBHEditingWidgetButton")) {
+        widgetInstalled = YES;
+        %init(LGEditingWidgetButtonHooks);
+        changed = YES;
+    }
+    if (!materialInstalled && NSClassFromString(@"SBHomeScreenMaterialView")) {
+        materialInstalled = YES;
+        %init(LGHomeScreenEditingMaterialHooks);
+        changed = YES;
+    }
+    return changed;
+}
 
 %hook SBHWidgetWrapperBackgroundView
 
