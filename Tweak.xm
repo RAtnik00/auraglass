@@ -22,6 +22,9 @@ static BOOL LGQuickActionsGlassEnabled = YES;
 static BOOL LGAlertsGlassEnabled = YES;
 static NSHashTable<UIView *> *LGGlassViews;
 static BOOL LGInstallControlCenterSliderHooks(void);
+static BOOL LGInstallShadePresentationHooks(void);
+static void LGTrackControlCenterShadeFromView(UIView *view);
+static void LGTrackNotificationShadeFromView(UIView *view);
 static BOOL LGInstallRequestedButtonHooks(void);
 static void LGRefreshEditingButtonLayouts(UIView *view);
 
@@ -1451,6 +1454,7 @@ static void LGApplyClockGlass(CSProminentTimeView *clock) {
 
 - (void)layoutSubviews {
     %orig;
+    LGTrackNotificationShadeFromView(self);
     [LGGlassViews addObject:self];
     LGApplyClockGlass(self);
 }
@@ -3331,16 +3335,13 @@ static BOOL LGAppLibrarySearchIsResizing(UIView *search, UIView *background) {
 
 %end
 
+static void LGUpdateLockScreenQuickActionGlass(UIView *button);
+
 %hook CSQuickActionsButton
 
 - (void)layoutSubviews {
     %orig;
-    if (!LGSurfaceGlassShouldApply(self, LGQuickActionsGlassEnabled)) {
-        return;
-    }
-    UIView *background = LGMaterialBackground(self, self.bounds.size, 2);
-    LGStyleWallpaperMaterial(self, background, CGRectGetHeight(background.bounds) * 0.5, NO,
-                             LGHostIdentifierQuickActions);
+    LGUpdateLockScreenQuickActionGlass(self);
 }
 
 %end
@@ -3531,6 +3532,7 @@ static void LGUpdateControlCenterSteppedModuleGlass(UIView *button) {
 
 - (void)layoutSubviews {
     %orig;
+    LGTrackControlCenterShadeFromView(self);
     LGUpdateControlCenterSteppedModuleGlass(self);
 }
 
@@ -3877,6 +3879,43 @@ static void LGUpdateExpandedControlCenterGlass(UIView *owner, UIView *background
     }
     objc_setAssociatedObject(owner, &LGExpandedControlCenterGlassKey, background, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     LGTrackAppLibraryWallpaper(background);
+}
+
+static void LGUpdateLockScreenQuickActionGlass(UIView *button) {
+    // The hit target is 86pt, but the native circular plate is only 50pt.
+    // Keep the original effect and highlight underneath for selected-state color.
+    UIView *background = LGViewFromIvar(button, "_backgroundEffectView");
+    UIView *container = LGViewFromIvar(button, "_containerView");
+    UIView *glyph = LGViewFromIvar(button, "_contentView");
+    BOOL enabled = LGSurfaceGlassShouldApply(button, LGQuickActionsGlassEnabled) &&
+        background && container && [background isDescendantOfView:container];
+    LGRemoveMaterial(button);
+    objc_setAssociatedObject(button, &LGMaterialWallpaperKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    CGFloat radius = MIN(CGRectGetWidth(background.bounds), CGRectGetHeight(background.bounds)) * 0.5;
+    LGUpdateExpandedControlCenterGlass(button, enabled ? background : nil, radius, YES, NO, NO);
+    LGGlassView *glass = objc_getAssociatedObject(background, &SharedFolderMaterialKey);
+    if (enabled && glass.superview) {
+        [glass updateRimIntensity:LGFolderRimIntensity];
+        // Read the Lock Screen directly instead of overlaying Home Screen wallpaper.
+        LGStopAppLibraryWallpaper(background);
+        [glass setWallpaperCoreImage:nil];
+        [glass updateBackdropLuma:0.50 tintStrength:0.0];
+        // Remove the native dark plate entirely in the idle state. Retain the
+        // selected white plate faintly so the active flashlight remains distinct.
+        BOOL selected = [button respondsToSelector:@selector(isSelected)] && [(UIControl *)button isSelected];
+        LGFolderGlass *state = objc_getAssociatedObject(background, &FolderGlassKey);
+        if (state) {
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            state.nativeBlurLayer = background.layer;
+            state.nativeBlurOpacity = background.layer.opacity;
+            state.appliedBlurOpacity = state.nativeBlurOpacity * (1.0 - (selected ? 0.70 : 1.0) * LGCurrentGlassLevel);
+            background.layer.opacity = state.appliedBlurOpacity;
+            [CATransaction commit];
+        }
+        // The highlight belongs to the effect view; the glyph stays above our lens.
+        if (glyph.superview == glass.superview) [glass.superview insertSubview:glass belowSubview:glyph];
+    }
 }
 
 static void LGUpdateExpandedFocusRow(UIView *row) {
@@ -4247,6 +4286,7 @@ static UIView *LGExpandedPlayerBackground(UIView *root, CGSize minimum, CGSize s
 static BOOL LGInstallControlCenterSliderHooks(void) {
     static BOOL continuousInstalled, mediaInstalled, elasticInstalled;
     BOOL changed = LGInstallRequestedButtonHooks();
+    if (LGInstallShadePresentationHooks()) changed = YES;
     if (!continuousInstalled && NSClassFromString(@"CCUIContinuousSliderView")) {
         continuousInstalled = YES;
         %init(LGContinuousSliderHooks);
@@ -4525,6 +4565,92 @@ static BOOL LGInstallRequestedButtonHooks(void) {
 }
 
 %end
+
+#import "LGShadeGlass.h"
+
+@interface CCUIModularControlCenterOverlayViewController : UIViewController @end
+@interface SBCoverSheetPanelBackgroundContainerView : UIView @end
+@interface CSCoverSheetView : UIView @end
+
+%group LGControlCenterShadeHooks
+
+%hook CCUIModularControlCenterOverlayViewController
+
+- (void)_updatePresentationForTransitionState:(id)transitionState withCompletionHander:(id)completion {
+    %orig;
+    LGUpdateControlCenterShade(self, transitionState);
+}
+
+%end
+
+%end
+
+%group LGNotificationShadeHooks
+
+%hook SBCoverSheetPanelBackgroundContainerView
+
+- (void)setFrame:(CGRect)frame {
+    %orig;
+    LGTrackNotificationShadeFromView(self);
+}
+
+- (void)setCenter:(CGPoint)center {
+    %orig;
+    LGTrackNotificationShadeFromView(self);
+}
+
+- (void)didMoveToWindow {
+    %orig;
+    LGTrackNotificationShadeFromView(self);
+}
+
+%end
+
+%hook CSCoverSheetView
+
+- (void)layoutSubviews {
+    %orig;
+    LGTrackNotificationShadeFromView(self);
+}
+
+%end
+
+%end
+
+static BOOL LGInstallShadePresentationHooks(void) {
+    static BOOL controlCenterInstalled, notificationsInstalled;
+    BOOL changed = NO;
+    Class controllerClass = NSClassFromString(@"CCUIModularControlCenterOverlayViewController");
+    if (!controlCenterInstalled && controllerClass &&
+        class_getInstanceMethod(controllerClass, @selector(_updatePresentationForTransitionState:withCompletionHander:))) {
+        controlCenterInstalled = YES;
+        %init(LGControlCenterShadeHooks);
+        changed = YES;
+    }
+    if (!notificationsInstalled && NSClassFromString(@"SBCoverSheetPanelBackgroundContainerView") &&
+        NSClassFromString(@"CSCoverSheetView")) {
+        notificationsInstalled = YES;
+        %init(LGNotificationShadeHooks);
+        changed = YES;
+    }
+    return changed;
+}
+
+static void LGTrackControlCenterShadeFromView(UIView *view) {
+    LGInstallShadePresentationHooks();
+    Class controllerClass = NSClassFromString(@"CCUIModularControlCenterOverlayViewController");
+    for (UIResponder *r = view; r; r = r.nextResponder) {
+        if ([r isKindOfClass:controllerClass]) {
+            LGUpdateControlCenterShade((UIViewController *)r, LGShadeObjectFromIvar(r, "_previousTransitionState"));
+            break;
+        }
+    }
+}
+
+static void LGTrackNotificationShadeFromView(UIView *view) {
+    LGInstallShadePresentationHooks();
+    LGRefreshNotificationShade(view);
+}
 
 static void LGReadLiveRendererStatus(int token) {
     uint64_t version = 0;
