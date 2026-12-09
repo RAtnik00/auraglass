@@ -3346,20 +3346,125 @@ static void LGUpdateLockScreenQuickActionGlass(UIView *button);
 
 %end
 
+static void LGUpdateNotificationGlass(UIView *owner, UIView *background, CGFloat radius);
+
+@protocol LGNotificationStackReading
+- (BOOL)isHiddenBelowStack;
+@end
+
+static BOOL LGNotificationIsRearCard(UIView *view) {
+    Class listClass = NSClassFromString(@"NCNotificationListView");
+    Class cellClass = NSClassFromString(@"NCNotificationListCell");
+    for (UIView *node = view.superview; node; node = node.superview) {
+        if ([node isKindOfClass:listClass] && [node respondsToSelector:@selector(isHiddenBelowStack)] &&
+            [(id<LGNotificationStackReading>)node isHiddenBelowStack]) return YES;
+        if ([node isKindOfClass:cellClass] && node.transform.a > 0.0 && node.transform.a < 0.995) return YES;
+    }
+    return NO;
+}
+
+@interface LGNotificationStackMask : NSObject
+@property (nonatomic) float originalOpacity;
+@property (nonatomic) BOOL suppressed;
+@property (nonatomic, strong) CAShapeLayer *trail;
+@end
+@implementation LGNotificationStackMask
+@end
+static char LGNotificationStackMaskKey;
+
+static BOOL LGNotificationHasCollapsedGroup(UIView *view) {
+    Class listClass = NSClassFromString(@"NCNotificationListView");
+    for (UIView *node = view.superview; node; node = node.superview) {
+        if (![node isKindOfClass:listClass]) continue;
+        Ivar grouped = class_getInstanceVariable(node.class, "_grouped");
+        if (!grouped || strcmp(ivar_getTypeEncoding(grouped), @encode(BOOL))) continue;
+        BOOL value = NO;
+        memcpy(&value, (const uint8_t *)(__bridge const void *)node + ivar_getOffset(grouped), sizeof(value));
+        if (value) return YES;
+    }
+    return NO;
+}
+
+static void LGUpdateNotificationStackMask(UIView *view) {
+    BOOL enabled = LGCurrentGlassLevel > 0.0 && !UIAccessibilityIsReduceTransparencyEnabled();
+    BOOL rear = enabled && LGNotificationIsRearCard(view);
+    LGNotificationStackMask *state = objc_getAssociatedObject(view, &LGNotificationStackMaskKey);
+    if (!state && enabled) {
+        state = [LGNotificationStackMask new];
+        objc_setAssociatedObject(view, &LGNotificationStackMaskKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    if (rear) {
+        if (!state.suppressed) state.originalOpacity = view.layer.opacity;
+        view.layer.opacity = 0.0;
+        state.suppressed = YES;
+    } else if (state.suppressed) {
+        if (view.layer.opacity == 0.0) view.layer.opacity = state.originalOpacity;
+        state.suppressed = NO;
+    }
+    BOOL trail = enabled && !rear && LGNotificationHasCollapsedGroup(view);
+    if (trail) {
+        if (!state.trail) {
+            state.trail = [CAShapeLayer layer];
+            state.trail.fillColor = UIColor.clearColor.CGColor;
+            state.trail.strokeColor = [UIColor colorWithWhite:1.0 alpha:0.36].CGColor;
+            state.trail.lineWidth = 0.75;
+            [view.layer addSublayer:state.trail];
+        }
+        CGFloat width = CGRectGetWidth(view.bounds);
+        CGFloat height = CGRectGetHeight(view.bounds);
+        if (!state.trail.path || !CGRectEqualToRect(state.trail.frame, view.bounds)) {
+            state.trail.frame = view.bounds;
+            state.trail.path = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(12.0, height + 2.0,
+                MAX(0.0, width - 24.0), 4.0) cornerRadius:2.0].CGPath;
+        }
+    }
+    state.trail.hidden = !trail;
+    [CATransaction commit];
+}
+
+static void LGRefreshNotificationStackMasks(UIView *root, NSUInteger depth) {
+    if ([root isKindOfClass:NSClassFromString(@"NCNotificationShortLookView")]) {
+        LGUpdateNotificationStackMask(root);
+        [root setNeedsLayout];
+        return;
+    }
+    if (depth) for (UIView *child in root.subviews) LGRefreshNotificationStackMasks(child, depth - 1);
+}
+
+@interface NCNotificationListView : UIScrollView @end
+%hook NCNotificationListView
+- (void)setHiddenBelowStack:(BOOL)hidden {
+    %orig;
+    LGRefreshNotificationStackMasks(self, 8);
+}
+- (void)_updateStackedViewsForGrouping:(BOOL)grouping {
+    %orig;
+    LGRefreshNotificationStackMasks(self, 8);
+}
+%end
+
 %hook NCNotificationShortLookView
 
 - (void)layoutSubviews {
     %orig;
+    LGUpdateNotificationStackMask(self);
     UIView *platter = LGViewFromIvar(self, "_platterView");
     UIView *background = LGViewFromIvar(platter, "_backgroundView");
-    CGFloat radius = platter.layer.cornerRadius ?: 24.0;
-    if (LGMaterialIsOnCoverSheet(self)) {
-        LGStyleWallpaperMaterial(self, background, radius, NO, LGHostIdentifierNotification);
-    } else {
-        LGStyleSpringBoardMaterial(self, background, radius);
-        LGUpdateSystemBackdrop(self, LGHostIdentifierBanner);
-        LGUpdateMaterialWallpaper(self, nil, 0.0, NO, 0.0);
-    }
+    CGFloat radius = background.layer.cornerRadius ?: 24.0;
+    LGUpdateNotificationGlass(self, background, radius);
+}
+
+- (void)didMoveToWindow {
+    %orig;
+    LGUpdateNotificationStackMask(self);
+    if (self.window) [self setNeedsLayout];
+}
+
+- (void)configureStackDimmingForTransform:(CGAffineTransform)transform {
+    %orig;
+    LGUpdateNotificationStackMask(self);
 }
 
 %end
@@ -3793,7 +3898,7 @@ static void LGUpdateControlCenterModuleGlass(UIView *container) {
 - (void)layoutSubviews {
     %orig;
     UIView *background = LGViewFromIvar(self, "_backgroundView") ?: LGMaterialBackground(self, self.bounds.size, 2);
-    LGStyleSystemChrome(self, background, 24.0, LGHostIdentifierNotification);
+    LGUpdateNotificationGlass(self, background, background.layer.cornerRadius ?: 24.0);
 }
 
 %end
@@ -3880,6 +3985,171 @@ static void LGUpdateExpandedControlCenterGlass(UIView *owner, UIView *background
     objc_setAssociatedObject(owner, &LGExpandedControlCenterGlassKey, background, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     LGTrackAppLibraryWallpaper(background);
 }
+
+@interface LGNotificationWallpaper : NSObject
+@property (nonatomic, strong) UIImage *image;
+@property (nonatomic, weak) UIWindow *window;
+@property (nonatomic) CGRect sampledRect;
+@property (nonatomic) CFTimeInterval capturedAt;
+@end
+@implementation LGNotificationWallpaper
+@end
+
+@interface LGNotificationLayoutCache : NSObject
+@property (nonatomic, weak) UIView *background;
+@property (nonatomic, weak) UIWindow *window;
+@property (nonatomic) CGRect bounds;
+@property (nonatomic) CGFloat radius;
+@property (nonatomic) CGFloat level;
+@property (nonatomic) CGFloat tint;
+@property (nonatomic) uint64_t rendererVersion;
+@property (nonatomic) UIUserInterfaceStyle style;
+@end
+@implementation LGNotificationLayoutCache
+@end
+static char LGNotificationLayoutCacheKey;
+
+static char LGNotificationWallpaperKey;
+
+static void LGUpdateNotificationGlass(UIView *owner, UIView *background, CGFloat radius) {
+    LGNotificationLayoutCache *cache = objc_getAssociatedObject(owner, &LGNotificationLayoutCacheKey);
+    LGGlassView *existing = objc_getAssociatedObject(background, &SharedFolderMaterialKey);
+    LGFolderGlass *nativeState = objc_getAssociatedObject(background, &FolderGlassKey);
+    BOOL rear = LGNotificationIsRearCard(owner);
+    BOOL enabled = LGCurrentGlassLevel > 0.0 && !UIAccessibilityIsReduceTransparencyEnabled();
+    // Parent transforms carry the entire notification during a shade swipe.
+    // An unchanged card needs no material setup, filter changes or wallpaper work.
+    if (!rear && enabled && owner.window && !background.hidden &&
+        cache.background == background && cache.window == owner.window &&
+        CGRectEqualToRect(cache.bounds, background.bounds) && cache.radius == radius &&
+        cache.level == LGCurrentGlassLevel && cache.tint == LGGlassTintAmount &&
+        cache.rendererVersion == LGLiveRendererVersion && cache.style == owner.traitCollection.userInterfaceStyle &&
+        existing.superview == background.superview &&
+        CGRectEqualToRect(existing.frame, [background convertRect:background.bounds toView:background.superview]) &&
+        (!nativeState.nativeBlurLayer || nativeState.nativeBlurLayer.opacity == nativeState.appliedBlurOpacity)) return;
+    if (cache) cache.background = nil;
+    // Remove the previous banner/notification material before adding the shared lens.
+    LGRemoveLiveBackdrop(objc_getAssociatedObject(owner, &LGMaterialLayerKey));
+    LGRemoveMaterial(owner);
+    objc_setAssociatedObject(owner, &LGMaterialWallpaperKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (LGNotificationIsRearCard(owner)) {
+        LGUpdateExpandedControlCenterGlass(owner, nil, 0.0, YES, NO, NO);
+        return;
+    }
+    LGUpdateExpandedControlCenterGlass(owner, background, radius, YES, NO, NO);
+    LGGlassView *glass = objc_getAssociatedObject(background, &SharedFolderMaterialKey);
+    if (!glass.superview) return;
+    LGStopAppLibraryWallpaper(background);
+    [glass updateRimIntensity:LGFolderRimIntensity];
+    [glass updateBackdropLuma:0.50 tintStrength:LGGlassTintAmount];
+    // The verified native notification background has three filters. Keep its
+    // blur at the same reduced strength as a folder, outside the sibling lens.
+    LGFolderGlass *state = objc_getAssociatedObject(background, &FolderGlassKey);
+    if (state) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        state.nativeBlurLayer = background.layer;
+        state.nativeBlurOpacity = background.layer.opacity;
+        state.appliedBlurOpacity = state.nativeBlurOpacity * (1.0 - LGFolderNativeBlurReduction * LGCurrentGlassLevel);
+        background.layer.opacity = state.appliedBlurOpacity;
+        [CATransaction commit];
+    }
+    if (!cache) {
+        cache = [LGNotificationLayoutCache new];
+        objc_setAssociatedObject(owner, &LGNotificationLayoutCacheKey, cache, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    cache.background = background;
+    cache.window = owner.window;
+    cache.bounds = background.bounds;
+    cache.radius = radius;
+    cache.level = LGCurrentGlassLevel;
+    cache.tint = LGGlassTintAmount;
+    cache.rendererVersion = LGLiveRendererVersion;
+    cache.style = owner.traitCollection.userInterfaceStyle;
+    BOOL cover = LGMaterialIsOnCoverSheet(owner);
+    if (!cover) {
+        [glass setWallpaperCoreImage:nil];
+        return;
+    }
+    LGNotificationWallpaper *wallpaper = objc_getAssociatedObject(background, &LGNotificationWallpaperKey);
+    if (!wallpaper) {
+        wallpaper = [LGNotificationWallpaper new];
+        objc_setAssociatedObject(background, &LGNotificationWallpaperKey, wallpaper, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    CGRect rect = CGRectIntegral([background convertRect:background.bounds toView:background.window]);
+    BOOL changed = wallpaper.window != background.window || !CGSizeEqualToSize(rect.size, wallpaper.sampledRect.size);
+    if ((!wallpaper.image || changed) && (!wallpaper.capturedAt || CACurrentMediaTime() - wallpaper.capturedAt > 1.0)) {
+        UIImage *image = LGRenderWallpaper(background, @"Notification glass", 1.0,
+            ^CGImageRef(CGImageRef source, CGRect crop, CGFloat cropScale) {
+                return LGCreateBlurredWallpaperCore(source, crop, cropScale);
+            }, YES, NO);
+        wallpaper.capturedAt = CACurrentMediaTime();
+        if (image) {
+            wallpaper.image = image;
+            wallpaper.window = background.window;
+            wallpaper.sampledRect = rect;
+        }
+    }
+    // Prepare the core during layout, retaining the previous one during updates.
+    [glass setWallpaperCoreImage:wallpaper.image];
+}
+
+@interface NCToggleControl : UIControl @end
+@interface NCNotificationSummaryPlatterView : UIView @end
+@interface NCNotificationListHeaderTitleView : UIView @end
+
+%hook NCToggleControl
+- (void)layoutSubviews {
+    %orig;
+    UIView *background = LGViewFromIvar(self, "_backgroundMaterialView");
+    CGFloat radius = background.layer.cornerRadius;
+    LGUpdateNotificationGlass(self, background, radius);
+}
+%end
+
+%hook NCNotificationSummaryPlatterView
+- (void)layoutSubviews {
+    %orig;
+    UIView *background = LGViewFromIvar(self, "_backgroundView");
+    if (!background) for (UIView *child in self.subviews) {
+        if ([child isKindOfClass:NSClassFromString(@"MTMaterialView")]) { background = child; break; }
+    }
+    LGUpdateNotificationGlass(self, background, background.layer.cornerRadius ?: 23.5);
+}
+%end
+
+@protocol LGNotificationHeaderText
+- (NSString *)text;
+@end
+static char LGNotificationFocusHeaderPlateKey;
+
+%hook NCNotificationListHeaderTitleView
+- (void)layoutSubviews {
+    %orig;
+    id label = LGViewFromIvar(self, "_titleLabel");
+    NSString *title = [label respondsToSelector:@selector(text)] ? [(id<LGNotificationHeaderText>)label text] : nil;
+    BOOL focus = [title rangeOfString:@"не беспокоить" options:NSCaseInsensitiveSearch].location != NSNotFound && title.length > 0;
+    UIView *plate = objc_getAssociatedObject(self, &LGNotificationFocusHeaderPlateKey);
+    if (!focus) {
+        if (plate) {
+            LGUpdateNotificationGlass(self, nil, 0.0);
+            [plate removeFromSuperview];
+            objc_setAssociatedObject(self, &LGNotificationFocusHeaderPlateKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        return;
+    }
+    if (!plate) {
+        plate = [[UIView alloc] initWithFrame:CGRectZero];
+        plate.userInteractionEnabled = NO;
+        [self insertSubview:plate atIndex:0];
+        objc_setAssociatedObject(self, &LGNotificationFocusHeaderPlateKey, plate, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    plate.frame = CGRectInset(self.bounds, -6.0, -4.0);
+    CGFloat radius = MIN(16.0, CGRectGetHeight(plate.bounds) * 0.5);
+    plate.layer.cornerRadius = radius;
+    LGUpdateNotificationGlass(self, plate, radius);
+}
+%end
 
 static void LGUpdateLockScreenQuickActionGlass(UIView *button) {
     // The hit target is 86pt, but the native circular plate is only 50pt.
@@ -4210,7 +4480,14 @@ static void LGUpdateContinuousSliderGlass(UIView *slider) {
         LGUpdateContinuousSliderGlass(self);
     } else {
         LGUpdateExpandedControlCenterGlass(self, nil, 0.0);
-        LGStyleControlCenter(self, LGViewFromIvar(self, "_materialView"), LGControlCenterStyle::Slider);
+        // SBElasticVolumeSliderView inherits this media slider implementation.
+        // Its SBHUDWindow is the system volume HUD, not a media-player surface.
+        if ([self.window isKindOfClass:NSClassFromString(@"SBHUDWindow")]) {
+            LGRemoveLiveBackdrop(objc_getAssociatedObject(self, &LGMaterialLayerKey));
+            LGRemoveMaterial(self);
+        } else {
+            LGStyleControlCenter(self, LGViewFromIvar(self, "_materialView"), LGControlCenterStyle::Slider);
+        }
     }
 }
 
@@ -4265,6 +4542,118 @@ static UIView *LGExpandedPlayerBackground(UIView *root, CGSize minimum, CGSize s
 
 %end
 
+static char LGSystemVolumeNativePlateKey;
+static char LGSystemVolumeMotionKey;
+
+@interface LGSystemVolumeMotion : NSObject
+@property (nonatomic, weak) UIView *wrapper;
+@property (nonatomic, weak) UIView *track;
+@property (nonatomic, weak) LGGlassView *glass;
+@property (nonatomic, strong) CADisplayLink *link;
+@property (nonatomic) CFTimeInterval hiddenAt;
+@property (nonatomic) BOOL usesHomeWallpaper;
+@property (nonatomic, strong) UIImage *wallpaperCore;
+- (void)start;
+@end
+
+@implementation LGSystemVolumeMotion
+- (void)start {
+    self.hiddenAt = 0.0;
+    if (self.link || !self.wrapper.window) return;
+    UIApplication *application = UIApplication.sharedApplication;
+    self.usesHomeWallpaper = [application respondsToSelector:@selector(isShowingHomescreen)] &&
+        [application isShowingHomescreen];
+    self.link = [CADisplayLink displayLinkWithTarget:self selector:@selector(update:)];
+    [self.link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+}
+- (void)update:(CADisplayLink *)link {
+    UIView *track = self.track;
+    LGGlassView *glass = self.glass;
+    UIWindow *window = self.wrapper.window;
+    CALayer *source = track.layer.presentationLayer ?: track.layer;
+    CALayer *root = window.layer.presentationLayer ?: window.layer;
+    BOOL visible = track && glass.superview && window && !window.hidden && !self.wrapper.hidden;
+    if (visible) {
+        CGRect screen = [source convertRect:source.bounds toLayer:root];
+        visible = CGRectIntersectsRect(screen, window.bounds);
+    }
+    if (visible) {
+        self.hiddenAt = 0.0;
+        // Geometry is inherited from the native track. Only refresh the lens
+        // filter for its current radius; never race UIKit with presentation frames.
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        CALayer *host = glass.opticalOverlayAnchor.superlayer;
+        LGUpdateLiveBackdrop(host, glass.opticalOverlayAnchor, track.traitCollection,
+            LGHostIdentifierOpenFolder, host.cornerRadius, kCACornerCurveContinuous, 1.0);
+        [CATransaction commit];
+    } else if (!self.hiddenAt) self.hiddenAt = link.timestamp;
+    else if (link.timestamp - self.hiddenAt > 0.2) {
+        [link invalidate];
+        self.link = nil;
+    }
+}
+@end
+
+static void LGSetSystemVolumeNativePlate(UIView *plate, BOOL clear) {
+    LGFolderGlass *state = objc_getAssociatedObject(plate, &LGSystemVolumeNativePlateKey);
+    if (state) LGRestoreFolderBlur(state);
+    if (!clear || !plate) return;
+    if (!state) {
+        state = [LGFolderGlass new];
+        objc_setAssociatedObject(plate, &LGSystemVolumeNativePlateKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    // These are the two verified native HUD backdrop plates, not its white fill.
+    state.nativeBlurLayer = plate.layer;
+    state.nativeBlurOpacity = plate.layer.opacity;
+    state.appliedBlurOpacity = state.nativeBlurOpacity * (1.0 - LGCurrentGlassLevel);
+    plate.layer.opacity = state.appliedBlurOpacity;
+}
+
+static void LGUpdateSystemVolumeOverlay(UIView *wrapper) {
+    UIView *slider = LGViewFromIvar(wrapper, "_sliderView");
+    UIView *track = LGViewFromIvar(slider, "_materialView");
+    if (track.superview != slider || ![track isKindOfClass:NSClassFromString(@"MTMaterialView")]) track = nil;
+    CGFloat radius = track.layer.cornerRadius;
+    LGUpdateExpandedControlCenterGlass(wrapper, track, radius, NO, YES, NO);
+    // The verified empty track has one colorMatrix; leave the clipped value
+    // material alone and allow our lens to inherit the track's native animation.
+    LGGlassView *glass = objc_getAssociatedObject(track, &SharedFolderMaterialKey);
+    BOOL active = glass.superview && LGCurrentGlassLevel > 0.0 && !UIAccessibilityIsReduceTransparencyEnabled();
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    LGSetSystemVolumeNativePlate(LGViewFromIvar(wrapper, "_baseMaterialView"), active);
+    LGSetSystemVolumeNativePlate(LGViewFromIvar(wrapper, "_captureOnlyMaterialView"), active);
+    [CATransaction commit];
+    LGSystemVolumeMotion *motion = objc_getAssociatedObject(wrapper, &LGSystemVolumeMotionKey);
+    if (!active) {
+        [motion.link invalidate];
+        motion.link = nil;
+        return;
+    }
+    LGSuppressSingleNativeMaterialFilter(track);
+    LGStopAppLibraryWallpaper(track);
+    [glass updateBackdropLuma:0.50 tintStrength:0.0];
+    glass.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    if (!motion) {
+        motion = [LGSystemVolumeMotion new];
+        motion.wrapper = wrapper;
+        objc_setAssociatedObject(wrapper, &LGSystemVolumeMotionKey, motion, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    motion.track = track;
+    motion.glass = glass;
+    [motion start];
+    // Prepare the folder core synchronously during native layout, before this
+    // expanded HUD frame is committed. Never reveal it later on a timer.
+    if (motion.usesHomeWallpaper && CGRectGetWidth(track.bounds) >= 30.0 && !motion.wallpaperCore) {
+        motion.wallpaperCore = LGRenderWallpaper(track, @"Volume wallpaper", LGHomeWallpaperScale(track),
+            ^CGImageRef(CGImageRef source, CGRect crop, CGFloat cropScale) {
+                return LGCreateBlurredWallpaperCore(source, crop, cropScale);
+            }, YES);
+    }
+    [glass setWallpaperCoreImage:motion.usesHomeWallpaper ? motion.wallpaperCore : nil];
+}
+
 %group LGElasticSliderHooks
 
 %hook SBElasticSliderMaterialWrapperView
@@ -4274,8 +4663,9 @@ static UIView *LGExpandedPlayerBackground(UIView *root, CGSize minimum, CGSize s
     if (LGMaterialIsInControlCenter(self)) {
         LGUpdateElasticSliderGlass(self);
     } else {
-        LGUpdateExpandedControlCenterGlass(self, nil, 0.0);
-        LGStyleSystemChrome(self, LGSliderMaterialBackground(self), 0.0, LGHostIdentifierControlCenter);
+        LGRemoveLiveBackdrop(objc_getAssociatedObject(self, &LGMaterialLayerKey));
+        LGRemoveMaterial(self);
+        LGUpdateSystemVolumeOverlay(self);
     }
 }
 
@@ -4521,8 +4911,9 @@ static BOOL LGInstallRequestedButtonHooks(void) {
 
 - (void)layoutSubviews {
     %orig;
-    if (LGMaterialIsInControlCenter(self)) return;
-    LGStyleSystemChrome(self, LGViewFromIvar(self, "_materialView"), 0.0, LGHostIdentifierControlCenter);
+    // Keep the system volume/ringer HUD entirely stock, including its outer plate.
+    LGRemoveLiveBackdrop(objc_getAssociatedObject(self, &LGMaterialLayerKey));
+    LGRemoveMaterial(self);
 }
 
 %end

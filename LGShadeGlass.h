@@ -7,6 +7,14 @@
 @interface LGShadeClip : NSObject
 @property (nonatomic, weak) CALayer *layer;
 @property (nonatomic, strong) CAShapeLayer *mask;
+@property (nonatomic) BOOL rounded;
+@property (nonatomic) BOOL originalClips;
+@property (nonatomic) CGFloat originalRadius;
+@property (nonatomic) CACornerMask originalCorners;
+@property (nonatomic) CGFloat appliedRadius;
+@property (nonatomic) CGRect maskedBounds;
+@property (nonatomic) CGFloat maskedHeight;
+@property (nonatomic) CGFloat maskedRadius;
 - (void)clipHeight:(CGFloat)height radius:(CGFloat)radius;
 - (void)restore;
 @end
@@ -16,10 +24,32 @@
     CALayer *layer = self.layer;
     // A native transition may install its own mask. Never replace that mask.
     if (!layer || (layer.mask && layer.mask != self.mask)) return;
-    if (!self.mask) self.mask = [CAShapeLayer layer];
     CGRect bounds = layer.bounds;
     height = MAX(0.0, MIN(height, CGRectGetHeight(bounds)));
     radius = MIN(radius, MIN(CGRectGetWidth(bounds), height) * 0.5);
+    if (fabs(height - CGRectGetHeight(bounds)) < 0.01) {
+        // Notification Center already clips to its bounds. Use the layer's
+        // native lower-corner clip, not an extra full-screen shape mask.
+        if (layer.mask == self.mask) layer.mask = nil;
+        if (!self.rounded) {
+            self.originalClips = layer.masksToBounds;
+            self.originalRadius = layer.cornerRadius;
+            self.originalCorners = layer.maskedCorners;
+            self.rounded = YES;
+        }
+        self.appliedRadius = radius;
+        layer.cornerRadius = radius;
+        layer.maskedCorners = kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner;
+        layer.masksToBounds = YES;
+        return;
+    }
+    if (self.rounded) [self restore];
+    if (!self.mask) self.mask = [CAShapeLayer layer];
+    if (layer.mask == self.mask && CGRectEqualToRect(self.maskedBounds, bounds) &&
+        self.maskedHeight == height && self.maskedRadius == radius) return;
+    self.maskedBounds = bounds;
+    self.maskedHeight = height;
+    self.maskedRadius = radius;
     self.mask.frame = bounds;
     // Put the top corners above the viewport; only the moving bottom is rounded.
     CGRect rect = CGRectMake(0.0, -radius, CGRectGetWidth(bounds), height + radius);
@@ -27,7 +57,17 @@
     layer.mask = self.mask;
 }
 - (void)restore {
-    if (self.mask && self.layer.mask == self.mask) self.layer.mask = nil;
+    CALayer *layer = self.layer;
+    if (self.mask && layer.mask == self.mask) layer.mask = nil;
+    if (self.rounded) {
+        if (layer.cornerRadius == self.appliedRadius &&
+            layer.maskedCorners == (kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner)) {
+            layer.cornerRadius = self.originalRadius;
+            layer.maskedCorners = self.originalCorners;
+            layer.masksToBounds = self.originalClips;
+        }
+        self.rounded = NO;
+    }
 }
 @end
 
@@ -247,17 +287,24 @@ static void LGUpdateControlCenterShade(UIViewController *controller, id transiti
     [state setControlCenterProgress:progress interactive:interactive];
 }
 
+static char LGShadeWindowStateKey;
 static void LGRefreshNotificationShade(UIView *view) {
     UIWindow *window = view.window;
-    UIView *background = LGShadeFindView(window, NSClassFromString(@"SBCoverSheetPanelBackgroundContainerView"), 8);
-    if (!background) return;
-    LGShadeTransitionState *state = objc_getAssociatedObject(background, &LGShadeStateKey);
-    if (!state) {
-        state = [LGShadeTransitionState new];
-        state.notifications = YES;
-        state.source = background;
-        objc_setAssociatedObject(background, &LGShadeStateKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (!window) return;
+    LGShadeTransitionState *state = objc_getAssociatedObject(window, &LGShadeWindowStateKey);
+    if (!state || state.source.window != window) {
+        UIView *background = LGShadeFindView(window, NSClassFromString(@"SBCoverSheetPanelBackgroundContainerView"), 8);
+        if (!background) return;
+        state = objc_getAssociatedObject(background, &LGShadeStateKey);
+        if (!state) {
+            state = [LGShadeTransitionState new];
+            state.notifications = YES;
+            state.source = background;
+            objc_setAssociatedObject(background, &LGShadeStateKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        objc_setAssociatedObject(window, &LGShadeWindowStateKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    [state bindContent:LGShadeFindView(window, NSClassFromString(@"CSCoverSheetView"), 12)];
+    if (!state.content || state.content.window != window)
+        [state bindContent:LGShadeFindView(window, NSClassFromString(@"CSCoverSheetView"), 12)];
     [state start];
 }
