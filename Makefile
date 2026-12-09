@@ -12,5 +12,5 @@ LiquidGlass16_FRAMEWORKS = UIKit QuartzCore CoreImage CoreMotion
 
 include $(THEOS_MAKE_PATH)/tweak.mk
 
-SUBPROJECTS += Preferences LiveRenderer
+SUBPROJECTS += Preferences LiveRenderer Spotlight
 include $(THEOS_MAKE_PATH)/aggregate.mk

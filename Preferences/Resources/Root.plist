@@ -3,62 +3,158 @@
 <plist version="1.0">
 <dict>
 	<key>title</key>
-	<string>LiquidGlass16</string>
+	<string>Liquid Glass</string>
 	<key>items</key>
 	<array>
 		<dict>
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>label</key>
-			<string>Предпросмотр</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSButtonCell</string>
-			<key>label</key>
 			<string>Материал</string>
-			<key>action</key>
-			<string>openMaterial</string>
+			<key>footerText</key>
+			<string>Слева — стоковое оформление. Справа — наше стекло. Между ними — плавное сочетание обоих материалов.</string>
 		</dict>
 		<dict>
 			<key>cell</key>
-			<string>PSButtonCell</string>
+			<string>PSSliderCell</string>
 			<key>label</key>
-			<string>Часы</string>
-			<key>action</key>
-			<string>openClock</string>
+			<string>Стекло</string>
+			<key>key</key>
+			<string>GlassLevel</string>
+			<key>default</key>
+			<integer>100</integer>
+			<key>get</key>
+			<string>readPreferenceValue:</string>
+			<key>set</key>
+			<string>setPreferenceValue:specifier:</string>
+			<key>min</key>
+			<integer>0</integer>
+			<key>max</key>
+			<integer>100</integer>
+			<key>showValue</key>
+			<true/>
+			<key>isContinuous</key>
+			<true/>
+			<key>isSegmented</key>
+			<false/>
 		</dict>
 		<dict>
 			<key>cell</key>
-			<string>PSButtonCell</string>
+			<string>PSGroupCell</string>
 			<key>label</key>
-			<string>Библиотека</string>
-			<key>action</key>
-			<string>openLibrary</string>
+			<string>Тонировка</string>
+			<key>footerText</key>
+			<string>Более плотная тонировка повышает контраст содержимого на стекле.</string>
 		</dict>
 		<dict>
 			<key>cell</key>
-			<string>PSButtonCell</string>
+			<string>PSSliderCell</string>
 			<key>label</key>
-			<string>Кнопки</string>
-			<key>action</key>
-			<string>openButtons</string>
+			<string>Тонировка</string>
+			<key>key</key>
+			<string>GlassTint</string>
+			<key>default</key>
+			<integer>35</integer>
+			<key>get</key>
+			<string>readPreferenceValue:</string>
+			<key>set</key>
+			<string>setPreferenceValue:specifier:</string>
+			<key>min</key>
+			<integer>0</integer>
+			<key>max</key>
+			<integer>100</integer>
+			<key>showValue</key>
+			<true/>
+			<key>isContinuous</key>
+			<true/>
+			<key>isSegmented</key>
+			<false/>
 		</dict>
 		<dict>
 			<key>cell</key>
-			<string>PSButtonCell</string>
+			<string>PSGroupCell</string>
 			<key>label</key>
-			<string>Алерты</string>
-			<key>action</key>
-			<string>openAlerts</string>
+			<string>Элементы интерфейса</string>
+			<key>footerText</key>
+			<string>Изменения применяются автоматически. Остальные стеклянные элементы используют общую интенсивность.</string>
 		</dict>
 		<dict>
 			<key>cell</key>
-			<string>PSButtonCell</string>
+			<string>PSSwitchCell</string>
 			<key>label</key>
-			<string>Панели навигации</string>
-			<key>action</key>
-			<string>openNavigation</string>
+			<string>Часы на экране блокировки</string>
+			<key>key</key>
+			<string>ClockGlassEnabled</string>
+			<key>default</key>
+			<true/>
+			<key>get</key>
+			<string>readPreferenceValue:</string>
+			<key>set</key>
+			<string>setPreferenceValue:specifier:</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>label</key>
+			<string>Фонарик и камера</string>
+			<key>key</key>
+			<string>QuickActionsGlassEnabled</string>
+			<key>default</key>
+			<true/>
+			<key>get</key>
+			<string>readPreferenceValue:</string>
+			<key>set</key>
+			<string>setPreferenceValue:specifier:</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>label</key>
+			<string>Категории библиотеки</string>
+			<key>key</key>
+			<string>LibraryCategoriesGlassEnabled</string>
+			<key>default</key>
+			<true/>
+			<key>get</key>
+			<string>readPreferenceValue:</string>
+			<key>set</key>
+			<string>setPreferenceValue:specifier:</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>label</key>
+			<string>Поиск в библиотеке</string>
+			<key>key</key>
+			<string>LibrarySearchGlassEnabled</string>
+			<key>default</key>
+			<true/>
+			<key>get</key>
+			<string>readPreferenceValue:</string>
+			<key>set</key>
+			<string>setPreferenceValue:specifier:</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>label</key>
+			<string>Системные предупреждения</string>
+			<key>key</key>
+			<string>AlertsGlassEnabled</string>
+			<key>default</key>
+			<true/>
+			<key>get</key>
+			<string>readPreferenceValue:</string>
+			<key>set</key>
+			<string>setPreferenceValue:specifier:</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string></string>
+			<key>footerText</key>
+			<string>LiquidGlass16 · RAtnik00</string>
 		</dict>
 	</array>
 </dict>

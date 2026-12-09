@@ -36,7 +36,6 @@ static char DockRimKey;
 static char DockBaseGlassViewKey;
 static char DockTouchObserverKey;
 static char DockAdaptiveSampleKey;
-static const NSTimeInterval LGDockTintSampleDelay = 0.25;
 static const NSTimeInterval LGDockTintRetryInterval = 2.0;
 static const CGFloat LGDockTintNeutralSample = 0.50;
 static const CGFloat LGDockFallbackCornerRatio = 0.32;
@@ -537,12 +536,13 @@ static void LGLogDockRenderState(UIView *dock, UIView *background, CGFloat level
 @property (nonatomic, weak) UIWindow *window;
 @property (nonatomic, weak) UIView *background;
 @property (nonatomic) CGRect rect;
+@property (nonatomic) CGSize backgroundSize;
 @property (nonatomic, strong) NSNumber *luma;
 @property (nonatomic, strong) UIImage *wallpaperCore;
 @property (nonatomic) BOOL usesWallpaperCore;
 @property (nonatomic) BOOL wallpaperCoreShown;
 @property (nonatomic) CFTimeInterval retryAt;
-@property (nonatomic) BOOL pending;
+@property (nonatomic) BOOL needsRefresh;
 @end
 
 @implementation LGDockAdaptiveSample
@@ -594,58 +594,42 @@ static void LGShowDockWallpaperCore(LGDockAdaptiveSample *sample, LGGlassView *g
     if (show) os_log(OS_LOG_DEFAULT, "[LiquidGlass16] Dock wallpaper core applied");
 }
 
-static void LGUpdateDockAdaptiveTint(UIView *dock, UIView *background, LGGlassView *glass, BOOL live) {
+static void LGUpdateDockAdaptiveTint(UIView *dock, UIView *background, LGGlassView *glass, __unused BOOL live) {
     UIWindow *window = background.window;
-    if (!window) {
-        return;
-    }
+    if (!window) return;
     CGRect rect = CGRectIntegral([background convertRect:background.bounds toView:window]);
     LGDockAdaptiveSample *sample = objc_getAssociatedObject(dock, &DockAdaptiveSampleKey);
-    if (sample.background != background || sample.window != window || !CGRectEqualToRect(sample.rect, rect)) {
-        [glass setWallpaperCoreImage:nil];
+    if (!sample) {
         sample = [LGDockAdaptiveSample new];
-        sample.background = background;
-        sample.window = window;
-        sample.rect = rect;
+        sample.needsRefresh = YES;
         objc_setAssociatedObject(dock, &DockAdaptiveSampleKey, sample, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    sample.usesWallpaperCore = live;
-    LGShowDockWallpaperCore(sample, glass);
-    [glass updateBackdropLuma:sample.luma ? sample.luma.doubleValue : LGDockTintNeutralSample
-                 tintStrength:LGGlassTintAmount];
-    if ((sample.luma && (!live || sample.wallpaperCore)) ||
-        sample.pending || CACurrentMediaTime() < sample.retryAt) {
-        return;
+    if (sample.background != background || !CGSizeEqualToSize(sample.backgroundSize, background.bounds.size)) {
+        // Keep a finished core through reparenting and the unlock zoom. Do not
+        // flash an empty center merely because its screen-space origin changed.
+        sample.needsRefresh = YES;
+        sample.retryAt = 0.0;
     }
-    sample.pending = YES;
-    __weak UIView *weakDock = dock;
-    __weak LGGlassView *weakGlass = glass;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, LGDockTintSampleDelay * NSEC_PER_SEC),
-                   dispatch_get_main_queue(), ^{
-        UIView *owner = weakDock;
-        LGGlassView *material = weakGlass;
-        UIView *target = sample.background;
-        sample.pending = NO;
-        if (!owner || objc_getAssociatedObject(owner, &DockAdaptiveSampleKey) != sample ||
-            !target.window || target.window != sample.window || material.window != target.window) {
-            return;
-        }
-        if (LGCurrentGlassLevel <= 0.0 || UIAccessibilityIsReduceTransparencyEnabled()) {
-            return;
-        }
+    sample.background = background;
+    sample.window = window;
+    sample.rect = rect;
+    sample.backgroundSize = background.bounds.size;
+    sample.usesWallpaperCore = YES;
+    BOOL needsSample = sample.needsRefresh || !sample.luma || !sample.wallpaperCore;
+    if (needsSample && CACurrentMediaTime() >= sample.retryAt && CGRectIntersectsRect(rect, window.bounds)) {
+        UIImage *core = nil;
+        NSNumber *luma = LGSampleDockBackdropLuma(background, &core);
         sample.retryAt = CACurrentMediaTime() + LGDockTintRetryInterval;
-        if (!LGHomeScreenIsVisible(target)) {
-            return;
+        if (luma) sample.luma = luma;
+        if (core) {
+            sample.wallpaperCore = core;
+            sample.wallpaperCoreShown = NO;
         }
-        UIImage *wallpaperCore = nil;
-        NSNumber *luma = LGSampleDockBackdropLuma(target, sample.usesWallpaperCore ? &wallpaperCore : nullptr);
-        if (wallpaperCore && !sample.wallpaperCore) sample.wallpaperCore = wallpaperCore;
-        LGShowDockWallpaperCore(sample, material);
-        if (luma) {
-            sample.luma = luma;
-            [material updateBackdropLuma:sample.luma.doubleValue tintStrength:LGGlassTintAmount];
-        }
-    });
+        sample.needsRefresh = !luma || !core;
+    }
+    // Apply core and tint together in the native layout pass, not 250ms later.
+    LGShowDockWallpaperCore(sample, glass);
+    [glass updateBackdropLuma:sample.luma ? sample.luma.doubleValue : LGDockTintNeutralSample tintStrength:LGGlassTintAmount];
 }
 
 // This recognizer only observes touches; it never recognizes a gesture.
@@ -838,48 +822,44 @@ static void LGUpdateDockMotionLighting(LGGlassView *glass) {
 
 @interface LGDockNativeBackdrop : NSObject
 @property (nonatomic, weak) CALayer *layer;
-@property (nonatomic) float originalOpacity;
-@property (nonatomic) float appliedOpacity;
+@property (nonatomic, strong) CALayer *originalMask;
+@property (nonatomic, strong) CALayer *clearMask;
 @end
 
 @implementation LGDockNativeBackdrop
 @end
 
 static char LGDockNativeBackdropKey;
-static const CGFloat LGDockNativeBackdropReduction = 0.25;
-
-static void LGSetDockBackdropOpacity(CALayer *layer, float opacity) {
-    if (layer.opacity == opacity) return;
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    layer.opacity = opacity;
-    [CATransaction commit];
-}
 
 static void LGRestoreDockBackdrop(UIView *dock) {
     LGDockNativeBackdrop *state = objc_getAssociatedObject(dock, &LGDockNativeBackdropKey);
     if (!state) return;
-    CALayer *layer = state.layer;
-    if (layer && layer.opacity == state.appliedOpacity) {
-        LGSetDockBackdropOpacity(layer, state.originalOpacity);
+    if (state.layer.mask == state.clearMask) {
+        state.clearMask.mask = nil;
+        state.layer.mask = state.originalMask;
     }
     objc_setAssociatedObject(dock, &LGDockNativeBackdropKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
-static void LGReduceDockBackdrop(UIView *dock, CALayer *layer, CGFloat level) {
+static void LGHideNativeDockBackdrop(UIView *dock, CALayer *layer, CGFloat level) {
     LGDockNativeBackdrop *state = objc_getAssociatedObject(dock, &LGDockNativeBackdropKey);
-    if (!state || state.layer != layer) {
+    if (state && state.layer != layer) {
         LGRestoreDockBackdrop(dock);
+        state = nil;
+    }
+    if (!state) {
         state = [LGDockNativeBackdrop new];
         state.layer = layer;
-        state.originalOpacity = layer.opacity;
+        state.clearMask = [CALayer layer];
         objc_setAssociatedObject(dock, &LGDockNativeBackdropKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    } else if (layer.opacity != state.appliedOpacity) {
-        state.originalOpacity = layer.opacity;
     }
-
-    state.appliedOpacity = state.originalOpacity * (1.0 - LGDockNativeBackdropReduction * level);
-    LGSetDockBackdropOpacity(layer, state.appliedOpacity);
+    if (layer.mask != state.clearMask) state.originalMask = layer.mask;
+    // Crossfade the native plate without racing UIKit's view alpha during unlock.
+    state.clearMask.frame = layer.bounds;
+    state.clearMask.backgroundColor = UIColor.whiteColor.CGColor;
+    state.clearMask.opacity = 1.0 - level;
+    state.clearMask.mask = state.originalMask;
+    layer.mask = state.clearMask;
 }
 
 %hook SBDockView
@@ -918,6 +898,8 @@ static void LGReduceDockBackdrop(UIView *dock, CALayer *layer, CGFloat level) {
     if (level > 0.0 && !UIAccessibilityIsReduceTransparencyEnabled()) {
         if (!glass) {
             glass = [[LGGlassView alloc] initWithFrame:CGRectZero];
+            glass.suppressWallpaperRevealAnimation = YES;
+            glass.suppressAdaptiveTintAnimation = YES;
             glass.wallpaperCoreFeatherWidth = LGDockWallpaperFeatherWidth;
             objc_setAssociatedObject(self, &DockBaseGlassViewKey, glass, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
@@ -942,11 +924,19 @@ static void LGReduceDockBackdrop(UIView *dock, CALayer *layer, CGFloat level) {
         BOOL live = LGUpdateLiveBackdrop(overlay.superlayer, overlay, glass.traitCollection,
                                          LGHostIdentifierDock, overlay.superlayer.cornerRadius,
                                          kCACornerCurveContinuous, 1.0);
-        [glass setLiveRefractionActive:live];
-        // Avoid stacking fallback blur over the native Dock during renderer startup.
-        glass.hidden = !live && LGLiveRendererVersion < LGRendererDockAndFoldersVersion;
-        if (live && self.window && background != self) {
-            LGReduceDockBackdrop(self, background.layer, level);
+        // Keep the optical surface visible from the first frame; renderer
+        // readiness adds only refraction, never a second material underneath.
+        [glass setLiveRefractionActive:YES];
+        glass.hidden = NO;
+        if (self.window && background != self) {
+            // Some native material recipes draw a rectangular capture outside
+            // their visual corner filter. Clip that plate to the same outline.
+            background.layer.cornerRadius = radius;
+            background.layer.cornerCurve = kCACornerCurveContinuous;
+            background.layer.masksToBounds = YES;
+            // Use one glass surface from the first frame; do not expose the
+            // native flat material while the live renderer is warming up.
+            LGHideNativeDockBackdrop(self, background.layer, level);
         } else {
             LGRestoreDockBackdrop(self);
         }
@@ -969,31 +959,9 @@ static void LGReduceDockBackdrop(UIView *dock, CALayer *layer, CGFloat level) {
     [glass setWallpaperCoreImage:nil];
     objc_setAssociatedObject(self, &DockAdaptiveSampleKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [glass removeFromSuperview];
-    if (level > 0.0) {
-        [objc_getAssociatedObject(background, &DockSolidLayerKey) removeFromSuperlayer];
-        [objc_getAssociatedObject(background, &DockRimKey) removeFromSuperlayer];
-        return;
-    }
-
-    // Keep the existing level-zero solid mode independent of the glass material.
-    LGGlassEdge *rim = objc_getAssociatedObject(background, &DockRimKey);
-    if (!rim) {
-        rim = [LGGlassEdge layer];
-        objc_setAssociatedObject(background, &DockRimKey, rim, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    if (rim.superlayer != background.layer) {
-        [background.layer addSublayer:rim];
-    }
-    rim.cornerRadius = radius;
-    rim.cornerCurve = kCACornerCurveContinuous;
-    [rim updateForBounds:background.bounds radius:radius cornerCurve:kCACornerCurveContinuous level:0.0];
-    [rim setMaterialTint:nil];
-    LGUpdateDockFill(background, rim, level);
-    [CATransaction commit];
-    LGLogDockRenderState(self, background, level, @"solid");
-    LGShowDockGlass(background, rim, level);
+    // At zero, leave the original Dock material rather than painting a solid substitute.
+    [objc_getAssociatedObject(background, &DockSolidLayerKey) removeFromSuperlayer];
+    [objc_getAssociatedObject(background, &DockRimKey) removeFromSuperlayer];
 }
 
 - (void)didMoveToWindow {
@@ -1007,7 +975,12 @@ static void LGReduceDockBackdrop(UIView *dock, CALayer *layer, CGFloat level) {
             LGStopDockMotionLighting();
         }
     }
-    objc_setAssociatedObject(self, &DockAdaptiveSampleKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    LGDockAdaptiveSample *sample = objc_getAssociatedObject(self, &DockAdaptiveSampleKey);
+    sample.wallpaperCoreShown = NO;
+    if (!sample.wallpaperCore || !sample.luma) {
+        sample.needsRefresh = YES;
+        sample.retryAt = 0.0;
+    }
     [self setNeedsLayout];
 }
 
@@ -1757,12 +1730,12 @@ static LGFolderGlass *LGCreateFolderGlass(UIView *background, LGFolderSurface su
 
 static UIColor *LGFolderFill(LGFolderSurface surface, CGFloat level) {
     const CGFloat minimumOpacity[] = {0.05, 0.02, 0.24};
-    CGFloat opacity = 1.0 - level + minimumOpacity[surface] * level;
+    CGFloat opacity = minimumOpacity[surface] * level;
     return [UIColor colorWithRed:0.31 green:0.35 blue:0.42 alpha:opacity];
 }
 
 static void LGApplyFolderGlass(UIView *owner, UIView *background, CGFloat radius, LGFolderSurface surface) {
-    if (!background.window || background.hidden || CGRectIsEmpty(background.bounds)) {
+    if (LGCurrentGlassLevel <= 0.0 || !background.window || background.hidden || CGRectIsEmpty(background.bounds)) {
         LGRemoveFolderGlass(background);
         return;
     }
@@ -2066,6 +2039,7 @@ static BOOL LGApplySharedFolderMaterial(UIView *panel, CGFloat radius, CGFloat l
         ? [panel convertRect:panel.bounds toView:previewContainer] : panel.bounds;
     if (!preview || material.superview != previewContainer || !previewContainer) material.alpha = level;
     [material updateCornerRadius:radius];
+    [material updateBackdropLuma:0.50 tintStrength:LGGlassTintAmount];
     [material layoutIfNeeded];
 
     CALayer *overlay = material.opticalOverlayAnchor;
@@ -2845,10 +2819,10 @@ static void LGReduceAppLibraryCardFill(UIView *card) {
     }
 
     UIColor *applied = objc_getAssociatedObject(card, &LGAppLibraryAppliedFillKey);
-    if (applied && CGColorEqualToColor(fill, applied.CGColor)) return;
-
-    UIColor *original = [UIColor colorWithCGColor:fill];
-    applied = [original colorWithAlphaComponent:CGColorGetAlpha(fill) * LGAppLibraryNativeFillOpacity];
+    UIColor *original = objc_getAssociatedObject(card, &LGAppLibraryOriginalFillKey);
+    if (!applied || !CGColorEqualToColor(fill, applied.CGColor)) original = [UIColor colorWithCGColor:fill];
+    CGFloat multiplier = 1.0 - (1.0 - LGAppLibraryNativeFillOpacity) * LGCurrentGlassLevel;
+    applied = [original colorWithAlphaComponent:CGColorGetAlpha(original.CGColor) * multiplier];
     objc_setAssociatedObject(card, &LGAppLibraryOriginalFillKey, original, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(card, &LGAppLibraryAppliedFillKey, applied, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     LGSetAppLibraryCardFill(layer, applied.CGColor);
@@ -3047,7 +3021,7 @@ static CFTimeInterval LGFirstControlCenterLayoutTime;
         }
         if (controlCenter) {
             // White app backdrops need a darker glass tint to keep white glyphs visible.
-            [material updateBackdropLuma:homeVisible ? 0.50 : 1.0 tintStrength:1.0];
+            // Shared material applies the same user-controlled density in both contexts.
         }
         if (controlCenter && !homeVisible) {
             // Over an app, use the live backdrop instead of mixing in Home Screen colors.
@@ -3711,6 +3685,7 @@ static void LGScheduleControlCenterMaterialRefresh(UIView *material) {
     if (becameVisible) LGScheduleControlCenterMaterialRefresh(self);
 }
 
+
 %end
 
 %hook CCUIContentModuleContentContainerView
@@ -3913,7 +3888,8 @@ static char LGControlCenterSliderPlateDiagnosticKey;
 
 static void LGUpdateExpandedControlCenterGlass(UIView *owner, UIView *background, CGFloat radius, BOOL replaceNativeFilter = NO, BOOL sliderTrack = NO, BOOL controlCenterOnly = YES) {
     UIView *previous = objc_getAssociatedObject(owner, &LGExpandedControlCenterGlassKey);
-    BOOL eligible = owner.window && (!controlCenterOnly || LGMaterialIsInControlCenter(owner)) &&
+    BOOL eligible = LGCurrentGlassLevel > 0.0 && !UIAccessibilityIsReduceTransparencyEnabled() &&
+        owner.window && (!controlCenterOnly || LGMaterialIsInControlCenter(owner)) &&
         [background isDescendantOfView:owner] && !CGRectIsEmpty(background.bounds);
     if (previous && (!eligible || previous != background)) {
         objc_setAssociatedObject(previous, &LGControlCenterSliderTrackKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -4042,15 +4018,21 @@ static void LGUpdateNotificationGlass(UIView *owner, UIView *background, CGFloat
     LGStopAppLibraryWallpaper(background);
     [glass updateRimIntensity:LGFolderRimIntensity];
     [glass updateBackdropLuma:0.50 tintStrength:LGGlassTintAmount];
+    BOOL cover = LGMaterialIsOnCoverSheet(owner);
     // The verified native notification background has three filters. Keep its
     // blur at the same reduced strength as a folder, outside the sibling lens.
     LGFolderGlass *state = objc_getAssociatedObject(background, &FolderGlassKey);
     if (state) {
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
-        state.nativeBlurLayer = background.layer;
-        state.nativeBlurOpacity = background.layer.opacity;
-        state.appliedBlurOpacity = state.nativeBlurOpacity * (1.0 - LGFolderNativeBlurReduction * LGCurrentGlassLevel);
+        if (state.nativeBlurLayer != background.layer) {
+            LGRestoreFolderBlur(state);
+            state.nativeBlurLayer = background.layer;
+            state.nativeBlurOpacity = background.layer.opacity;
+        } else if (background.layer.opacity != state.appliedBlurOpacity) {
+            state.nativeBlurOpacity = background.layer.opacity;
+        }
+        state.appliedBlurOpacity = state.nativeBlurOpacity * (cover ? (1.0 - LGFolderNativeBlurReduction * LGCurrentGlassLevel) : 1.0);
         background.layer.opacity = state.appliedBlurOpacity;
         [CATransaction commit];
     }
@@ -4066,11 +4048,25 @@ static void LGUpdateNotificationGlass(UIView *owner, UIView *background, CGFloat
     cache.tint = LGGlassTintAmount;
     cache.rendererVersion = LGLiveRendererVersion;
     cache.style = owner.traitCollection.userInterfaceStyle;
-    BOOL cover = LGMaterialIsOnCoverSheet(owner);
+    CALayer *liveBackdrop = objc_getAssociatedObject(glass.opticalOverlayAnchor.superlayer, &LGBackdropLayerKey);
     if (!cover) {
+        // A full-center lens reintroduces sharp app text over the native blur.
+        // Refract only the border; the center retains the system's frosted plate.
+        CGRect bounds = liveBackdrop.bounds;
+        CGFloat inset = MIN(4.0, MIN(CGRectGetWidth(bounds), CGRectGetHeight(bounds)) * 0.15);
+        if (liveBackdrop && inset > 0.0) {
+            UIBezierPath *path = [UIBezierPath bezierPathWithRoundedRect:bounds cornerRadius:radius];
+            [path appendPath:[UIBezierPath bezierPathWithRoundedRect:CGRectInset(bounds, inset, inset) cornerRadius:MAX(0.0, radius - inset)]];
+            CAShapeLayer *border = [CAShapeLayer layer];
+            border.frame = bounds;
+            border.path = path.CGPath;
+            border.fillRule = kCAFillRuleEvenOdd;
+            liveBackdrop.mask = border;
+        }
         [glass setWallpaperCoreImage:nil];
         return;
     }
+    liveBackdrop.mask = nil;
     LGNotificationWallpaper *wallpaper = objc_getAssociatedObject(background, &LGNotificationWallpaperKey);
     if (!wallpaper) {
         wallpaper = [LGNotificationWallpaper new];
@@ -4151,6 +4147,54 @@ static char LGNotificationFocusHeaderPlateKey;
 }
 %end
 
+static char LGHomeSearchGlassKey;
+
+@interface SBHSearchPillView : UIView @end
+
+%hook SBHSearchPillView
+- (void)layoutSubviews {
+    %orig;
+    LGGlassView *glass = objc_getAssociatedObject(self, &LGHomeSearchGlassKey);
+    if (!self.window || CGRectIsEmpty(self.bounds) || LGCurrentGlassLevel <= 0.0 || UIAccessibilityIsReduceTransparencyEnabled()) {
+        [glass removeFromSuperview];
+        objc_setAssociatedObject(self, &LGHomeSearchGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return;
+    }
+    [LGGlassViews addObject:self];
+    if (!glass) {
+        glass = [[LGGlassView alloc] initWithFrame:self.bounds];
+        glass.suppressWallpaperRevealAnimation = YES;
+        glass.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        glass.layer.shadowOpacity = 0.0;
+        [glass updateRimIntensity:LGFolderRimIntensity];
+        objc_setAssociatedObject(self, &LGHomeSearchGlassKey, glass, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    // Both the original and the native transition copy use this same surface.
+    // UIKit fades their content containers, so the lens follows each label
+    // exactly and the transition never swaps glass for the stock material.
+    UIView *content = LGViewFromIvar(self, "_contentContainerView");
+    if (!content) return;
+    if (glass.superview != content) [content insertSubview:glass atIndex:0];
+    glass.frame = content.bounds;
+    glass.alpha = LGCurrentGlassLevel;
+    [glass updateCornerRadius:MIN(CGRectGetWidth(self.bounds), CGRectGetHeight(self.bounds)) * 0.5];
+    [glass layoutIfNeeded];
+    CALayer *host = glass.opticalOverlayAnchor.superlayer;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    LGUpdateLiveBackdrop(host, glass.opticalOverlayAnchor, self.traitCollection,
+        LGHostIdentifierOpenFolder, host.cornerRadius, kCACornerCurveContinuous, 1.0);
+    [glass setLiveRefractionActive:YES];
+    glass.hidden = NO;
+    [glass updateBackdropLuma:0.50 tintStrength:LGGlassTintAmount];
+    [CATransaction commit];
+}
+- (void)didMoveToWindow {
+    %orig;
+    [self setNeedsLayout];
+}
+%end
+
 static void LGUpdateLockScreenQuickActionGlass(UIView *button) {
     // The hit target is 86pt, but the native circular plate is only 50pt.
     // Keep the original effect and highlight underneath for selected-state color.
@@ -4169,7 +4213,7 @@ static void LGUpdateLockScreenQuickActionGlass(UIView *button) {
         // Read the Lock Screen directly instead of overlaying Home Screen wallpaper.
         LGStopAppLibraryWallpaper(background);
         [glass setWallpaperCoreImage:nil];
-        [glass updateBackdropLuma:0.50 tintStrength:0.0];
+        [glass updateBackdropLuma:0.50 tintStrength:LGGlassTintAmount];
         // Remove the native dark plate entirely in the idle state. Retain the
         // selected white plate faintly so the active flashlight remains distinct.
         BOOL selected = [button respondsToSelector:@selector(isSelected)] && [(UIControl *)button isSelected];
@@ -4633,7 +4677,7 @@ static void LGUpdateSystemVolumeOverlay(UIView *wrapper) {
     }
     LGSuppressSingleNativeMaterialFilter(track);
     LGStopAppLibraryWallpaper(track);
-    [glass updateBackdropLuma:0.50 tintStrength:0.0];
+    [glass updateBackdropLuma:0.50 tintStrength:LGGlassTintAmount];
     glass.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     if (!motion) {
         motion = [LGSystemVolumeMotion new];
@@ -5163,7 +5207,8 @@ static void LGReadLiveRendererStatus(int token) {
             LGInstallControlCenterSliderHooks();
             for (UIView *view in LGGlassViews.allObjects) {
                 if ([view isKindOfClass:dockClass] && view.window == notification.object) {
-                    objc_setAssociatedObject(view, &DockAdaptiveSampleKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    // Becoming key does not mean the wallpaper changed. Keep
+                    // the ready core instead of replacing it after each unlock.
                     [view setNeedsLayout];
                 }
             }
