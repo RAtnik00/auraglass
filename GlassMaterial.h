@@ -140,7 +140,7 @@ static void LGRemoveMaterial(UIView *owner) {
 
 static void LGApplyMaterial(UIView *owner, UIView *background, CGFloat radius, CGFloat level,
                             BOOL outlineOnly = NO, BOOL aboveNativeFill = NO) {
-    if (!background || !owner.window || owner.hidden || background.hidden || CGRectIsEmpty(background.bounds) ||
+    if (level <= 0.0 || !background || !owner.window || owner.hidden || background.hidden || CGRectIsEmpty(background.bounds) ||
         (background != owner && ![background isDescendantOfView:owner])) {
         LGRemoveMaterial(owner);
         return;
@@ -169,16 +169,15 @@ static void LGApplyMaterial(UIView *owner, UIView *background, CGFloat radius, C
     surface.cornerRadius = MIN(radius, MIN(CGRectGetWidth(host.bounds), CGRectGetHeight(host.bounds)) * 0.5);
     surface.cornerCurve = kCACornerCurveContinuous;
     surface.zPosition = outlineOnly || aboveNativeFill ? 1.0 : 0.0;
-    UIColor *solid = [UIColor.systemBackgroundColor resolvedColorWithTraitCollection:owner.traitCollection];
-    surface.backgroundColor = outlineOnly ? nil : [solid colorWithAlphaComponent:0.44 * (1.0 - level)].CGColor;
-    surface.borderWidth = outlineOnly ? 0.0 : (radius > 0.0 ? 0.65 : 0.5);
+    surface.backgroundColor = nil;
+    surface.borderWidth = outlineOnly ? 0.0 : (radius > 0.0 ? 0.65 : 0.5) * level;
 
     CALayer *refraction = surface.sublayers.firstObject;
     refraction.frame = surface.bounds;
     refraction.opacity = 0.72 * level;
 
     LGGlassEdge *edge = (LGGlassEdge *)surface.sublayers.lastObject;
-    CGFloat edgeLevel = outlineOnly ? 0.78 * level : (radius > 0.0 ? 1.0 : 0.45) * (0.25 + 0.75 * level);
+    CGFloat edgeLevel = outlineOnly ? 0.78 * level : (radius > 0.0 ? 1.0 : 0.45) * level;
     [edge updateForBounds:surface.bounds radius:surface.cornerRadius cornerCurve:surface.cornerCurve level:edgeLevel];
     [edge setMaterialTint:outlineOnly ? nil : LGGlassTintColor(owner, level)];
     [CATransaction commit];
