@@ -305,7 +305,7 @@ static id LGConfiguredFilter(Class<LGMaterialFilterFactory> factory, NSString *t
     }
 
     CABasicAnimation *transition = nil;
-    if (!UIAccessibilityIsReduceMotionEnabled() && self.window && previous) {
+    if (!self.suppressAdaptiveTintAnimation && !UIAccessibilityIsReduceMotionEnabled() && self.window && previous) {
         CGColorRef visible = self.adaptiveTint.presentationLayer.backgroundColor;
         transition = [CABasicAnimation animationWithKeyPath:@"backgroundColor"];
         transition.fromValue = (__bridge id)(visible ?: previous);
