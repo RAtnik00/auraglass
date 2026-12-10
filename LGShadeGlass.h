@@ -165,6 +165,9 @@
     [self start];
 }
 - (void)renderProgress:(CGFloat)progress {
+    LGMaterialSection section = self.notifications ? LGMaterialSectionNotifications : LGMaterialSectionControlCenter;
+    const CGFloat LGCurrentGlassLevel = LGMaterialLevelForSection(section);
+    const CGFloat LGGlassTintAmount = LGMaterialTintForSection(section);
     UIView *source = self.source;
     CGFloat width = CGRectGetWidth(source.bounds);
     CGFloat height = CGRectGetHeight(source.bounds);
@@ -214,7 +217,7 @@
         progress = self.displayProgress;
     }
     BOOL active = visible && progress > 0.0005 && progress < 0.9995 &&
-        LGCurrentGlassLevel > 0.0 && !UIAccessibilityIsReduceTransparencyEnabled();
+        LGMaterialLevelForSection(self.notifications ? LGMaterialSectionNotifications : LGMaterialSectionControlCenter) > 0.0 && !UIAccessibilityIsReduceTransparencyEnabled();
     [UIView performWithoutAnimation:^{
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
