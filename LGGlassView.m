@@ -302,7 +302,7 @@ static id LGConfiguredFilter(Class<LGMaterialFilterFactory> factory, NSString *t
     // respond to the user's tint slider. Keep adaptive brightness underneath.
     CGFloat tint = fmax(0.0, fmin(strength, 1.0));
     CGFloat density = 0.45 * tint * tint;
-    CGFloat materialWhite = self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark ? 0.08 : 0.96;
+    CGFloat materialWhite = 0.96;
     CGFloat combinedOpacity = density + opacity * (1.0 - density);
     CGFloat white = combinedOpacity > 0.0
         ? (materialWhite * density + (lighten ? 1.0 : 0.0) * opacity * (1.0 - density)) / combinedOpacity

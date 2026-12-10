@@ -2,7 +2,7 @@
 
 ![Aura Glass](distribution/aura-glass/icon.png)
 
-**Version 0.1.0** · RAtnik00
+**Version 0.1.1~beta1** · RAtnik00
 
 Customizable glass materials for SpringBoard and Spotlight on rootless iOS 16. Aura Glass styles the Dock, folders, notifications, Control Center, the volume HUD, Lock Screen controls, and Search.
 
@@ -25,7 +25,7 @@ make test
 ./tests/run.sh --sanitize
 make clean
 make FINALPACKAGE=1 package
-python3 tests/package_manifest_test.py packages/io.github.ratnik00.auraglass_0.1.0_iphoneos-arm64.deb --release
+python3 tests/package_manifest_test.py packages/io.github.ratnik00.auraglass_0.1.1~beta1_iphoneos-arm64.deb --release
 ```
 
 The tests cover material settings, shade geometry, reset handling, renderer status, refraction, ARM64 decoding, and preference migration. The package check verifies the payload, process filters, architecture slices, and license.

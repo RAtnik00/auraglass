@@ -50,7 +50,10 @@ required.add(root + "PreferenceLoader/Preferences/AuraGlass.plist")
 filters = {"AuraGlass": "com.apple.springboard", "AuraGlassSpotlight": "com.apple.Spotlight", "AuraGlassRenderer": "com.apple.backboardd"}
 for name, process in filters.items():
     required.update({dynamic + name + ".dylib", dynamic + name + ".plist"})
-    assert plistlib.loads(data[dynamic + name + ".plist"])["Filter"]["Bundles"] == [process]
+    filter_data = data[dynamic + name + ".plist"]
+    if not args.release:
+        filter_data = subprocess.check_output(["plutil", "-convert", "xml1", "-o", "-", "-"], input=filter_data)
+    assert plistlib.loads(filter_data)["Filter"]["Bundles"] == [process]
 doc = "var/jb/usr/share/doc/io.github.ratnik00.auraglass/"
 required.update({doc + "LICENSE", doc + "copyright"})
 assert set(data) == required, f"unexpected/missing payload: {set(data) ^ required}"

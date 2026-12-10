@@ -48,8 +48,8 @@ static BOOL LGUpdateLiveBackdrop(CALayer *host, CALayer *outline, UITraitCollect
     CGSize size = bounds.size;
     CGFloat radiusRatio = MIN(0.5, radius / MIN(size.width, size.height));
     NSUInteger radiusBucket = (NSUInteger)lround(radiusRatio * 32.0);
-    BOOL dark = traits.userInterfaceStyle == UIUserInterfaceStyleDark;
-    NSNumber *filterKey = @(surface * 66 + radiusBucket * 2 + dark);
+    // Keep the glass optics independent of system appearance.
+    NSNumber *filterKey = @(surface * 33 + radiusBucket);
     CALayer *backdrop = objc_getAssociatedObject(host, &LGBackdropLayerKey);
     @try {
         if (!backdrop) {
@@ -63,8 +63,8 @@ static BOOL LGUpdateLiveBackdrop(CALayer *host, CALayer *outline, UITraitCollect
             backdrop.masksToBounds = YES;
         }
         if (![filterKey isEqual:objc_getAssociatedObject(backdrop, &LGBackdropFilterKey)]) {
-            NSString *filterName = [NSString stringWithFormat:@"%s.r%lu%@", kLGHostRegistry[surface].filterType,
-                (unsigned long)radiusBucket, dark ? @".dark" : @""];
+            NSString *filterName = [NSString stringWithFormat:@"%s.r%lu", kLGHostRegistry[surface].filterType,
+                (unsigned long)radiusBucket];
             id filter = [filterClass filterWithType:filterName];
             if (!filter) {
                 LGRemoveLiveBackdrop(host);

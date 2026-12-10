@@ -1,6 +1,6 @@
 Package: io.github.ratnik00.auraglass
 Name: Aura Glass
-Version: 0.1.0
+Version: 0.1.1~beta1
 Architecture: iphoneos-arm64
 Description: Customizable glass materials for SpringBoard and Spotlight on rootless iOS 16.
 Maintainer: RAtnik00

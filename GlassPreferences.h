@@ -64,6 +64,7 @@ typedef enum {
     LGMaterialSectionNotifications,
     LGMaterialSectionControlCenter,
     LGMaterialSectionSearch,
+    LGMaterialSectionAlerts,
     LGMaterialSectionCount
 } LGMaterialSection;
 
@@ -78,9 +79,9 @@ static inline CFStringRef LGSectionPreferenceKey(LGMaterialSection section, CFSt
     Boolean slider = CFEqual(key, CFSTR("GlassLevel")) || CFEqual(key, CFSTR("GlassTint"));
     if (section == LGMaterialSectionGlobal) return slider ? key : NULL;
     if (!slider && !CFEqual(key, CFSTR("UseCustom"))) return NULL;
-    static CFStringRef const enabled[] = {CFSTR(""), CFSTR("DockUseCustom"), CFSTR("FoldersUseCustom"), CFSTR("NotificationsUseCustom"), CFSTR("ControlCenterUseCustom"), CFSTR("SearchUseCustom")};
-    static CFStringRef const levels[] = {CFSTR("GlassLevel"), CFSTR("DockGlassLevel"), CFSTR("FoldersGlassLevel"), CFSTR("NotificationsGlassLevel"), CFSTR("ControlCenterGlassLevel"), CFSTR("SearchGlassLevel")};
-    static CFStringRef const tints[] = {CFSTR("GlassTint"), CFSTR("DockGlassTint"), CFSTR("FoldersGlassTint"), CFSTR("NotificationsGlassTint"), CFSTR("ControlCenterGlassTint"), CFSTR("SearchGlassTint")};
+    static CFStringRef const enabled[] = {CFSTR(""), CFSTR("DockUseCustom"), CFSTR("FoldersUseCustom"), CFSTR("NotificationsUseCustom"), CFSTR("ControlCenterUseCustom"), CFSTR("SearchUseCustom"), CFSTR("AlertsUseCustom")};
+    static CFStringRef const levels[] = {CFSTR("GlassLevel"), CFSTR("DockGlassLevel"), CFSTR("FoldersGlassLevel"), CFSTR("NotificationsGlassLevel"), CFSTR("ControlCenterGlassLevel"), CFSTR("SearchGlassLevel"), CFSTR("AlertsGlassLevel")};
+    static CFStringRef const tints[] = {CFSTR("GlassTint"), CFSTR("DockGlassTint"), CFSTR("FoldersGlassTint"), CFSTR("NotificationsGlassTint"), CFSTR("ControlCenterGlassTint"), CFSTR("SearchGlassTint"), CFSTR("AlertsGlassTint")};
     if (CFEqual(key, CFSTR("UseCustom"))) return enabled[section];
     return CFEqual(key, CFSTR("GlassTint")) ? tints[section] : levels[section];
 }

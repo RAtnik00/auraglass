@@ -30,6 +30,7 @@ static BOOL LGRefreshSectionMaterialCache(void) {
 static LGMaterialSection LGMaterialSectionForView(UIView *view) {
     for (UIView *node = view; node; node = node.superview) {
         NSString *name = NSStringFromClass(node.class);
+        if ([node isKindOfClass:NSClassFromString(@"_UIAlertControllerInterfaceActionGroupView")]) return LGMaterialSectionAlerts;
         if ([name hasPrefix:@"CCUI"] || [name containsString:@"ControlCenter"]) return LGMaterialSectionControlCenter;
         if ([name hasPrefix:@"NCNotification"] || [name hasPrefix:@"NCExpandedPlatter"]) return LGMaterialSectionNotifications;
         if ([name containsString:@"Folder"]) return LGMaterialSectionFolders;
@@ -2469,7 +2470,6 @@ enum class LGControlCenterStyle { Plate, Slider, ActiveFill };
 static void LGStyleControlCenter(UIView *owner, UIView *background,
                                  LGControlCenterStyle style = LGControlCenterStyle::Plate) {
     const CGFloat LGCurrentGlassLevel = LGMaterialLevelForView(owner);
-    const CGFloat LGGlassTintAmount = LGMaterialTintForView(owner);
     if (owner.window) {
         [LGGlassViews addObject:owner];
     }
@@ -2548,10 +2548,8 @@ static void LGStyleControlCenter(UIView *owner, UIView *background,
         edge.highlight.opacity *= 0.60;
         edge.highlight.mask.borderWidth = 0.65;
     }
-    BOOL dark = owner.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
-    CGFloat tintWhite = dark ? 1.0 - 0.82 * LGGlassTintAmount : 1.0;
     CGFloat tintOpacity = level * (0.06 + (opticalRim ? 0.56 : 0.72) * tint);
-    [edge setMaterialTint:(activeFill || (folderPlate && opticalRim)) ? nil : [UIColor colorWithWhite:tintWhite alpha:tintOpacity]];
+    [edge setMaterialTint:(activeFill || (folderPlate && opticalRim)) ? nil : [UIColor colorWithWhite:1.0 alpha:tintOpacity]];
     [CATransaction commit];
 }
 
@@ -4670,10 +4668,38 @@ static BOOL LGInstallRequestedButtonHooks(void) {
 
 - (void)layoutSubviews {
     %orig;
-    if (!LGSurfaceGlassShouldApply(self, LGAlertsGlassEnabled)) {
-        return;
+    UIView *background = LGAlertsGlassEnabled ? LGMaterialBackground(self, self.bounds.size, 4) : nil;
+    LGRemoveMaterial(self);
+    CGFloat radius = MAX(20.0, background.layer.cornerRadius);
+    LGUpdateExpandedControlCenterGlass(self, background, radius, YES, NO, NO);
+    if (!background) return;
+
+    LGGlassView *glass = objc_getAssociatedObject(background, &SharedFolderMaterialKey);
+    LGFolderGlass *state = objc_getAssociatedObject(background, &FolderGlassKey);
+    if (!glass.superview || !state) return;
+    CGFloat level = LGMaterialLevelForView(self);
+    [glass updateRimIntensity:LGFolderRimIntensity];
+    [glass updateBackdropLuma:0.50 tintStrength:LGMaterialTintForView(self)];
+    // The effect view can also hold UIKit content. Fade only a dedicated
+    // background, leaving labels, separators and buttons at native opacity.
+    if ([background isKindOfClass:UIVisualEffectView.class] &&
+        ((UIVisualEffectView *)background).contentView.subviews.count == 0) {
+        CALayer *layer = background.layer;
+        if (state.nativeBlurLayer != layer) {
+            LGRestoreFolderBlur(state);
+            state.nativeBlurLayer = layer;
+            state.nativeBlurOpacity = layer.opacity;
+        } else if (layer.opacity != state.appliedBlurOpacity) {
+            state.nativeBlurOpacity = layer.opacity;
+        }
+        state.appliedBlurOpacity = state.nativeBlurOpacity * (1.0 - 0.28 * level);
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        layer.opacity = state.appliedBlurOpacity;
+        [CATransaction commit];
+    } else {
+        LGRestoreFolderBlur(state);
     }
-    LGStyleSystemChrome(self, LGMaterialBackground(self, self.bounds.size, 2), 14.0, LGHostIdentifierAlerts);
 }
 
 %end

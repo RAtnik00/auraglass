@@ -2,6 +2,8 @@
 #import <Preferences/PSListController.h>
 #import <Preferences/PSSpecifier.h>
 #import <notify.h>
+#import <SpringBoardServices/SBSRelaunchAction.h>
+#import <FrontBoardServices/FBSSystemService.h>
 #import "../GlassPreferences.h"
 #import "../LGGlassView.h"
 #import "../LGMaterialPresets.h"
@@ -267,6 +269,43 @@ static UIView *LGPreviewIconRow(NSArray<NSString *> *symbols, NSArray<UIColor *>
             [content addArrangedSubview:LGPreviewIconRow(@[@"airplane", @"wifi"], @[UIColor.systemOrangeColor, UIColor.systemBlueColor], 30)];
             [content addArrangedSubview:LGPreviewIconRow(@[@"moon.fill", @"flashlight.on.fill"], @[UIColor.systemIndigoColor, UIColor.systemGrayColor], 30)];
             break;
+        case LGMaterialSectionAlerts: {
+            name = @"системных диалогов";
+            minimumHeight = 120;
+            self.sampleRadius = 20;
+            horizontalPadding = 0;
+            verticalPadding = 0;
+            content.spacing = 0;
+
+            UILabel *title = LGSettingsLabel(@"Подтверждение", UIFontTextStyleHeadline, UIColor.labelColor);
+            UILabel *message = LGSettingsLabel(@"Продолжить выполнение действия?", UIFontTextStyleSubheadline, UIColor.labelColor);
+            title.textAlignment = NSTextAlignmentCenter;
+            message.textAlignment = NSTextAlignmentCenter;
+            UIStackView *body = [[UIStackView alloc] initWithArrangedSubviews:@[title, message]];
+            body.axis = UILayoutConstraintAxisVertical;
+            body.spacing = 5;
+            body.layoutMarginsRelativeArrangement = YES;
+            body.directionalLayoutMargins = NSDirectionalEdgeInsetsMake(15, 16, 15, 16);
+            [content addArrangedSubview:body];
+
+            UIView *rule = [UIView new];
+            rule.backgroundColor = UIColor.separatorColor;
+            [rule.heightAnchor constraintEqualToConstant:1.0 / UIScreen.mainScreen.scale].active = YES;
+            [content addArrangedSubview:rule];
+
+            UILabel *decline = LGSettingsLabel(@"Отмена", UIFontTextStyleBody, UIColor.labelColor);
+            UILabel *accept = LGSettingsLabel(@"Продолжить", UIFontTextStyleHeadline, UIColor.labelColor);
+            decline.textAlignment = NSTextAlignmentCenter;
+            accept.textAlignment = NSTextAlignmentCenter;
+            UIView *divider = [UIView new];
+            divider.backgroundColor = UIColor.separatorColor;
+            [divider.widthAnchor constraintEqualToConstant:1.0 / UIScreen.mainScreen.scale].active = YES;
+            UIStackView *actions = [[UIStackView alloc] initWithArrangedSubviews:@[decline, divider, accept]];
+            [decline.widthAnchor constraintEqualToAnchor:accept.widthAnchor].active = YES;
+            [actions.heightAnchor constraintGreaterThanOrEqualToConstant:44].active = YES;
+            [content addArrangedSubview:actions];
+            break;
+        }
         case LGMaterialSectionSearch: {
             name = @"поиска";
             minimumHeight = 48;
@@ -330,25 +369,28 @@ static UIView *LGPreviewIconRow(NSArray<NSString *> *symbols, NSArray<UIColor *>
     BOOL reduced = UIAccessibilityIsReduceTransparencyEnabled();
     LGSectionMaterialSettings settings = LGReadSectionMaterial(self.materialSection);
     CGFloat level = self.comparingStock ? 0.0 : settings.level;
-    BOOL dark = self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    self.gradient.colors = dark ? @[
-        (__bridge id)[UIColor colorWithRed:0.10 green:0.28 blue:0.40 alpha:1].CGColor,
-        (__bridge id)[UIColor colorWithRed:0.22 green:0.36 blue:0.35 alpha:1].CGColor,
-        (__bridge id)[UIColor colorWithRed:0.35 green:0.30 blue:0.43 alpha:1].CGColor,
-    ] : @[
+    self.gradient.colors = @[
         (__bridge id)[UIColor colorWithRed:0.59 green:0.80 blue:0.95 alpha:1].CGColor,
         (__bridge id)[UIColor colorWithRed:0.76 green:0.89 blue:0.80 alpha:1].CGColor,
         (__bridge id)[UIColor colorWithRed:0.85 green:0.79 blue:0.93 alpha:1].CGColor,
     ];
+    if (self.materialSection == LGMaterialSectionAlerts &&
+        self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark) {
+        self.gradient.colors = @[
+            (__bridge id)[UIColor colorWithRed:0.11 green:0.20 blue:0.33 alpha:1].CGColor,
+            (__bridge id)[UIColor colorWithRed:0.18 green:0.29 blue:0.28 alpha:1].CGColor,
+            (__bridge id)[UIColor colorWithRed:0.28 green:0.23 blue:0.36 alpha:1].CGColor,
+        ];
+    }
     self.glass.hidden = reduced || level == 0;
     self.glass.alpha = level;
     self.nativeCard.alpha = reduced ? 1.0 : 1.0 - level;
     self.nativeCard.backgroundColor = reduced ? UIColor.secondarySystemGroupedBackgroundColor : UIColor.clearColor;
     [self.glass updateCornerRadius:self.sampleRadius];
     [self.glass updateRimIntensity:0.76];
-    [self.glass updateBackdropLuma:dark ? 0.25 : 0.75 tintStrength:self.comparingStock ? 0.0 : settings.tint];
+    [self.glass updateBackdropLuma:0.75 tintStrength:self.comparingStock ? 0.0 : settings.tint];
     self.stage.backgroundColor = UIColor.secondarySystemGroupedBackgroundColor;
     self.gradient.hidden = reduced;
     self.caption.text = self.comparingStock
@@ -422,6 +464,54 @@ static UIView *LGPreviewIconRow(NSArray<NSString *> *symbols, NSArray<UIColor *>
 }
 @end
 
+@interface AuraGlassAboutController : UITableViewController
+@end
+
+@implementation AuraGlassAboutController
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"Об Aura Glass";
+}
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 2; }
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    return section == 0 ? 2 : 1;
+}
+- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
+    return section == 0 ? @"Стеклянное оформление для rootless iOS 16."
+        : @"Поддержка добровольная. Все функции Aura Glass доступны бесплатно.";
+}
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:nil];
+    cell.textLabel.adjustsFontForContentSizeCategory = YES;
+    if (indexPath.section == 1) {
+        cell.textLabel.text = @"Поддержать разработчика";
+        cell.textLabel.textColor = UIColor.systemBlueColor;
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+    } else {
+        cell.textLabel.text = indexPath.row == 0 ? @"Разработчик" : @"Версия";
+        cell.detailTextLabel.text = indexPath.row == 0 ? @"RAtnik00" : @"0.1.1~beta1";
+        cell.selectionStyle = UITableViewCellSelectionStyleNone;
+    }
+    return cell;
+}
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    if (indexPath.section == 1) [self openDeveloperSupport];
+}
+- (void)openDeveloperSupport {
+    NSString *address = [[NSBundle bundleForClass:self.class] objectForInfoDictionaryKey:@"AuraGlassSupportURL"];
+    NSURL *url = address.length ? [NSURL URLWithString:address] : nil;
+    if ([url.scheme.lowercaseString isEqualToString:@"https"] && url.host.length) {
+        [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil];
+        return;
+    }
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Поддержка разработчика"
+        message:@"Ссылка появится в следующей сборке." preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+@end
+
 @interface LGSettingsController : PSListController
 @property (nonatomic, strong) LGSettingsPreview *materialPreview;
 @property (nonatomic, weak) UITableView *settingsTable;
@@ -490,6 +580,34 @@ static UIView *LGPreviewIconRow(NSArray<NSString *> *symbols, NSArray<UIColor *>
         [self resolveSettingsTable].tableHeaderView = self.materialPreview;
     }
 }
+- (void)openAuraGlassAbout {
+    [self.navigationController pushViewController:[[AuraGlassAboutController alloc]
+        initWithStyle:UITableViewStyleInsetGrouped] animated:YES];
+}
+
+- (void)confirmSpringBoardRestart {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Перезапустить SpringBoard?"
+        message:@"Экран на несколько секунд погаснет, затем появится экран блокировки."
+        preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Отмена" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Перезапустить" style:UIAlertActionStyleDestructive
+        handler:^(__unused UIAlertAction *action) {
+            CFPreferencesAppSynchronize(LGGlassPreferencesDomain());
+            SBSRelaunchAction *restart = [SBSRelaunchAction actionWithReason:@"RestartRenderServer"
+                options:SBSRelaunchActionOptionsFadeToBlackTransition targetURL:nil];
+            [[FBSSystemService sharedService] sendActions:[NSSet setWithObject:restart] withResult:^(NSError *error) {
+                if (!error) return;
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    UIAlertController *failure = [UIAlertController alertControllerWithTitle:@"Перезапуск не выполнен"
+                        message:error.localizedDescription preferredStyle:UIAlertControllerStyleAlert];
+                    [failure addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
+                    [self presentViewController:failure animated:YES completion:nil];
+                });
+            }];
+        }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
 - (void)confirmResetAppearance {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Сбросить оформление?"
         message:@"Материал вернётся к 100%, тонировка — к 35%. Эффекты будут включены, а все разделы снова станут использовать общие параметры."
@@ -525,6 +643,7 @@ static UIView *LGPreviewIconRow(NSArray<NSString *> *symbols, NSArray<UIColor *>
 - (void)openFoldersSection { [self openSection:LGMaterialSectionFolders]; }
 - (void)openNotificationsSection { [self openSection:LGMaterialSectionNotifications]; }
 - (void)openControlCenterSection { [self openSection:LGMaterialSectionControlCenter]; }
+- (void)openAlertsSection { [self openSection:LGMaterialSectionAlerts]; }
 - (void)openSearchSection { [self openSection:LGMaterialSectionSearch]; }
 - (void)openPresets {
     [self pushController:[LGMaterialPresetsController new]];
@@ -629,7 +748,7 @@ static UIView *LGPreviewIconRow(NSArray<NSString *> *symbols, NSArray<UIColor *>
 - (void)viewDidLoad {
     _specifiers = [self loadSpecifiersFromPlistName:@"Section" target:self];
     [super viewDidLoad];
-    self.title = @[@"Aura Glass", @"Dock", @"Папки", @"Уведомления", @"Пункт управления", @"Поиск"][self.materialSection];
+    self.title = @[@"Aura Glass", @"Dock", @"Папки", @"Уведомления", @"Пункт управления", @"Поиск", @"Системные диалоги"][self.materialSection];
     self.materialPreview.materialSection = self.materialSection;
     [self.materialPreview refresh];
 }
