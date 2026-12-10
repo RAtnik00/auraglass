@@ -36,4 +36,4 @@ Add the [RAtnik00 tweak repository](https://ratnik00.github.io/repo/) to Sileo o
 
 ## License
 
-[GPL-3.0-only](LICENSE). Includes code adapted from [Liquid (Gl)ass 0.1.0b by dylv and contributors](https://github.com/winaviation-tweaks/liquidass/tree/0.1.0b).
+[GPL-3.0-only](LICENSE).
