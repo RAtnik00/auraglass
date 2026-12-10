@@ -6,15 +6,14 @@
 static char LGMaterialLayerKey;
 static CGFloat LGGlassTintAmount = LGDefaultGlassTintPercent / 100.0;
 
-static CGFloat LGGlassTintOpacity(CGFloat level) {
-    CGFloat tint = LGGlassTintAmount;
+static CGFloat LGGlassTintOpacity(CGFloat level, CGFloat tint = LGGlassTintAmount) {
     CGFloat blend = tint * tint * (3.0 - 2.0 * tint);
     return level * (0.025 + 0.42 * blend);
 }
 
 static UIColor *LGGlassTintColor(UIView *view, CGFloat level) {
     UIColor *color = [UIColor.systemBackgroundColor resolvedColorWithTraitCollection:view.traitCollection];
-    return [color colorWithAlphaComponent:LGGlassTintOpacity(level)];
+    return [color colorWithAlphaComponent:LGGlassTintOpacity(level, LGMaterialTintForView(view))];
 }
 
 @interface LGGlassEdge : CALayer
@@ -140,6 +139,7 @@ static void LGRemoveMaterial(UIView *owner) {
 
 static void LGApplyMaterial(UIView *owner, UIView *background, CGFloat radius, CGFloat level,
                             BOOL outlineOnly = NO, BOOL aboveNativeFill = NO) {
+    level = LGMaterialLevelForView(background ?: owner);
     if (level <= 0.0 || !background || !owner.window || owner.hidden || background.hidden || CGRectIsEmpty(background.bounds) ||
         (background != owner && ![background isDescendantOfView:owner])) {
         LGRemoveMaterial(owner);

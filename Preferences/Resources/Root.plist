@@ -10,6 +10,22 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>label</key>
+			<string>Готовые стили</string>
+			<key>footerText</key>
+			<string>Выберите сочетание материала и тонировки или настройте их вручную ниже.</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>Выбрать стиль</string>
+			<key>action</key>
+			<string>openPresets</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
 			<string>Материал</string>
 			<key>footerText</key>
 			<string>Слева — стоковое оформление. Справа — наше стекло. Между ними — плавное сочетание обоих материалов.</string>
@@ -69,6 +85,54 @@
 			<true/>
 			<key>isSegmented</key>
 			<false/>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>Отдельные разделы</string>
+			<key>footerText</key>
+			<string>По умолчанию используют общие параметры. В каждом разделе можно включить свои.</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>Dock</string>
+			<key>action</key>
+			<string>openDockSection</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>Папки</string>
+			<key>action</key>
+			<string>openFoldersSection</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>Уведомления</string>
+			<key>action</key>
+			<string>openNotificationsSection</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>Пункт управления</string>
+			<key>action</key>
+			<string>openControlCenterSection</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>Поиск</string>
+			<key>action</key>
+			<string>openSearchSection</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -147,6 +211,20 @@
 			<string>readPreferenceValue:</string>
 			<key>set</key>
 			<string>setPreferenceValue:specifier:</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>Сброс затрагивает только оформление LiquidGlass16.</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>Сбросить оформление</string>
+			<key>action</key>
+			<string>confirmResetAppearance</string>
 		</dict>
 		<dict>
 			<key>cell</key>

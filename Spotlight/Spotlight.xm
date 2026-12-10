@@ -176,8 +176,9 @@ static void LGSpotlightReadRenderer(int token) {
     @autoreleasepool {
         LGSpotlightOwners = [NSHashTable weakObjectsHashTable];
         CFPreferencesAppSynchronize(LGGlassPreferencesDomain());
-        LGSpotlightGlassLevel = LGReadGlassPreference(CFSTR("GlassLevel"));
-        LGSpotlightGlassTint = LGReadGlassPreference(CFSTR("GlassTint"));
+        LGSectionMaterialSettings search = LGReadSectionMaterial(LGMaterialSectionSearch);
+        LGSpotlightGlassLevel = search.level;
+        LGSpotlightGlassTint = search.tint;
         int rendererToken;
         if (notify_register_dispatch(LGRendererStatusNotification, &rendererToken, dispatch_get_main_queue(), ^(int token) {
             LGSpotlightReadRenderer(token);
@@ -185,8 +186,9 @@ static void LGSpotlightReadRenderer(int token) {
         int preferencesToken;
         notify_register_dispatch(LGGlassPreferencesChanged, &preferencesToken, dispatch_get_main_queue(), ^(int token) {
             CFPreferencesAppSynchronize(LGGlassPreferencesDomain());
-            LGSpotlightGlassLevel = LGReadGlassPreference(CFSTR("GlassLevel"));
-            LGSpotlightGlassTint = LGReadGlassPreference(CFSTR("GlassTint"));
+            LGSectionMaterialSettings search = LGReadSectionMaterial(LGMaterialSectionSearch);
+            LGSpotlightGlassLevel = search.level;
+            LGSpotlightGlassTint = search.tint;
             for (UIView *owner in LGSpotlightOwners.allObjects) [owner setNeedsLayout];
         });
         [NSNotificationCenter.defaultCenter addObserverForName:UIAccessibilityReduceTransparencyStatusDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {

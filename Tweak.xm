@@ -11,10 +11,49 @@
 #import "DockRefraction.h"
 #import "ClockRefraction.h"
 #import "GlassPreferences.h"
+static CGFloat LGMaterialLevelForView(UIView *view);
+static CGFloat LGMaterialTintForView(UIView *view);
 #import "GlassMaterial.h"
 #import "LiveRenderer/Backdrop.h"
 
 static CGFloat LGCurrentGlassLevel = 1.0;
+static LGSectionMaterialSettings LGSectionMaterialCache[LGMaterialSectionCount];
+static BOOL LGRefreshSectionMaterialCache(void) {
+    BOOL changed = NO;
+    for (unsigned i = 0; i < LGMaterialSectionCount; ++i) {
+        LGSectionMaterialSettings next = LGReadSectionMaterial((LGMaterialSection)i);
+        LGSectionMaterialSettings old = LGSectionMaterialCache[i];
+        changed |= next.custom != old.custom || next.level != old.level || next.tint != old.tint;
+        LGSectionMaterialCache[i] = next;
+    }
+    return changed;
+}
+static LGMaterialSection LGMaterialSectionForView(UIView *view) {
+    for (UIView *node = view; node; node = node.superview) {
+        NSString *name = NSStringFromClass(node.class);
+        if ([name hasPrefix:@"CCUI"] || [name containsString:@"ControlCenter"]) return LGMaterialSectionControlCenter;
+        if ([name hasPrefix:@"NCNotification"] || [name hasPrefix:@"NCExpandedPlatter"]) return LGMaterialSectionNotifications;
+        if ([name containsString:@"Folder"]) return LGMaterialSectionFolders;
+        if ([name hasPrefix:@"SBDock"]) return LGMaterialSectionDock;
+        if ([name hasPrefix:@"SBHSearch"] || [name hasPrefix:@"SBSearch"]) return LGMaterialSectionSearch;
+    }
+    return LGMaterialSectionGlobal;
+}
+static CGFloat LGMaterialLevelForSection(LGMaterialSection section) {
+    return LGSectionMaterialCache[section].custom ? LGSectionMaterialCache[section].level : LGCurrentGlassLevel;
+}
+static CGFloat LGMaterialTintForSection(LGMaterialSection section) {
+    return LGSectionMaterialCache[section].custom ? LGSectionMaterialCache[section].tint : LGGlassTintAmount;
+}
+static CGFloat LGMaterialLevelForView(UIView *view) {
+    LGMaterialSection section = LGMaterialSectionForView(view);
+    return LGSectionMaterialCache[section].custom ? LGSectionMaterialCache[section].level : LGCurrentGlassLevel;
+}
+static CGFloat LGMaterialTintForView(UIView *view) {
+    LGMaterialSection section = LGMaterialSectionForView(view);
+    return LGSectionMaterialCache[section].custom ? LGSectionMaterialCache[section].tint : LGGlassTintAmount;
+}
+
 static BOOL LGClockGlassEnabled = YES;
 static BOOL LGLibraryCategoriesGlassEnabled = YES;
 static BOOL LGLibrarySearchGlassEnabled = YES;
@@ -595,6 +634,7 @@ static void LGShowDockWallpaperCore(LGDockAdaptiveSample *sample, LGGlassView *g
 }
 
 static void LGUpdateDockAdaptiveTint(UIView *dock, UIView *background, LGGlassView *glass, __unused BOOL live) {
+    const CGFloat LGGlassTintAmount = LGMaterialTintForView(dock);
     UIWindow *window = background.window;
     if (!window) return;
     CGRect rect = CGRectIntegral([background convertRect:background.bounds toView:window]);
@@ -866,6 +906,7 @@ static void LGHideNativeDockBackdrop(UIView *dock, CALayer *layer, CGFloat level
 
 - (void)layoutSubviews {
     %orig;
+    const CGFloat LGCurrentGlassLevel = LGMaterialLevelForView(self);
     if (LGInstallRequestedButtonHooks()) LGRefreshEditingButtonLayouts(self.window);
     [LGGlassViews addObject:self];
 
@@ -1735,6 +1776,7 @@ static UIColor *LGFolderFill(LGFolderSurface surface, CGFloat level) {
 }
 
 static void LGApplyFolderGlass(UIView *owner, UIView *background, CGFloat radius, LGFolderSurface surface) {
+    const CGFloat LGCurrentGlassLevel = LGMaterialLevelForView(background);
     if (LGCurrentGlassLevel <= 0.0 || !background.window || background.hidden || CGRectIsEmpty(background.bounds)) {
         LGRemoveFolderGlass(background);
         return;
@@ -1769,6 +1811,7 @@ static void LGApplyFolderGlass(UIView *owner, UIView *background, CGFloat radius
 }
 
 static void LGApplyFolderTitleGlass(SBFolderTitleTextField *field) {
+    const CGFloat LGCurrentGlassLevel = LGMaterialLevelForView(field);
     if (!field.window || field.hidden || CGRectIsEmpty(field.bounds) || !LGIsHomeFolderView(field, YES)) {
         LGRemoveFolderGlass(field);
         return;
@@ -1855,6 +1898,7 @@ static CGRect LGExpandedFolderFrame(SBFloatyFolderView *folder, UIView *titleCon
 }
 
 static void LGLayoutFloatyFolderTitle(SBFloatyFolderView *folder) {
+    const CGFloat LGCurrentGlassLevel = LGMaterialLevelForView(folder);
     UITextField *title = (UITextField *)LGViewFromIvar(folder, "_titleTextField");
     if (![title isKindOfClass:UITextField.class] || ![title isDescendantOfView:folder]) {
         return;
@@ -2013,6 +2057,8 @@ static void LGDetachSharedFolderMaterial(UIView *panel) {
 static BOOL LGApplySharedFolderMaterial(UIView *panel, CGFloat radius, CGFloat level,
                                         LGFolderSurface surface, BOOL capturesWallpaper = YES,
                                         NSString **failure = nullptr, BOOL besideNative = NO) {
+    level = LGMaterialLevelForView(panel);
+    const CGFloat LGGlassTintAmount = LGMaterialTintForView(panel);
     BOOL preview = surface == LGFolderSurfacePreview;
     NSString *reason = nil;
     if (level <= 0.0) {
@@ -2440,6 +2486,7 @@ static CGRect LGVisibleMaterialRect(UIView *view) {
 
 static void LGUpdateMaterialWallpaper(UIView *owner, UIView *background, CGFloat radius,
                                       BOOL homeWallpaper, CGFloat level, CGFloat centerOpacity = 0.10) {
+    const CGFloat LGGlassTintAmount = LGMaterialTintForView(owner);
     CGRect rect = LGVisibleMaterialRect(background);
     if (level <= 0.0 || CGRectIsNull(rect)) {
         objc_setAssociatedObject(owner, &LGMaterialWallpaperKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -2471,7 +2518,7 @@ static void LGUpdateMaterialWallpaper(UIView *owner, UIView *background, CGFloat
         UIView *targetOwner = weakOwner;
         UIView *target = request.background;
         if (!targetOwner || objc_getAssociatedObject(targetOwner, &LGMaterialWallpaperKey) != request ||
-            LGCurrentGlassLevel != request.level || LGGlassTintAmount != request.tint) {
+            LGMaterialLevelForView(targetOwner) != request.level || LGMaterialTintForView(targetOwner) != request.tint) {
             return;
         }
         if (!target || target.window != request.window || !CGRectEqualToRect(LGVisibleMaterialRect(target), request.rect)) {
@@ -2501,6 +2548,7 @@ static void LGUpdateMaterialWallpaper(UIView *owner, UIView *background, CGFloat
 }
 
 static BOOL LGUpdateSystemBackdrop(UIView *owner, enum LGHostIdentifier host, CGFloat opacity = 0.64) {
+    const CGFloat LGCurrentGlassLevel = LGMaterialLevelForView(owner);
     CALayer *surface = objc_getAssociatedObject(owner, &LGMaterialLayerKey);
     if (!surface || (!LGIsLiveSystemHost(host) && host != LGHostIdentifierOpenFolder)) {
         return NO;
@@ -2523,6 +2571,7 @@ static BOOL LGUpdateSystemBackdrop(UIView *owner, enum LGHostIdentifier host, CG
 
 static void LGStyleSpringBoardMaterial(UIView *owner, UIView *background, CGFloat fallbackRadius,
                                        BOOL aboveNativeFill = NO) {
+    const CGFloat LGCurrentGlassLevel = LGMaterialLevelForView(owner);
     if (owner.window) {
         [LGGlassViews addObject:owner];
     }
@@ -2536,6 +2585,7 @@ static void LGStyleSpringBoardMaterial(UIView *owner, UIView *background, CGFloa
 
 static void LGStyleWallpaperMaterial(UIView *owner, UIView *background, CGFloat fallbackRadius, BOOL homeWallpaper,
                                      enum LGHostIdentifier host, CGFloat centerOpacity = 0.10, BOOL aboveNativeFill = NO) {
+    const CGFloat LGCurrentGlassLevel = LGMaterialLevelForView(owner);
     LGStyleSpringBoardMaterial(owner, background, fallbackRadius, aboveNativeFill);
     CALayer *surface = objc_getAssociatedObject(owner, &LGMaterialLayerKey);
     BOOL live = LGUpdateSystemBackdrop(owner, host);
@@ -2555,6 +2605,7 @@ static BOOL LGMaterialIsOnCoverSheet(UIView *view) {
 
 static void LGStyleSystemChrome(UIView *owner, UIView *background, CGFloat fallbackRadius,
                                 enum LGHostIdentifier host = LGHostIdentifierCount, BOOL aboveNativeFill = NO) {
+    const CGFloat LGCurrentGlassLevel = LGMaterialLevelForView(owner);
     if (owner.window) {
         [LGGlassViews addObject:owner];
     }
@@ -2638,6 +2689,8 @@ enum class LGControlCenterStyle { Plate, Slider, ActiveFill };
 
 static void LGStyleControlCenter(UIView *owner, UIView *background,
                                  LGControlCenterStyle style = LGControlCenterStyle::Plate) {
+    const CGFloat LGCurrentGlassLevel = LGMaterialLevelForView(owner);
+    const CGFloat LGGlassTintAmount = LGMaterialTintForView(owner);
     if (owner.window) {
         [LGGlassViews addObject:owner];
     }
@@ -2811,6 +2864,7 @@ static void LGRestoreAppLibraryCardFill(UIView *card) {
 }
 
 static void LGReduceAppLibraryCardFill(UIView *card) {
+    const CGFloat LGCurrentGlassLevel = LGMaterialLevelForView(card);
     CALayer *layer = card.layer;
     CGColorRef fill = layer.backgroundColor;
     if (!fill || CGColorGetAlpha(fill) <= 0.0) {
@@ -3360,6 +3414,7 @@ static BOOL LGNotificationHasCollapsedGroup(UIView *view) {
 }
 
 static void LGUpdateNotificationStackMask(UIView *view) {
+    const CGFloat LGCurrentGlassLevel = LGMaterialLevelForView(view);
     BOOL enabled = LGCurrentGlassLevel > 0.0 && !UIAccessibilityIsReduceTransparencyEnabled();
     BOOL rear = enabled && LGNotificationIsRearCard(view);
     LGNotificationStackMask *state = objc_getAssociatedObject(view, &LGNotificationStackMaskKey);
@@ -3540,6 +3595,7 @@ static void LGDetachControlCenterSteppedModuleGlass(UIView *button) {
 }
 
 static void LGApplyControlCenterStartupRim(UIView *background, CGFloat radius) {
+    const CGFloat LGCurrentGlassLevel = LGMaterialLevelForView(background);
     if (LGCurrentGlassLevel <= 0.0 || UIAccessibilityIsReduceTransparencyEnabled()) {
         LGRemoveMaterial(background);
         return;
@@ -3887,6 +3943,7 @@ static char LGExpandedControlCenterGlassKey;
 static char LGControlCenterSliderPlateDiagnosticKey;
 
 static void LGUpdateExpandedControlCenterGlass(UIView *owner, UIView *background, CGFloat radius, BOOL replaceNativeFilter = NO, BOOL sliderTrack = NO, BOOL controlCenterOnly = YES) {
+    const CGFloat LGCurrentGlassLevel = LGMaterialLevelForView(owner);
     UIView *previous = objc_getAssociatedObject(owner, &LGExpandedControlCenterGlassKey);
     BOOL eligible = LGCurrentGlassLevel > 0.0 && !UIAccessibilityIsReduceTransparencyEnabled() &&
         owner.window && (!controlCenterOnly || LGMaterialIsInControlCenter(owner)) &&
@@ -3988,6 +4045,8 @@ static char LGNotificationLayoutCacheKey;
 static char LGNotificationWallpaperKey;
 
 static void LGUpdateNotificationGlass(UIView *owner, UIView *background, CGFloat radius) {
+    const CGFloat LGCurrentGlassLevel = LGMaterialLevelForView(owner);
+    const CGFloat LGGlassTintAmount = LGMaterialTintForView(owner);
     LGNotificationLayoutCache *cache = objc_getAssociatedObject(owner, &LGNotificationLayoutCacheKey);
     LGGlassView *existing = objc_getAssociatedObject(background, &SharedFolderMaterialKey);
     LGFolderGlass *nativeState = objc_getAssociatedObject(background, &FolderGlassKey);
@@ -4154,6 +4213,8 @@ static char LGHomeSearchGlassKey;
 %hook SBHSearchPillView
 - (void)layoutSubviews {
     %orig;
+    const CGFloat LGCurrentGlassLevel = LGMaterialLevelForView(self);
+    const CGFloat LGGlassTintAmount = LGMaterialTintForView(self);
     LGGlassView *glass = objc_getAssociatedObject(self, &LGHomeSearchGlassKey);
     if (!self.window || CGRectIsEmpty(self.bounds) || LGCurrentGlassLevel <= 0.0 || UIAccessibilityIsReduceTransparencyEnabled()) {
         [glass removeFromSuperview];
@@ -4294,6 +4355,7 @@ static void LGUpdateExpandedFocusRow(UIView *row) {
 @interface CCUIRoundButton : UIControl @end
 
 static void LGUpdateControlCenterRoundButtonGlass(UIControl *button) {
+    const CGFloat LGCurrentGlassLevel = LGMaterialLevelForView(button);
     BOOL requested = NO;
     for (UIResponder *responder = button; responder; responder = responder.nextResponder) {
         NSString *name = NSStringFromClass(responder.class);
@@ -5112,6 +5174,7 @@ static void LGReadLiveRendererStatus(int token) {
         CFPreferencesAppSynchronize(LGGlassPreferencesDomain());
         LGCurrentGlassLevel = LGReadGlassPreference(CFSTR("GlassLevel"));
         LGGlassTintAmount = LGReadGlassPreference(CFSTR("GlassTint"));
+        LGRefreshSectionMaterialCache();
         LGClockGlassEnabled = LGReadGlassEnabled(LGClockGlassEnabledKey());
         LGLibraryCategoriesGlassEnabled = LGReadGlassEnabled(LGLibraryCategoriesKey());
         LGLibrarySearchGlassEnabled = LGReadGlassEnabled(LGLibrarySearchKey());
@@ -5134,7 +5197,8 @@ static void LGReadLiveRendererStatus(int token) {
             BOOL searchEnabled = LGReadGlassEnabled(LGLibrarySearchKey());
             BOOL quickActionsEnabled = LGReadGlassEnabled(LGQuickActionsGlassKey());
             BOOL alertsEnabled = LGReadGlassEnabled(LGAlertsGlassKey());
-            if (level == LGCurrentGlassLevel && tint == LGGlassTintAmount &&
+            BOOL sectionsChanged = LGRefreshSectionMaterialCache();
+            if (!sectionsChanged && level == LGCurrentGlassLevel && tint == LGGlassTintAmount &&
                 clockEnabled == LGClockGlassEnabled &&
                 categoriesEnabled == LGLibraryCategoriesGlassEnabled &&
                 searchEnabled == LGLibrarySearchGlassEnabled &&
