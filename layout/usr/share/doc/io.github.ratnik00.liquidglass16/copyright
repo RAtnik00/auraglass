@@ -1,0 +1,9 @@
+Project: Aura Glass
+Maintainer: RAtnik00
+Source: https://github.com/RAtnik00/liquid-glass-16
+
+Includes code adapted from Liquid (Gl)ass 0.1.0b by dylv and contributors.
+Upstream: https://github.com/winaviation-tweaks/liquidass/tree/0.1.0b
+License: GPL-3.0-only
+
+The complete GNU General Public License version 3 is included in LICENSE.

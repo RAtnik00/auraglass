@@ -1,0 +1,39 @@
+{
+  "class": "DepictionTabView",
+  "tintColor": "#36BCCD",
+  "tabs": [
+    {
+      "class": "DepictionStackView",
+      "tabname": "Details",
+      "views": [
+        {
+          "class": "DepictionHeaderView",
+          "title": "Aura Glass"
+        },
+        {
+          "class": "DepictionMarkdownView",
+          "markdown": "Customizable glass materials for SpringBoard and Spotlight. Dock, folders, notifications, Control Center, volume HUD, lock screen controls and Search. Keyboard styling is not included."
+        },
+        {
+          "class": "DepictionTableTextView",
+          "title": "Version",
+          "text": "0.1.0"
+        },
+        {
+          "class": "DepictionTableTextView",
+          "title": "Tested device",
+          "text": "iPhone X (iPhone10,6, arm64)"
+        },
+        {
+          "class": "DepictionTableTextView",
+          "title": "Tested iOS",
+          "text": "16.7.5"
+        },
+        {
+          "class": "DepictionMarkdownView",
+          "markdown": "Requires rootless jailbreak, Substrate-compatible tweak injection and PreferenceLoader. Package includes arm64 and arm64e slices; arm64e has not been tested on hardware. Other iOS 16 versions are not verified. After updating the renderer, use a jailbreak-preserving userspace reboot; respring alone may retain the old renderer."
+        }
+      ]
+    }
+  ]
+}

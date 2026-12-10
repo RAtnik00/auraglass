@@ -1,3 +1,4 @@
+#pragma once
 #import <CoreFoundation/CoreFoundation.h>
 #include <math.h>
 
@@ -35,7 +36,7 @@ static inline Boolean LGReadGlassEnabled(CFStringRef key) {
 }
 
 static inline double LGGlassPreferenceDefault(CFStringRef key) {
-    return CFEqual(key, CFSTR("GlassTint")) ? LGDefaultGlassTintPercent : 100.0;
+    return key && CFEqual(key, CFSTR("GlassTint")) ? LGDefaultGlassTintPercent : 100.0;
 }
 
 static inline double LGNormalizeGlassPreference(CFStringRef key, double percent) {
@@ -43,6 +44,7 @@ static inline double LGNormalizeGlassPreference(CFStringRef key, double percent)
 }
 
 static inline double LGReadGlassPreference(CFStringRef key) {
+    if (!key) return 1.0;
     CFPropertyListRef preference = CFPreferencesCopyAppValue(key, LGGlassPreferencesDomain());
     double percent = LGGlassPreferenceDefault(key);
     if (preference) {
@@ -72,7 +74,10 @@ typedef struct {
 } LGSectionMaterialSettings;
 
 static inline CFStringRef LGSectionPreferenceKey(LGMaterialSection section, CFStringRef key) {
-    if (section <= LGMaterialSectionGlobal || section >= LGMaterialSectionCount) return key;
+    if (!key || section < LGMaterialSectionGlobal || section >= LGMaterialSectionCount) return NULL;
+    Boolean slider = CFEqual(key, CFSTR("GlassLevel")) || CFEqual(key, CFSTR("GlassTint"));
+    if (section == LGMaterialSectionGlobal) return slider ? key : NULL;
+    if (!slider && !CFEqual(key, CFSTR("UseCustom"))) return NULL;
     static CFStringRef const enabled[] = {CFSTR(""), CFSTR("DockUseCustom"), CFSTR("FoldersUseCustom"), CFSTR("NotificationsUseCustom"), CFSTR("ControlCenterUseCustom"), CFSTR("SearchUseCustom")};
     static CFStringRef const levels[] = {CFSTR("GlassLevel"), CFSTR("DockGlassLevel"), CFSTR("FoldersGlassLevel"), CFSTR("NotificationsGlassLevel"), CFSTR("ControlCenterGlassLevel"), CFSTR("SearchGlassLevel")};
     static CFStringRef const tints[] = {CFSTR("GlassTint"), CFSTR("DockGlassTint"), CFSTR("FoldersGlassTint"), CFSTR("NotificationsGlassTint"), CFSTR("ControlCenterGlassTint"), CFSTR("SearchGlassTint")};
@@ -81,16 +86,19 @@ static inline CFStringRef LGSectionPreferenceKey(LGMaterialSection section, CFSt
 }
 
 static inline Boolean LGSectionUsesCustomMaterial(LGMaterialSection section) {
-    if (section == LGMaterialSectionGlobal) return false;
+    if (section <= LGMaterialSectionGlobal || section >= LGMaterialSectionCount) return false;
     return CFPreferencesGetAppBooleanValue(LGSectionPreferenceKey(section, CFSTR("UseCustom")), LGGlassPreferencesDomain(), NULL);
 }
 
 static inline double LGReadSectionSlider(LGMaterialSection section, CFStringRef key) {
     double percent = LGReadGlassPreference(key) * 100.0;
-    if (section != LGMaterialSectionGlobal) {
-        CFPropertyListRef value = CFPreferencesCopyAppValue(LGSectionPreferenceKey(section, key), LGGlassPreferencesDomain());
+    CFStringRef storedKey = LGSectionPreferenceKey(section, key);
+    if (storedKey && section != LGMaterialSectionGlobal) {
+        CFPropertyListRef value = CFPreferencesCopyAppValue(storedKey, LGGlassPreferencesDomain());
         if (value) {
-            if (CFGetTypeID(value) == CFNumberGetTypeID()) CFNumberGetValue((CFNumberRef)value, kCFNumberDoubleType, &percent);
+            double candidate = percent;
+            if (CFGetTypeID(value) == CFNumberGetTypeID() &&
+                CFNumberGetValue((CFNumberRef)value, kCFNumberDoubleType, &candidate) && isfinite(candidate)) percent = candidate;
             CFRelease(value);
         }
     }

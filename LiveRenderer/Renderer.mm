@@ -58,7 +58,6 @@ static void lglog(const char *fmt, ...) {
 #include <vector>
 #include <algorithm>
 #include <cmath>
-#include <fcntl.h>
 
 static void *logResolveResult(const char *label, void *resolved) {
     if (resolved)
@@ -162,8 +161,10 @@ static thread_local bool g_inLegacyRender = false;
 static thread_local simd_float2 g_legacyRenderOffset = { 0.0f, 0.0f };
 static std::unordered_set<uint32_t> g_customAtoms;
 static os_unfair_lock g_customAtomsLock = OS_UNFAIR_LOCK_INIT;
+#if LIQUIDASS_DEBUG
 static std::unordered_set<uint32_t> g_loggedRenderAtoms;
 static os_unfair_lock g_loggedRenderAtomsLock = OS_UNFAIR_LOCK_INIT;
+#endif
 
 static const bool kIsPACSlice =
 #if __has_feature(ptrauth_calls)
@@ -175,7 +176,6 @@ static const char *kForceHookPath =
     "/var/mobile/Library/Accessibility/liquidglass16-force-hook";
 
 static id<MTLLibrary>              g_shaderLibrary = nil;
-static id<MTLBuffer>               g_uniformsBuf  = nil;
 static std::unordered_map<NSUInteger, id<MTLRenderPipelineState>> *g_renderPipelines = nullptr;
 static id<MTLTexture>              g_clockMaskTexture = nil;
 static NSData                     *g_clockMaskData = nil;
@@ -208,7 +208,6 @@ typedef struct __attribute__((packed)) {
 __attribute__((destructor))
 static void liquidGlassShutdown(void) {
     g_shaderLibrary = nil;
-    g_uniformsBuf  = nil;
     g_clockMaskTexture = nil;
     g_clockMaskData = nil;
 }
@@ -789,7 +788,7 @@ static void lgClockMaskDidChange(CFNotificationCenterRef center, void *observer,
 }
 
 static id<MTLTexture>
-lgClockMaskTexture(__unsafe_unretained id<MTLDevice> device) {
+lgClockMaskTexture(__unsafe_unretained id<MTLDevice> device, float *imageScale, float *bezelWidth) {
     os_unfair_lock_lock(&g_clockMaskLock);
     if (!g_clockMaskData || !g_clockMaskWidth || !g_clockMaskHeight) {
         os_unfair_lock_unlock(&g_clockMaskLock);
@@ -818,6 +817,8 @@ lgClockMaskTexture(__unsafe_unretained id<MTLDevice> device) {
         }
     }
     id<MTLTexture> texture = g_clockMaskTexture;
+    if (imageScale) *imageScale = g_clockMaskImageScale;
+    if (bezelWidth) *bezelWidth = g_clockMaskBezelWidthPoints;
     os_unfair_lock_unlock(&g_clockMaskLock);
     return texture;
 }
@@ -831,15 +832,9 @@ static const float kMaxBezelPx        = 34.0f;
 
 static const float kCoverSheetMaxBezelPx = 96.0f;
 
-static void ensureUniforms(__unsafe_unretained id<MTLDevice> device, uint64_t w, uint64_t h) {
-    if (g_uniformsBuf) return; // buffer itself only needs allocating once
-
-    g_uniformsBuf = [device newBufferWithLength:sizeof(LGUniforms)
-                                        options:MTLResourceStorageModeShared];
-    if (!g_uniformsBuf) return;
-
-    LGUniforms *u = (LGUniforms *)g_uniformsBuf.contents;
-
+static LGUniforms uniformsForFrame(uint64_t w, uint64_t h) {
+    LGUniforms uniforms = {};
+    LGUniforms *u = &uniforms;
     // unused placeholder kept for uniform layout
     u->screenResolution = simd_make_float2(750.f, 1334.f);
     u->cardOrigin               = simd_make_float2(0.f, 0.f);
@@ -856,13 +851,6 @@ static void ensureUniforms(__unsafe_unretained id<MTLDevice> device, uint64_t w,
     u->dispersionStrength      = 5.0f;
     u->fresnelGlareStrength    = 0.5f;
 
-    lglog("uniforms buffer allocated (geometry refreshed per-frame)");
-}
-
-static void updateUniformsForFrame(uint64_t w, uint64_t h) {
-    if (!g_uniformsBuf) return;
-    LGUniforms *u = (LGUniforms *)g_uniformsBuf.contents;
-
     float fw = (float)w, fh = (float)h;
     float shortest = fminf(fw, fh);
 
@@ -872,6 +860,7 @@ static void updateUniformsForFrame(uint64_t w, uint64_t h) {
     u->lensOrigin          = simd_make_float2(0.f, 0.f);
     u->radius              = kCornerRadiusRatio * shortest;
     u->bezelWidth           = fminf(kBezelWidthRatio * shortest, kMaxBezelPx);
+    return uniforms;
 }
 
 typedef struct {
@@ -908,32 +897,41 @@ struct LGHostRoute { int host; bool dark; };
 static std::unordered_map<uint32_t, LGHostRoute> g_refreshRoutes;
 static const int kDynamicRadiusSteps = 32;
 
+static os_unfair_lock g_hostConfigLock = OS_UNFAIR_LOCK_INIT;
+struct LGHostConfigGuard {
+    LGHostConfigGuard() { os_unfair_lock_lock(&g_hostConfigLock); }
+    ~LGHostConfigGuard() { os_unfair_lock_unlock(&g_hostConfigLock); }
+    LGHostConfigGuard(const LGHostConfigGuard &) = delete;
+    LGHostConfigGuard &operator=(const LGHostConfigGuard &) = delete;
+};
+
 static bool lgUsesDynamicRadiusRoute(int host) {
 
     return strcmp(kHostDefaults[host].prefPrefix, "Clock") != 0;
 }
 
-static const LGHostParams *lgHostParamsForAtom(uint32_t atom, bool *dark) {
+static LGHostParams lgHostParamsForAtom(uint32_t atom, bool *dark, float *glare) {
+    LGHostConfigGuard guard;
     if (dark) *dark = false;
+    if (glare) *glare = g_fresnelGlareStrength;
     auto route = g_radiusRoutes.find(atom);
     if (route != g_radiusRoutes.end()) {
-        static thread_local LGHostParams routed;
-        routed = g_hostParams[route->second.host];
-        routed.radiusRatio = route->second.radiusRatio;
+        LGHostParams result = g_hostParams[route->second.host];
+        result.radiusRatio = route->second.radiusRatio;
         if (dark) *dark = route->second.dark;
-        return &routed;
+        return result;
     }
     auto refreshRoute = g_refreshRoutes.find(atom);
     if (refreshRoute != g_refreshRoutes.end()) {
         if (dark) *dark = refreshRoute->second.dark;
-        return &g_hostParams[refreshRoute->second.host];
+        return g_hostParams[refreshRoute->second.host];
     }
     if (atom) for (int i = 1; i < kHostCount; i++)
         if (g_hostParams[i].atom == atom || g_darkAtoms[i] == atom) {
             if (dark) *dark = g_darkAtoms[i] == atom;
-            return &g_hostParams[i];
+            return g_hostParams[i];
         }
-    return &g_hostParams[0];
+    return g_hostParams[0];
 }
 
 static NSString *lgPrefsPath(void) {
@@ -976,6 +974,7 @@ static bool lgDecodeTintColor(NSString *hex, simd_float4 *out) {
 }
 
 static void lgReloadHostPrefs(void) {
+    LGHostConfigGuard guard;
     NSDictionary *prefs = [NSDictionary dictionaryWithContentsOfFile:lgPrefsPath()];
     NSNumber *fresnelStrength = prefs[@"Renderer.FresnelGlareStrength"];
     g_fresnelGlareStrength = [fresnelStrength isKindOfClass:NSNumber.class]
@@ -993,7 +992,7 @@ static void lgReloadHostPrefs(void) {
         NSNumber *v;
         #define LG_OVR(field, key) \
             if ((v = prefs[[p stringByAppendingString:@"." key]]) && \
-                [v isKindOfClass:[NSNumber class]]) { g_hostParams[i].field = v.floatValue; overrides++; }
+                [v isKindOfClass:[NSNumber class]]) { float candidate = v.floatValue; if (std::isfinite(candidate)) { g_hostParams[i].field = candidate; overrides++; } }
 
         LG_OVR(bezelRatio,      @"BezelRatio");
         LG_OVR(glassThickness,     @"GlassThickness");
@@ -1052,13 +1051,19 @@ static void ourCustomRender13(void *self, void *filter, void *layer, void *ctx,
                                float opacity, void *surface, float scale,
                                bool flag, void *cm, void *shape, float *out)
 {
+#if LIQUIDASS_DEBUG
     static uint64_t tsum_stop = 0, tsum_ours = 0, tsum_gauss = 0, tcount = 0;
     uint64_t t_start = mach_absolute_time();
+#endif
 
+#if LIQUIDASS_DEBUG
     // trace only the first calls so render logs stay usable
     static uint64_t g_traceCalls = 0;
     uint64_t callN = ++g_traceCalls;
 #define R13TRACE(...) do { if (callN <= 3) lglog(__VA_ARGS__); } while (0)
+#else
+#define R13TRACE(...) do {} while (0)
+#endif
     R13TRACE("R13[%llu] ENTER ctx=%p surface=%p opacity=%.2f scale=%.2f flag=%d",
              callN, ctx, surface, opacity, scale, (int)flag);
 
@@ -1093,22 +1098,16 @@ static void ourCustomRender13(void *self, void *filter, void *layer, void *ctx,
     ensurePipeline(device);
     if (!g_shaderLibrary) { lglog("ourCustomRender13: no shader library"); return; }
 
-    ensureUniforms(device, w, h);
-    if (!g_uniformsBuf) { lglog("ourCustomRender13: no uniforms buf"); return; }
-    updateUniformsForFrame(w, h);
-    R13TRACE("R13[%llu] pipeline+uniforms ready", callN);
-
-    LGUniforms lu = *(LGUniforms *)g_uniformsBuf.contents;
+    LGUniforms lu = uniformsForFrame(w, h);
     uint32_t ftype = filter
         ? *(uint32_t *)((uint8_t *)filter + g_filterAtomOffset) : 0;
     bool darkTint = false;
-    const LGHostParams *hp = lgHostParamsForAtom(ftype, &darkTint);
+    float glare = 0.5f;
+    const LGHostParams hostParams = lgHostParamsForAtom(ftype, &darkTint, &glare);
+    const LGHostParams *hp = &hostParams;
     float shortestF = fminf((float)w, (float)h);
 
-    auto radiusIt = g_radiusRoutes.find(ftype);
-    float radiusRatio = radiusIt != g_radiusRoutes.end()
-        ? radiusIt->second.radiusRatio : hp->radiusRatio;
-    lu.radius          = radiusRatio * shortestF;
+    lu.radius = hp->radiusRatio * shortestF;
     float maxBezel = !strcmp(hp->prefPrefix, "CoverSheet")
         ? kCoverSheetMaxBezelPx : kMaxBezelPx;
     lu.bezelWidth      = fminf(hp->bezelRatio * shortestF, maxBezel);
@@ -1116,7 +1115,7 @@ static void ourCustomRender13(void *self, void *filter, void *layer, void *ctx,
     lu.refractionScale    = hp->refractionScale;
     lu.refractiveIndex    = hp->refractiveIndex;
     lu.dispersionStrength = hp->dispersionStrength;
-    lu.fresnelGlareStrength = g_fresnelGlareStrength;
+    lu.fresnelGlareStrength = glare;
     lu.dockOptics = strcmp(hp->prefPrefix, kLGHostRegistry[LGHostIdentifierDock].preferencePrefix) == 0;
     if (lu.dockOptics) {
         lu.fresnelGlareStrength *= kLGHostRegistry[LGHostIdentifierDock].specularOpacity;
@@ -1132,16 +1131,17 @@ static void ourCustomRender13(void *self, void *filter, void *layer, void *ctx,
 
     id<MTLTexture> clockMask = nil;
     if (!strcmp(hp->prefPrefix, "Clock")) {
-        clockMask = lgClockMaskTexture(device);
+        float maskScale = 1.0f, maskBezel = 0.0f;
+        clockMask = lgClockMaskTexture(device, &maskScale, &maskBezel);
         lu.useGlyphMask = clockMask ? 1.f : 0.f;
         if (clockMask) {
 
-            float maskPointWidth = (float)clockMask.width / g_clockMaskImageScale;
-            float maskPointHeight = (float)clockMask.height / g_clockMaskImageScale;
+            float maskPointWidth = (float)clockMask.width / maskScale;
+            float maskPointHeight = (float)clockMask.height / maskScale;
             float pixelsPerPointX = maskPointWidth > 0.0f ? (float)w / maskPointWidth : 1.0f;
             float pixelsPerPointY = maskPointHeight > 0.0f ? (float)h / maskPointHeight : 1.0f;
             float pixelsPerPoint = fminf(pixelsPerPointX, pixelsPerPointY);
-            lu.bezelWidth = fmaxf(1.0f, g_clockMaskBezelWidthPoints * pixelsPerPoint);
+            lu.bezelWidth = fmaxf(1.0f, maskBezel * pixelsPerPoint);
         }
     } else if (!strcmp(hp->prefPrefix, "CoverSheet")) {
 
@@ -1174,6 +1174,7 @@ static void ourCustomRender13(void *self, void *filter, void *layer, void *ctx,
                 lu.radius = 39.0f * pixelsPerPoint;
             }
         }
+#if LIQUIDASS_DEBUG
         static uint32_t sLastCoverOrientation = UINT32_MAX;
         static int sInitialCoverStateLogs = 0;
         uint32_t previousOrientation = __sync_lock_test_and_set(
@@ -1189,14 +1190,7 @@ static void ourCustomRender13(void *self, void *filter, void *layer, void *ctx,
                   w, h, lu.useGlyphMask, lu.lensOrigin.x, lu.lensOrigin.y,
                   lu.radius);
         }
-    }
-
-    if (g_radiusRoutes.find(ftype) != g_radiusRoutes.end()) {
-        static int sPrefsGeometryLogs = 0;
-        if (__sync_fetch_and_add(&sPrefsGeometryLogs, 1) < 20) {
-            lglog("prefs render atom=0x%x tex=%llux%llu ratio=%.4f radius=%.2f bezel=%.2f",
-                  ftype, w, h, radiusRatio, lu.radius, lu.bezelWidth);
-        }
+#endif
     }
 
     R13TRACE("R13[%llu] before g_origGaussR13(%p)", callN, (void *)g_origGaussR13);
@@ -1207,7 +1201,9 @@ static void ourCustomRender13(void *self, void *filter, void *layer, void *ctx,
         g_origGaussR13(self, filter, layer, ctx, opacity, surface,
                        0.0f, flag, cm, shape, out);
     }
+#if LIQUIDASS_DEBUG
     uint64_t t_afterGauss = mach_absolute_time();
+#endif
     R13TRACE("R13[%llu] after g_origGaussR13", callN);
 
     rawCmdBuf = *(void **)(metalCtx + g_cmdBufOffset);
@@ -1245,6 +1241,7 @@ static void ourCustomRender13(void *self, void *filter, void *layer, void *ctx,
     lu.outputResolution =
         simd_make_float2((float)destTex.width, (float)destTex.height);
 
+#if LIQUIDASS_DEBUG
     os_unfair_lock_lock(&g_loggedRenderAtomsLock);
     bool firstSuccessfulAtom = g_loggedRenderAtoms.insert(ftype).second;
     os_unfair_lock_unlock(&g_loggedRenderAtomsLock);
@@ -1254,6 +1251,7 @@ static void ourCustomRender13(void *self, void *filter, void *layer, void *ctx,
               (unsigned long)destTex.width, (unsigned long)destTex.height, lu.radius,
               lu.bezelWidth, lu.useGlyphMask);
     }
+#endif
     R13TRACE("R13[%llu] CA destination surf=%p tex=%p dims=%lux%lu",
              callN, destSurf, rawDestTex,
              (unsigned long)destTex.width, (unsigned long)destTex.height);
@@ -1261,7 +1259,9 @@ static void ourCustomRender13(void *self, void *filter, void *layer, void *ctx,
     if (!g_stopEncoders) { lglog("ourCustomRender13: null stopEncoders"); return; }
     R13TRACE("R13[%llu] before stopEncoders(%p)", callN, (void *)g_stopEncoders);
     g_stopEncoders(ctx);
+#if LIQUIDASS_DEBUG
     uint64_t t_afterStop = mach_absolute_time();
+#endif
     R13TRACE("R13[%llu] after stopEncoders, before encoder", callN);
 
     rawCmdBuf = *(void **)(metalCtx + g_cmdBufOffset);
@@ -1291,11 +1291,14 @@ static void ourCustomRender13(void *self, void *filter, void *layer, void *ctx,
     [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     [enc endEncoding];
 
+#if LIQUIDASS_DEBUG
     uint64_t t_afterOurs = mach_absolute_time();
+#endif
     R13TRACE("R13[%llu] after our compute dispatch", callN);
 
     R13TRACE("R13[%llu] DONE", callN);
 
+#if LIQUIDASS_DEBUG
     tsum_stop  += (t_afterStop  - t_afterGauss);
     tsum_ours  += (t_afterOurs  - t_afterStop);
     tsum_gauss += (t_afterGauss - t_start);
@@ -1313,16 +1316,19 @@ static void ourCustomRender13(void *self, void *filter, void *layer, void *ctx,
         tsum_stop = tsum_ours = tsum_gauss = 0;
         tcount = 0;
     }
+#endif
 #undef R13TRACE
 }
 
 // cloned descriptors must report non identity while hooked descriptors keep stock identity
 static int ourIdentityStub(void *self, void *filter) {
+#if LIQUIDASS_DEBUG
     static bool identityLogged = false;
     if (!identityLogged) {
         identityLogged = true;
         lglog("ourIdentityStub: first call, CA is dispatching into our vtable (self=%p filter=%p)", self, filter);
     }
+#endif
     return 0;
 }
 
@@ -1355,20 +1361,24 @@ static void ourGaussianRenderHook(void *self, void *filter, void *layer, void *c
     uint32_t atom = filter
         ? *(uint32_t *)((uint8_t *)filter + g_filterAtomOffset) : 0;
     if (lgIsCustomAtom(atom)) {
+#if LIQUIDASS_DEBUG
         static int loggedCustomDispatch = 0;
         if (__sync_bool_compare_and_swap(&loggedCustomDispatch, 0, 1)) {
             lglog("hook: first custom render atom=0x%x self=%p filter=%p",
                   atom, self, filter);
         }
+#endif
         ourCustomRender13(self, filter, layer, ctx, opacity, surface,
                           scale, flag, cm, shape, out);
         return;
     }
+#if LIQUIDASS_DEBUG
     static int loggedStockDispatch = 0;
     if (__sync_bool_compare_and_swap(&loggedStockDispatch, 0, 1)) {
         lglog("hook: first stock Gaussian forwarded atom=0x%x self=%p filter=%p",
               atom, self, filter);
     }
+#endif
     if (g_origGaussR13) {
         g_origGaussR13(self, filter, layer, ctx, opacity, surface,
                        scale, flag, cm, shape, out);
@@ -1382,11 +1392,13 @@ static void ourGaussianRender14Hook(void *self, void *filter, void *layer, void 
     uint32_t atom = filter
         ? *(uint32_t *)((uint8_t *)filter + g_filterAtomOffset) : 0;
     if (lgIsCustomAtom(atom)) {
+#if LIQUIDASS_DEBUG
         static int loggedCustomDispatch = 0;
         if (__sync_bool_compare_and_swap(&loggedCustomDispatch, 0, 1)) {
             lglog("hook: first iOS 14 custom render atom=0x%x self=%p filter=%p",
                   atom, self, filter);
         }
+#endif
         g_inLegacyRender = true;
         g_legacyRenderOffset = offset;
         ourCustomRender13(self, filter, layer, ctx, opacity, surface,
@@ -1404,11 +1416,13 @@ static int ourGaussianIdentityHook(void *self, void *filter) {
     uint32_t atom = filter
         ? *(uint32_t *)((uint8_t *)filter + g_filterAtomOffset) : 0;
     if (lgIsCustomAtom(atom)) {
+#if LIQUIDASS_DEBUG
         static int loggedCustomIdentity = 0;
         if (__sync_bool_compare_and_swap(&loggedCustomIdentity, 0, 1)) {
             lglog("hook: first custom identity forced nonidentity atom=0x%x self=%p filter=%p",
                   atom, self, filter);
         }
+#endif
         return 0;
     }
     return g_origGaussIdentity
@@ -1525,7 +1539,9 @@ static bool registerCustomFilter(void) {
         if (startupRetries < 5) ++startupRetries;
         lglog("registerCustomFilter: filter_table null, retrying in %dms", delayMs);
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delayMs * NSEC_PER_MSEC),
-                       dispatch_get_global_queue(QOS_CLASS_UTILITY, 0),
+                       // This gates visible UI. Utility work can be deferred for
+                       // tens of seconds while the system is launching.
+                       dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0),
                        ^{ registerCustomFilter(); });
         return false;
     }
@@ -1647,13 +1663,13 @@ static bool registerCustomFilter(void) {
 
     lgStartPrefsObserver();
 
-    g_hostParams[0].atom = atomId;
+    { LGHostConfigGuard guard; g_hostParams[0].atom = atomId; }
     lgRegisterCustomAtom(atomId, registrationDescriptor);
     NSString *rootRefreshName = [[NSString stringWithUTF8String:kHostDefaults[0].typeName]
         stringByAppendingString:@".refresh"];
     uint32_t rootRefreshAtom = g_internAtom(rootRefreshName.UTF8String);
     if (rootRefreshAtom) {
-        g_refreshRoutes[rootRefreshAtom] = { 0, false };
+        { LGHostConfigGuard guard; g_refreshRoutes[rootRefreshAtom] = { 0, false }; }
         lgRegisterCustomAtom(rootRefreshAtom, registrationDescriptor);
     }
     for (int i = 1; i < kHostCount; i++) {
@@ -1662,23 +1678,23 @@ static bool registerCustomFilter(void) {
             continue;
         }
         uint32_t a = g_internAtom(kHostDefaults[i].typeName);
-        g_hostParams[i].atom = a;
+        { LGHostConfigGuard guard; g_hostParams[i].atom = a; }
         if (a && a != atomId) lgRegisterCustomAtom(a, registrationDescriptor);
         NSString *refreshName = [[NSString stringWithUTF8String:kHostDefaults[i].typeName]
             stringByAppendingString:@".refresh"];
         uint32_t refreshAtom = g_internAtom(refreshName.UTF8String);
         if (refreshAtom) {
-            g_refreshRoutes[refreshAtom] = { i, false };
+            { LGHostConfigGuard guard; g_refreshRoutes[refreshAtom] = { i, false }; }
             lgRegisterCustomAtom(refreshAtom, registrationDescriptor);
         }
         NSString *darkName = [[NSString stringWithUTF8String:kHostDefaults[i].typeName] stringByAppendingString:@".dark"];
         uint32_t da = g_internAtom(darkName.UTF8String);
-        g_darkAtoms[i] = da;
+        { LGHostConfigGuard guard; g_darkAtoms[i] = da; }
         if (da && da != a) lgRegisterCustomAtom(da, registrationDescriptor);
         NSString *darkRefreshName = [darkName stringByAppendingString:@".refresh"];
         uint32_t darkRefreshAtom = g_internAtom(darkRefreshName.UTF8String);
         if (darkRefreshAtom) {
-            g_refreshRoutes[darkRefreshAtom] = { i, true };
+            { LGHostConfigGuard guard; g_refreshRoutes[darkRefreshAtom] = { i, true }; }
             lgRegisterCustomAtom(darkRefreshAtom, registrationDescriptor);
         }
         if (lgUsesDynamicRadiusRoute(i)) {
@@ -1687,28 +1703,28 @@ static bool registerCustomFilter(void) {
                     stringByAppendingFormat:@".r%d", step];
                 uint32_t ra = g_internAtom(radiusName.UTF8String);
                 if (ra) {
-                    g_radiusRoutes[ra] = { i, (float)step / (float)kDynamicRadiusSteps, false };
+                    { LGHostConfigGuard guard; g_radiusRoutes[ra] = { i, (float)step / (float)kDynamicRadiusSteps, false }; }
                     lgRegisterCustomAtom(ra, registrationDescriptor);
                     NSString *radiusRefreshName = [radiusName stringByAppendingString:@".refresh"];
                     uint32_t radiusRefreshAtom = g_internAtom(radiusRefreshName.UTF8String);
                     if (radiusRefreshAtom) {
-                        g_radiusRoutes[radiusRefreshAtom] =
-                            { i, (float)step / (float)kDynamicRadiusSteps, false };
+                        { LGHostConfigGuard guard; g_radiusRoutes[radiusRefreshAtom] =
+                            { i, (float)step / (float)kDynamicRadiusSteps, false }; }
                         lgRegisterCustomAtom(radiusRefreshAtom, registrationDescriptor);
                     }
                 }
                 NSString *darkRadiusName = [radiusName stringByAppendingString:@".dark"];
                 uint32_t rda = g_internAtom(darkRadiusName.UTF8String);
                 if (rda) {
-                    g_radiusRoutes[rda] = { i, (float)step / (float)kDynamicRadiusSteps, true };
+                    { LGHostConfigGuard guard; g_radiusRoutes[rda] = { i, (float)step / (float)kDynamicRadiusSteps, true }; }
                     lgRegisterCustomAtom(rda, registrationDescriptor);
                     NSString *darkRadiusRefreshName =
                         [darkRadiusName stringByAppendingString:@".refresh"];
                     uint32_t darkRadiusRefreshAtom =
                         g_internAtom(darkRadiusRefreshName.UTF8String);
                     if (darkRadiusRefreshAtom) {
-                        g_radiusRoutes[darkRadiusRefreshAtom] =
-                            { i, (float)step / (float)kDynamicRadiusSteps, true };
+                        { LGHostConfigGuard guard; g_radiusRoutes[darkRadiusRefreshAtom] =
+                            { i, (float)step / (float)kDynamicRadiusSteps, true }; }
                         lgRegisterCustomAtom(darkRadiusRefreshAtom, registrationDescriptor);
                     }
                 }

@@ -1,5 +1,7 @@
+#pragma once
 #import "DockRefraction.h"
 #include <stdlib.h>
+#include <algorithm>
 
 static unsigned LGClockDistanceAt(const uint8_t *distances, size_t width, size_t height,
                                   ptrdiff_t x, ptrdiff_t y) {
@@ -33,8 +35,8 @@ static void LGClockGlyphDistances(uint8_t *distances, const uint8_t *coverage,
                 unsigned alongColumn = LGClockDistanceAt(distances, width, height, x, y - step) + 3;
                 unsigned diagonalA = LGClockDistanceAt(distances, width, height, x - step, y - step) + 4;
                 unsigned diagonalB = LGClockDistanceAt(distances, width, height, x + step, y - step) + 4;
-                unsigned nearest = MIN(MIN(alongRow, alongColumn), MIN(diagonalA, diagonalB));
-                *distance = (uint8_t)MIN(*distance, nearest);
+                unsigned nearest = std::min(std::min(alongRow, alongColumn), std::min(diagonalA, diagonalB));
+                *distance = (uint8_t)std::min<unsigned>(*distance, nearest);
             }
         }
     }
@@ -42,6 +44,9 @@ static void LGClockGlyphDistances(uint8_t *distances, const uint8_t *coverage,
 
 static CGImageRef LGCreateRefractedClockImage(CGImageRef source, CGRect crop,
                                             CGImageRef glyphs, CGFloat displayScale, CGFloat level) {
+    if (!glyphs || !LGImageCropIsValid(source, crop) || !isfinite(displayScale) ||
+        displayScale <= 0.0 || !isfinite(level)) return NULL;
+    level = fmax(0.0, fmin(1.0, level));
     size_t width = CGImageGetWidth(glyphs);
     size_t height = CGImageGetHeight(glyphs);
     size_t sourceWidth = CGImageGetWidth(source);
@@ -73,7 +78,7 @@ static CGImageRef LGCreateRefractedClockImage(CGImageRef source, CGRect crop,
 
     CGFloat edgeWidth = 3.5 * displayScale;
     CGFloat strength = 3.0 * displayScale * level;
-    unsigned limit = (unsigned)MIN(255.0, ceil(3.0 * edgeWidth) + 3.0);
+    unsigned limit = (unsigned)std::min(255.0, ceil(3.0 * edgeWidth) + 3.0);
     LGClockGlyphDistances(distances, coverage, maskStride, width, height, limit);
 
     CGFloat scaleX = CGRectGetWidth(crop) / width;

@@ -7,10 +7,15 @@ include $(THEOS)/makefiles/common.mk
 TWEAK_NAME = LiquidGlass16
 
 LiquidGlass16_FILES = Tweak.xm LGGlassView.m
-LiquidGlass16_CFLAGS = -fobjc-arc
+LG_DIAGNOSTICS ?= 0
+LiquidGlass16_CFLAGS = -fobjc-arc -DLG_ENABLE_DIAGNOSTICS=$(LG_DIAGNOSTICS)
 LiquidGlass16_FRAMEWORKS = UIKit QuartzCore CoreImage CoreMotion
 
 include $(THEOS_MAKE_PATH)/tweak.mk
 
 SUBPROJECTS += Preferences LiveRenderer Spotlight
 include $(THEOS_MAKE_PATH)/aggregate.mk
+
+.PHONY: test
+test:
+	./tests/run.sh

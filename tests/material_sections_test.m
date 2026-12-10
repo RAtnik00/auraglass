@@ -56,6 +56,20 @@ int main(void) {
         settings[key(LGMaterialSectionSearch, @"GlassTint")] = @"invalid";
         near(LGReadSectionMaterial(LGMaterialSectionSearch).level, 1);
         near(LGReadSectionMaterial(LGMaterialSectionSearch).tint, 0);
+        settings[@"GlassLevel"] = @65; settings[@"GlassTint"] = @20;
+        settings[key(LGMaterialSectionSearch, @"GlassLevel")] = @(NAN);
+        settings[key(LGMaterialSectionSearch, @"GlassTint")] = @(INFINITY);
+        near(LGReadSectionMaterial(LGMaterialSectionSearch).level, .65);
+        near(LGReadSectionMaterial(LGMaterialSectionSearch).tint, .20);
+        // Unknown keys and invalid sections must never route to global writes.
+        assert(LGSectionPreferenceKey(LGMaterialSectionDock, CFSTR("typo")) == NULL);
+        assert(LGSectionPreferenceKey(LGMaterialSectionGlobal, CFSTR("UseCustom")) == NULL);
+        assert(LGSectionPreferenceKey(LGMaterialSectionDock, NULL) == NULL);
+        assert(LGSectionPreferenceKey((LGMaterialSection)-1, CFSTR("GlassLevel")) == NULL);
+        assert(LGSectionPreferenceKey(LGMaterialSectionCount, CFSTR("GlassTint")) == NULL);
+        assert(!LGSectionUsesCustomMaterial((LGMaterialSection)-1));
+        assert(!LGSectionUsesCustomMaterial(LGMaterialSectionCount));
+        near(LGReadSectionMaterial(LGMaterialSectionCount).level, .65);
         puts("material sections: passed");
     }
 }

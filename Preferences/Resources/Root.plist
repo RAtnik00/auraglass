@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
 	<key>title</key>
-	<string>Liquid Glass</string>
+	<string>Aura Glass</string>
 	<key>items</key>
 	<array>
 		<dict>
@@ -216,7 +216,7 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>Сброс затрагивает только оформление LiquidGlass16.</string>
+			<string>Сброс затрагивает только оформление Aura Glass.</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -232,7 +232,7 @@
 			<key>label</key>
 			<string></string>
 			<key>footerText</key>
-			<string>LiquidGlass16 · RAtnik00</string>
+			<string>Aura Glass · RAtnik00</string>
 		</dict>
 	</array>
 </dict>

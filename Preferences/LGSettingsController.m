@@ -390,8 +390,8 @@ static UIView *LGPreviewIconRow(NSArray<NSString *> *symbols, NSArray<UIColor *>
 }
 - (void)readRendererStatus:(int)token {
     uint64_t version = 0;
-    if (notify_get_state(token, &version) == NOTIFY_STATUS_OK &&
-        version >= LGRendererDockAndFoldersVersion && version <= LGRendererProtocolVersion) LGLiveRendererVersion = version;
+    if (notify_get_state(token, &version) != NOTIFY_STATUS_OK) version = 0;
+    LGLiveRendererVersion = LGValidRendererVersion(version);
     [self setNeedsLayout];
 }
 - (void)layoutSubviews {
@@ -459,7 +459,7 @@ static UIView *LGPreviewIconRow(NSArray<NSString *> *symbols, NSArray<UIColor *>
 }
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"Liquid Glass";
+    self.title = @"Aura Glass";
     self.materialPreview = [[LGSettingsPreview alloc] initWithFrame:CGRectMake(0, 0, [self resolveSettingsTable].bounds.size.width, 220)];
     [self resolveSettingsTable].tableHeaderView = self.materialPreview;
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(accessibilityChanged:)
@@ -537,7 +537,7 @@ static UIView *LGPreviewIconRow(NSArray<NSString *> *symbols, NSArray<UIColor *>
 }
 - (void)setPreferenceValue:(id)value specifier:(PSSpecifier *)specifier {
     NSString *key = [specifier propertyForKey:@"key"];
-    if (!key.length || ![value isKindOfClass:NSNumber.class]) return;
+    if (![key isKindOfClass:NSString.class] || !key.length || ![value isKindOfClass:NSNumber.class]) return;
     if ([key isEqualToString:@"GlassLevel"] || [key isEqualToString:@"GlassTint"])
         value = @(LGNormalizeGlassPreference((__bridge CFStringRef)key, [value doubleValue]) * 100.0);
     CFPreferencesSetAppValue((__bridge CFStringRef)key, (__bridge CFPropertyListRef)value, LGGlassPreferencesDomain());
@@ -629,7 +629,7 @@ static UIView *LGPreviewIconRow(NSArray<NSString *> *symbols, NSArray<UIColor *>
 - (void)viewDidLoad {
     _specifiers = [self loadSpecifiersFromPlistName:@"Section" target:self];
     [super viewDidLoad];
-    self.title = @[@"Liquid Glass", @"Dock", @"Папки", @"Уведомления", @"Пункт управления", @"Поиск"][self.materialSection];
+    self.title = @[@"Aura Glass", @"Dock", @"Папки", @"Уведомления", @"Пункт управления", @"Поиск"][self.materialSection];
     self.materialPreview.materialSection = self.materialSection;
     [self.materialPreview refresh];
 }
@@ -641,8 +641,10 @@ static UIView *LGPreviewIconRow(NSArray<NSString *> *symbols, NSArray<UIColor *>
     return @(LGReadSectionSlider(section, (__bridge CFStringRef)key) * 100.0);
 }
 - (void)setPreferenceValue:(id)value specifier:(PSSpecifier *)specifier {
+    if (self.materialSection <= LGMaterialSectionGlobal || self.materialSection >= LGMaterialSectionCount) return;
     NSString *key = [specifier propertyForKey:@"key"];
-    if (!key.length || ![value isKindOfClass:NSNumber.class]) return;
+    if (![key isKindOfClass:NSString.class] || !key.length || ![value isKindOfClass:NSNumber.class]) return;
+    if (![key isEqualToString:@"UseCustom"] && ![key isEqualToString:@"GlassLevel"] && ![key isEqualToString:@"GlassTint"]) return;
     BOOL toggle = [key isEqualToString:@"UseCustom"];
     if (toggle && [value boolValue]) {
         for (NSString *slider in @[@"GlassLevel", @"GlassTint"]) {

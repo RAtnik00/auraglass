@@ -1,3 +1,4 @@
+#pragma once
 #import <CoreGraphics/CoreGraphics.h>
 #include <dispatch/dispatch.h>
 #include <math.h>
@@ -6,6 +7,7 @@
 static const CGFloat LGMaximumRefractionShift = 9.0;
 
 static CGContextRef LGCreatePixelContext(size_t width, size_t height) {
+    if (!width || !height || width > SIZE_MAX / 4 || height > SIZE_MAX / (width * 4)) return NULL;
     CGColorSpaceRef colorSpace = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
     if (!colorSpace) {
         return NULL;
@@ -15,6 +17,13 @@ static CGContextRef LGCreatePixelContext(size_t width, size_t height) {
         kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
     CGColorSpaceRelease(colorSpace);
     return context;
+}
+
+static bool LGImageCropIsValid(CGImageRef source, CGRect rect) {
+    if (!source || !isfinite(rect.origin.x) || !isfinite(rect.origin.y) ||
+        !isfinite(rect.size.width) || !isfinite(rect.size.height) || CGRectIsEmpty(rect)) return false;
+    CGRect bounds = CGRectMake(0, 0, CGImageGetWidth(source), CGImageGetHeight(source));
+    return CGRectContainsRect(bounds, rect);
 }
 
 struct LGRoundedLens {
@@ -141,6 +150,10 @@ static void LGSamplePixel(const uint8_t *source, size_t stride, size_t width, si
 
 static CGImageRef LGCreateRefractedRoundedImage(CGImageRef source, CGRect rect, CGFloat cornerRadius,
                                                 CGFloat level, CGFloat centerOpacity = 1.0) {
+    if (!LGImageCropIsValid(source, rect) || !isfinite(cornerRadius) ||
+        !isfinite(level) || !isfinite(centerOpacity)) return NULL;
+    level = fmax(0.0, fmin(1.0, level));
+    centerOpacity = fmax(0.0, fmin(1.0, centerOpacity));
     size_t sourceWidth = CGImageGetWidth(source);
     size_t sourceHeight = CGImageGetHeight(source);
     size_t width = (size_t)CGRectGetWidth(rect);
