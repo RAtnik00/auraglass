@@ -2,77 +2,38 @@
 
 ![Aura Glass](distribution/aura-glass/icon.png)
 
-**Версия пакета: 0.1.0** · RAtnik00
+**Version 0.1.0** · RAtnik00
 
-Стеклянные материалы для SpringBoard и Spotlight на rootless iOS 16.
+Customizable glass materials for SpringBoard and Spotlight on rootless iOS 16. Aura Glass styles the Dock, folders, notifications, Control Center, the volume HUD, Lock Screen controls, and Search.
 
-Настройки находятся в **Настройки → Aura Glass**:
+Open **Settings → Aura Glass** to blend the system material with glass, adjust the tint, choose one of three presets, or customize individual sections. Press and hold a live preview to compare it with the original material.
 
-- плавное смешивание стокового материала и стекла;
-- тонировка, три готовых стиля и отдельные параметры разделов;
-- живые образцы с системными иконками и сравнением при удержании;
-- сброс оформления с подтверждением.
+## Compatibility
 
-## Совместимость
+The previous working build was tested on **iPhone X (iPhone10,6, arm64), iOS 16.7.5**. The renamed package passed build and migration tests. It includes arm64 and arm64e slices. Device testing for arm64e and other iOS versions is pending.
 
-Проверено на **iPhone X (iPhone10,6, arm64), iOS 16.7.5**. Пакет содержит срезы
-`arm64` и `arm64e`; проверка на устройстве arm64e пока не выполнена.
-Твик использует частные интерфейсы UIKit и QuartzCore, поэтому сборка для
-других версий iOS не означает подтверждённую совместимость.
+Requires a rootless jailbreak, Substrate-compatible tweak injection, and PreferenceLoader. The keyboard keeps its system appearance.
 
-Нужны rootless jailbreak, загрузчик твиков с совместимостью Substrate
-и PreferenceLoader. Клавиатуру твик не оформляет.
+The package ID is `io.github.ratnik00.auraglass`. The installer replaces the previous package and imports its preferences when the new settings files are absent. After updating the renderer, use a jailbreak-preserving userspace reboot to reload backboardd.
 
-## Сборка и проверки
+## Build and test
 
-На macOS с Theos и SDK iOS 16.5:
+On macOS with Theos and the iOS 16.5 SDK:
 
 ```sh
 make test
 ./tests/run.sh --sanitize
 make clean
 make FINALPACKAGE=1 package
-python3 tests/package_manifest_test.py packages/<имя-пакета>.deb --release
+python3 tests/package_manifest_test.py packages/io.github.ratnik00.auraglass_0.1.0_iphoneos-arm64.deb --release
 ```
 
-Тесты проверяют геометрию шторок, пресеты, наследование настроек,
-сброс и восстановление при ошибке, состояние рендерера, декодирование
-инструкций ARM64 и обработку некорректной геометрии снимков.
-Проверка пакета контролирует его содержимое, фильтры процессов,
-архитектуры и наличие лицензии.
+The tests cover material settings, shade geometry, reset handling, renderer status, refraction, ARM64 decoding, and preference migration. The package check verifies the payload, process filters, architecture slices, and license.
 
-Подробные сообщения SpringBoard по умолчанию отключены. Для разработки:
-`make LG_DIAGNOSTICS=1 package`.
+## Distribution
 
-## Перед публикацией
+Add the [RAtnik00 tweak repository](https://ratnik00.github.io/repo/) to Sileo or Zebra. The package icon and depictions are in [distribution/aura-glass](distribution/aura-glass).
 
-Установить чистый пакет и проверить на устройстве:
+## License
 
-1. Повторное открытие настроек, все стили, индивидуальные параметры и сброс.
-2. Удержание образца, отпускание, отмену жеста и выход со страницы.
-3. Dock после перезапуска, открытие папок, Spotlight и возврат из поиска.
-4. Обе шторки, уведомления и их группы, ползунки и раскрытые элементы Пункта управления.
-5. Громкость вне Пункта управления, кнопки блокировки и режим редактирования.
-6. Светлую/тёмную темы, уменьшение прозрачности и уменьшение движения.
-
-После изменения `AuraGlassRenderer.dylib` нужно перезапустить и
-backboardd: обычный respring может оставить старый рендерер в памяти.
-Для полной проверки выполнить userspace reboot доступным на устройстве
-способом, сохранив работу jailbreak. Сам пакет не завершает backboardd.
-
-## Лицензия
-
-GPL-3.0-only. Использованы адаптации Liquid (Gl)ass 0.1.0b
-[dylv и участников проекта](https://github.com/winaviation-tweaks/liquidass/tree/0.1.0b).
-Сохранены атрибуция исходных файлов и [полный текст лицензии](LICENSE).
-Исходный код: [RAtnik00/auraglass](https://github.com/RAtnik00/auraglass).
-
-## Материалы для Sileo и Zebra
-
-В [distribution/aura-glass](distribution/aura-glass) находятся иконка,
-HTML-карточка пакета и нативная JSON-карточка Sileo. Инструкции по подключению
-к будущему APT-источнику — в [distribution/README.md](distribution/README.md).
-GitHub-репозиторий с исходниками сам по себе не является APT-источником.
-Идентификатор пакета: `io.github.ratnik00.auraglass`. При установке старый
-пакет заменяется, сохранённые настройки копируются в новый домен без
-перезаписи уже настроенного Aura Glass.
+[GPL-3.0-only](LICENSE). Includes code adapted from [Liquid (Gl)ass 0.1.0b by dylv and contributors](https://github.com/winaviation-tweaks/liquidass/tree/0.1.0b).
