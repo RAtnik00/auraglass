@@ -60,12 +60,13 @@
     CALayer *layer = self.layer;
     if (self.mask && layer.mask == self.mask) layer.mask = nil;
     if (self.rounded) {
-        if (layer.cornerRadius == self.appliedRadius &&
-            layer.maskedCorners == (kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner)) {
-            layer.cornerRadius = self.originalRadius;
+        // UIKit may update the radius independently during the transition.
+        // Restore each property we still own instead of leaving our bottom-only
+        // corners behind when just one native property has changed.
+        if (layer.cornerRadius == self.appliedRadius) layer.cornerRadius = self.originalRadius;
+        if (layer.maskedCorners == (kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner))
             layer.maskedCorners = self.originalCorners;
-            layer.masksToBounds = self.originalClips;
-        }
+        if (layer.masksToBounds) layer.masksToBounds = self.originalClips;
         self.rounded = NO;
     }
 }

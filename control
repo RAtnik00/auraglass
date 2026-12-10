@@ -1,8 +1,10 @@
 Package: io.github.ratnik00.liquidglass16
-Name: LiquidGlass16
+Name: Aura Glass
 Version: 0.1.0
 Architecture: iphoneos-arm64
-Description: iOS 27-style glass effects for SpringBoard on iOS 16.
+Description: Customizable glass materials for SpringBoard and Spotlight on rootless iOS 16.
 Maintainer: RAtnik00
 Section: Tweaks
 Depends: mobilesubstrate, preferenceloader (>= 2.2.3), firmware (>= 16.0), firmware (<< 17.0)
+License: GPL-3.0-only
+Author: RAtnik00

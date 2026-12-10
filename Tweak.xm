@@ -1,7 +1,6 @@
-#import <os/log.h>
+#import "LGDiagnostics.h"
 #import "LGGlassView.h"
 #import <CoreMotion/CoreMotion.h>
-#import <UIKit/UIGestureRecognizerSubclass.h>
 #import <UIKit/UIKit.h>
 #import <UIKit/UIGestureRecognizerSubclass.h>
 #import <QuartzCore/QuartzCore.h>
@@ -71,7 +70,6 @@ static void LGRefreshEditingButtonLayouts(UIView *view);
 @property (nonatomic, readonly) UIView *backgroundView;
 @end
 
-static char DockRimKey;
 static char DockBaseGlassViewKey;
 static char DockTouchObserverKey;
 static char DockAdaptiveSampleKey;
@@ -95,13 +93,6 @@ static const CGFloat LGDockWallpaperFeatherWidth = 4.0;
 - (BOOL)isLockScreenVisible;
 @end
 
-static char DockGlassKey;
-static char DockGlassLayerKey;
-static char DockSolidLayerKey;
-static char DockTintKey;
-static char DockReportedSolidKey;
-static char DockDiagnosticStateKey;
-static NSString *const LGBuildStamp = @(__DATE__ " " __TIME__);
 
 static BOOL LGHomeScreenIsVisible(UIView *dock) {
     UIWindow *window = dock.window;
@@ -316,7 +307,7 @@ static UIImage *LGRenderWallpaper(UIView *target, NSString *surface, CGFloat lay
     Class<LGWallpaperController> controllerClass =
         (Class<LGWallpaperController>)NSClassFromString(@"SBWallpaperController");
     if (!class_getClassMethod(controllerClass, @selector(sharedInstance))) {
-        NSLog(@"[LiquidGlass16] Wallpaper controller unavailable");
+        LG_DEBUG_LOG(@"[LiquidGlass16] Wallpaper controller unavailable");
         return nil;
     }
 
@@ -352,12 +343,12 @@ static UIImage *LGRenderWallpaper(UIView *target, NSString *surface, CGFloat lay
             UIImage *image = LGRenderWallpaperView(wallpaper, target, usePresentedFrame,
                                                    cropScale, reuseFrame, render, &failure);
             if (image) {
-                NSLog(@"[LiquidGlass16] %@ wallpaper captured (%@, presented=%d, scale=%.3f)",
+                LG_DEBUG_LOG(@"[LiquidGlass16] %@ wallpaper captured (%@, presented=%d, scale=%.3f)",
                       surface, sourceNames[index], usePresentedFrame, cropScale);
                 return image;
             }
 
-            NSLog(@"[LiquidGlass16] %@ wallpaper capture failed (%@, presented=%d): %@",
+            LG_DEBUG_LOG(@"[LiquidGlass16] %@ wallpaper capture failed (%@, presented=%d): %@",
                   surface, sourceNames[index], usePresentedFrame, failure);
         }
     }
@@ -381,6 +372,9 @@ static CIContext *LGWallpaperImageContext(void) {
 
 static const CGFloat LGWallpaperCoreBlurSigma = 3.0;
 
+// Both the Core Image result and the fallback are owned by the caller.
+static CGImageRef LGCreateBlurredWallpaperCore(CGImageRef source, CGRect crop, CGFloat cropScale) CF_RETURNS_RETAINED;
+
 static CGImageRef LGCreateBlurredWallpaperCore(CGImageRef source, CGRect crop, CGFloat cropScale) {
     CGRect bounds = CGRectMake(0, 0, CGImageGetWidth(source), CGImageGetHeight(source));
     if (!CGRectContainsRect(bounds, crop)) return NULL;
@@ -391,7 +385,8 @@ static CGImageRef LGCreateBlurredWallpaperCore(CGImageRef source, CGRect crop, C
     CGRect ciCrop = CGRectMake(CGRectGetMinX(crop), CGRectGetHeight(bounds) - CGRectGetMaxY(crop),
                                CGRectGetWidth(crop), CGRectGetHeight(crop));
     CGImageRef image = [LGWallpaperImageContext() createCGImage:softened fromRect:ciCrop];
-    return image ?: CGImageCreateWithImageInRect(source, crop);
+    if (image) return image;
+    return CGImageCreateWithImageInRect(source, crop);
 }
 
 static CGImageRef LGCreateDiffusedRefraction(CGImageRef source, CGRect crop, CGFloat radius,
@@ -408,177 +403,11 @@ static CGImageRef LGCreateDiffusedRefraction(CGImageRef source, CGRect crop, CGF
     return result;
 }
 
-static UIColor *LGDockTint(CGImageRef crop) {
-    const size_t width = 8;
-    const size_t height = 3;
-    CGContextRef context = LGCreatePixelContext(width, height);
-    if (!context) {
-        return nil;
-    }
-    CGContextSetInterpolationQuality(context, kCGInterpolationHigh);
-    CGContextDrawImage(context, CGRectMake(0, 0, width, height), crop);
-
-    const uint8_t *pixels = (const uint8_t *)CGBitmapContextGetData(context);
-    size_t stride = CGBitmapContextGetBytesPerRow(context);
-    unsigned int channels[4] = {0};
-    for (size_t y = 0; y < height; ++y) {
-        for (size_t x = 0; x < width; ++x) {
-            const uint8_t *pixel = pixels + y * stride + x * 4;
-            for (size_t channel = 0; channel < 4; ++channel) {
-                channels[channel] += pixel[channel];
-            }
-        }
-    }
-    CGContextRelease(context);
-    if (!channels[3]) {
-        return nil;
-    }
-
-    // Keep dark wallpapers readable while carrying their hue into the solid fill.
-    CGFloat weight = 0.60 / channels[3];
-    return [UIColor colorWithRed:0.24 + channels[0] * weight
-                           green:0.24 + channels[1] * weight
-                            blue:0.24 + channels[2] * weight
-                           alpha:1.0];
-}
-
-static void LGUpdateDockFill(UIView *background, CALayer *rim, CGFloat level) {
-    UIColor *tint = objc_getAssociatedObject(background, &DockTintKey);
-    CALayer *solid = objc_getAssociatedObject(background, &DockSolidLayerKey);
-    if (!solid && level >= 1.0) {
-        return;
-    }
-    if (!solid) {
-        solid = [CALayer layer];
-        objc_setAssociatedObject(background, &DockSolidLayerKey, solid, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-
-    CALayer *preview = objc_getAssociatedObject(background, &DockGlassLayerKey);
-    if (solid.superlayer != background.layer) {
-        [background.layer insertSublayer:solid below:preview.superlayer == background.layer ? preview : rim];
-    }
-    solid.frame = rim.frame;
-    solid.cornerRadius = rim.cornerRadius;
-    solid.cornerCurve = rim.cornerCurve;
-    solid.backgroundColor = (tint ?: [UIColor colorWithWhite:0.32 alpha:1.0]).CGColor;
-    solid.opacity = 1.0 - level;
-}
-
-static void LGShowDockGlass(UIView *background, CALayer *rim, CGFloat level, NSUInteger attempt = 0) {
-    CALayer *preview = objc_getAssociatedObject(background, &DockGlassLayerKey);
-    if (level <= 0.0) {
-        [preview removeFromSuperlayer];
-        objc_setAssociatedObject(background, &DockGlassLayerKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        if (objc_getAssociatedObject(background, &DockTintKey)) {
-            objc_setAssociatedObject(background, &DockGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            return;
-        }
-    }
-
-    preview.opacity = 0.95 * level;
-    CGFloat tintAmount = level > 0.0 ? LGGlassTintAmount : 0.0;
-    NSArray *request = @[@(level), @(tintAmount)];
-    if (!background.window || [request isEqual:objc_getAssociatedObject(background, &DockGlassKey)]) {
-        return;
-    }
-
-    objc_setAssociatedObject(background, &DockGlassKey, request, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, attempt == 0 ? NSEC_PER_SEC / 4 : NSEC_PER_SEC / 2),
-                   dispatch_get_main_queue(), ^{
-        if (LGCurrentGlassLevel != level || (level > 0.0 && LGGlassTintAmount != tintAmount) ||
-            objc_getAssociatedObject(background, &DockGlassKey) != request) {
-            return;
-        }
-        if (!background.window || rim.superlayer != background.layer) {
-            objc_setAssociatedObject(background, &DockGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            return;
-        }
-        if (!LGHomeScreenIsVisible(background)) {
-            objc_setAssociatedObject(background, &DockGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            if (attempt < 2) {
-                LGShowDockGlass(background, rim, level, attempt + 1);
-            } else {
-                NSLog(@"[LiquidGlass16] Dock capture deferred (build=%@ level=%.0f keyWindow=%d)",
-                      LGBuildStamp, level * 100.0, background.window.isKeyWindow);
-            }
-            return;
-        }
-
-        __block UIColor *tint = nil;
-        UIImage *image = LGRenderWallpaper(background, @"Dock", LGHomeWallpaperScale(background),
-            ^CGImageRef(CGImageRef source, CGRect crop, CGFloat cropScale) {
-                CGRect bounds = CGRectMake(0, 0, CGImageGetWidth(source), CGImageGetHeight(source));
-                CGImageRef sample = CGImageCreateWithImageInRect(source, CGRectIntersection(crop, bounds));
-                if (sample) {
-                    tint = LGDockTint(sample);
-                    if (level <= 0.0) {
-                        return sample;
-                    }
-                    CGImageRelease(sample);
-                }
-                return LGCreateDiffusedRefraction(source, crop, rim.cornerRadius * cropScale, level,
-                                                  0.25 + 1.65 * tintAmount, 1.0);
-            });
-        if (objc_getAssociatedObject(background, &DockGlassKey) != request) {
-            return;
-        }
-        if (!image.CGImage) {
-            objc_setAssociatedObject(background, &DockGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            if (attempt < 2) {
-                LGShowDockGlass(background, rim, level, attempt + 1);
-            }
-            return;
-        }
-        if (tint) {
-            objc_setAssociatedObject(background, &DockTintKey, tint, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            [CATransaction begin];
-            [CATransaction setDisableActions:YES];
-            LGUpdateDockFill(background, rim, level);
-            [CATransaction commit];
-        }
-        if (level <= 0.0) {
-            NSLog(@"[LiquidGlass16] Dock solid wallpaper tint: %@", tint ? @"sampled" : @"fallback");
-            return;
-        }
-
-        CALayer *preview = objc_getAssociatedObject(background, &DockGlassLayerKey);
-        if (!preview) {
-            preview = [CALayer layer];
-            objc_setAssociatedObject(background, &DockGlassLayerKey, preview, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
-        preview.frame = rim.frame;
-        preview.cornerRadius = rim.cornerRadius;
-        preview.cornerCurve = rim.cornerCurve;
-        preview.masksToBounds = YES;
-        preview.opacity = 0.95 * level;
-        preview.contents = (__bridge id)image.CGImage;
-        [background.layer insertSublayer:preview below:rim];
-        NSLog(@"[LiquidGlass16] Dock glass installed");
-    });
-}
-
-static void LGLogDockRenderState(UIView *dock, UIView *background, CGFloat level, NSString *path) {
-    if (!dock.window) {
-        return;
-    }
-
-    NSString *state = [NSString stringWithFormat:@"path=%@ level=%.2f tintAlpha=%.3f nativeView=%@ nativeAlpha=%.2f nativeOpacity=%.2f",
-        path, level, LGGlassTintOpacity(level), NSStringFromClass(background.class), background.alpha, background.layer.opacity];
-    if ([state isEqualToString:objc_getAssociatedObject(dock, &DockDiagnosticStateKey)]) {
-        return;
-    }
-    objc_setAssociatedObject(dock, &DockDiagnosticStateKey, state, OBJC_ASSOCIATION_COPY_NONATOMIC);
-    NSLog(@"[LiquidGlass16] Dock %@", state);
-}
-
 @interface LGDockAdaptiveSample : NSObject
-@property (nonatomic, weak) UIWindow *window;
 @property (nonatomic, weak) UIView *background;
-@property (nonatomic) CGRect rect;
 @property (nonatomic) CGSize backgroundSize;
 @property (nonatomic, strong) NSNumber *luma;
 @property (nonatomic, strong) UIImage *wallpaperCore;
-@property (nonatomic) BOOL usesWallpaperCore;
 @property (nonatomic) BOOL wallpaperCoreShown;
 @property (nonatomic) CFTimeInterval retryAt;
 @property (nonatomic) BOOL needsRefresh;
@@ -626,14 +455,14 @@ static NSNumber *LGSampleDockBackdropLuma(UIView *background, UIImage **wallpape
 }
 
 static void LGShowDockWallpaperCore(LGDockAdaptiveSample *sample, LGGlassView *glass) {
-    BOOL show = sample.usesWallpaperCore && sample.wallpaperCore != nil;
+    BOOL show = sample.wallpaperCore != nil;
     if (sample.wallpaperCoreShown == show) return;
     [glass setWallpaperCoreImage:show ? sample.wallpaperCore : nil];
     sample.wallpaperCoreShown = show;
-    if (show) os_log(OS_LOG_DEFAULT, "[LiquidGlass16] Dock wallpaper core applied");
+    if (show) LG_DEBUG_LOG(@"[LiquidGlass16] Dock wallpaper core applied");
 }
 
-static void LGUpdateDockAdaptiveTint(UIView *dock, UIView *background, LGGlassView *glass, __unused BOOL live) {
+static void LGUpdateDockAdaptiveTint(UIView *dock, UIView *background, LGGlassView *glass) {
     const CGFloat LGGlassTintAmount = LGMaterialTintForView(dock);
     UIWindow *window = background.window;
     if (!window) return;
@@ -651,10 +480,7 @@ static void LGUpdateDockAdaptiveTint(UIView *dock, UIView *background, LGGlassVi
         sample.retryAt = 0.0;
     }
     sample.background = background;
-    sample.window = window;
-    sample.rect = rect;
     sample.backgroundSize = background.bounds.size;
-    sample.usesWallpaperCore = YES;
     BOOL needsSample = sample.needsRefresh || !sample.luma || !sample.wallpaperCore;
     if (needsSample && CACurrentMediaTime() >= sample.retryAt && CGRectIntersectsRect(rect, window.bounds)) {
         UIImage *core = nil;
@@ -777,21 +603,13 @@ static NSString *LGDockMotionBlockReason(LGGlassView *glass) {
     return LGHomeScreenIsVisible(glass) ? nil : @"Dock is not visible";
 }
 
-static void LGReportDockMotionGate(NSString *reason) {
-    static NSString *lastState;
-    NSString *state = reason ?: @"ready";
-    if ([lastState isEqualToString:state]) return;
-    lastState = state;
-    NSLog(@"[LiquidGlass16] Dock motion gate: %@", state);
-}
-
 static void LGStopDockMotionLighting(void) {
     if (!LGDockMotionGlass && !LGDockMotionManager.deviceMotionActive) {
         return;
     }
     ++LGDockMotionGeneration;
     [LGDockMotionManager stopDeviceMotionUpdates];
-    NSLog(@"[LiquidGlass16] Dock motion stopped");
+    LG_DEBUG_LOG(@"[LiquidGlass16] Dock motion stopped");
     [LGDockMotionGlass updateRimLightingOffset:CGPointZero];
     LGDockMotionGlass = nil;
     LGDockMotionOffset = CGPointZero;
@@ -800,7 +618,7 @@ static void LGStopDockMotionLighting(void) {
 static void LGUpdateDockMotionLighting(LGGlassView *glass) {
     NSString *reason = LGDockMotionBlockReason(glass);
     if (reason) {
-        LGReportDockMotionGate(reason);
+
         if (LGDockMotionGlass == glass) {
             LGStopDockMotionLighting();
         }
@@ -815,15 +633,14 @@ static void LGUpdateDockMotionLighting(LGGlassView *glass) {
         LGDockMotionManager.deviceMotionUpdateInterval = LGDockMotionInterval;
     }
     if (!LGDockMotionManager.deviceMotionAvailable) {
-        LGReportDockMotionGate(@"device motion unavailable");
+
         return;
     }
-    LGReportDockMotionGate(nil);
+
 
     LGDockMotionGlass = glass;
     NSUInteger generation = ++LGDockMotionGeneration;
-    __block BOOL reportedFirstSample = NO;
-    NSLog(@"[LiquidGlass16] Dock motion start requested (%.0f Hz)", 1.0 / LGDockMotionInterval);
+    LG_DEBUG_LOG(@"[LiquidGlass16] Dock motion start requested (%.0f Hz)", 1.0 / LGDockMotionInterval);
     [LGDockMotionManager startDeviceMotionUpdatesToQueue:NSOperationQueue.mainQueue
         withHandler:^(CMDeviceMotion *motion, NSError *error) {
             if (generation != LGDockMotionGeneration) {
@@ -831,11 +648,11 @@ static void LGUpdateDockMotionLighting(LGGlassView *glass) {
             }
             LGGlassView *target = LGDockMotionGlass;
             if (error) {
-                NSLog(@"[LiquidGlass16] Dock motion error: %@ (%ld)", error.domain, (long)error.code);
+                LG_DEBUG_LOG(@"[LiquidGlass16] Dock motion error: %@ (%ld)", error.domain, (long)error.code);
             }
             NSString *stopReason = error ? @"CoreMotion error" : LGDockMotionBlockReason(target);
             if (stopReason) {
-                LGReportDockMotionGate(stopReason);
+
                 LGStopDockMotionLighting();
                 return;
             }
@@ -844,11 +661,6 @@ static void LGUpdateDockMotionLighting(LGGlassView *glass) {
             }
 
             CMAcceleration gravity = motion.gravity;
-            if (!reportedFirstSample) {
-                reportedFirstSample = YES;
-                NSLog(@"[LiquidGlass16] Dock motion first sample: gravity=(%.3f, %.3f, %.3f)",
-                      gravity.x, gravity.y, gravity.z);
-            }
             CGPoint desired = CGPointMake(gravity.x * LGDockMotionMaxOffsetX,
                                           -gravity.y * LGDockMotionMaxOffsetY);
             LGDockMotionOffset.x += (desired.x - LGDockMotionOffset.x) * LGDockMotionBlend;
@@ -915,15 +727,6 @@ static void LGHideNativeDockBackdrop(UIView *dock, CALayer *layer, CGFloat level
         background = LGViewFromIvar(self, "_backgroundView");
     }
     CGFloat level = LGCurrentGlassLevel;
-    BOOL reportedSolid = objc_getAssociatedObject(self, &DockReportedSolidKey) != nil;
-    if (level <= 0.0 && !reportedSolid && self.window) {
-        NSLog(@"[LiquidGlass16] Dock solid: host=%@ opacity=%.2f hidden=%d home=%d reduceTransparency=%d",
-              NSStringFromClass(background.class) ?: @"missing", background.alpha, background.hidden,
-              LGHomeScreenIsVisible(background), UIAccessibilityIsReduceTransparencyEnabled());
-        objc_setAssociatedObject(self, &DockReportedSolidKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    } else if (level > 0.0 && reportedSolid) {
-        objc_setAssociatedObject(self, &DockReportedSolidKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
     if (![background isDescendantOfView:self] ||
         CGRectIsEmpty(background.bounds)) {
         LGRestoreDockBackdrop(self);
@@ -945,11 +748,6 @@ static void LGHideNativeDockBackdrop(UIView *dock, CALayer *layer, CGFloat level
             objc_setAssociatedObject(self, &DockBaseGlassViewKey, glass, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
 
-        CALayer *solid = objc_getAssociatedObject(background, &DockSolidLayerKey);
-        [solid removeFromSuperlayer];
-        [objc_getAssociatedObject(background, &DockRimKey) removeFromSuperlayer];
-        objc_setAssociatedObject(background, &DockGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-
         UIView *container = background.superview;
         if (glass.superview != container) {
             [container insertSubview:glass aboveSubview:background];
@@ -962,7 +760,7 @@ static void LGHideNativeDockBackdrop(UIView *dock, CALayer *layer, CGFloat level
         CALayer *overlay = glass.opticalOverlayAnchor;
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
-        BOOL live = LGUpdateLiveBackdrop(overlay.superlayer, overlay, glass.traitCollection,
+        LGUpdateLiveBackdrop(overlay.superlayer, overlay, glass.traitCollection,
                                          LGHostIdentifierDock, overlay.superlayer.cornerRadius,
                                          kCACornerCurveContinuous, 1.0);
         // Keep the optical surface visible from the first frame; renderer
@@ -982,27 +780,21 @@ static void LGHideNativeDockBackdrop(UIView *dock, CALayer *layer, CGFloat level
             LGRestoreDockBackdrop(self);
         }
         [CATransaction commit];
-        LGUpdateDockAdaptiveTint(self, background, glass, live);
+        LGUpdateDockAdaptiveTint(self, background, glass);
         LGSetDockTouchGlass(self, glass);
         LGUpdateDockMotionLighting(glass);
-        LGLogDockRenderState(self, background, level,
-            live ? @"live lens attached" :
-                (glass.isUsingBackdropFilters ? @"base backdrop filters" : @"base system blur"));
         return;
     }
 
     LGRestoreDockBackdrop(self);
     LGSetDockTouchGlass(self, nil);
     if (self.window) {
-        LGReportDockMotionGate(level <= 0.0 ? @"glass level is zero" : @"Reduce Transparency is enabled");
+
     }
     if (glass && LGDockMotionGlass == glass) LGStopDockMotionLighting();
     [glass setWallpaperCoreImage:nil];
     objc_setAssociatedObject(self, &DockAdaptiveSampleKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [glass removeFromSuperview];
-    // At zero, leave the original Dock material rather than painting a solid substitute.
-    [objc_getAssociatedObject(background, &DockSolidLayerKey) removeFromSuperlayer];
-    [objc_getAssociatedObject(background, &DockRimKey) removeFromSuperlayer];
 }
 
 - (void)didMoveToWindow {
@@ -1039,8 +831,6 @@ static void LGHideNativeDockBackdrop(UIView *dock, CALayer *layer, CGFloat level
 @property (nonatomic, strong) UIVisualEffectView *view;
 @property (nonatomic, strong) UIImageView *fillView;
 @property (nonatomic, strong) CALayer *opacityMask;
-@property (nonatomic) BOOL reportedSolid;
-@property (nonatomic) BOOL reportedSolidVisible;
 @end
 
 @implementation LGClockGlass
@@ -1437,18 +1227,7 @@ static void LGApplyClockGlass(CSProminentTimeView *clock) {
     fill.tintColor = LGClockFillColor(label, text);
     BOOL solid = level <= 0.0;
     CGFloat fillOpacity = 1.0 - level + 0.52 * LGGlassTintOpacity(level);
-    BOOL outsideVibrancy = LGPlaceClockFill(fill, label, hasNativeMask && !solid ? 0.0 : fillOpacity, solid);
-    if (solid) {
-        UIWindow *window = fill.window;
-        BOOL onScreen = window && CGRectIntersectsRect(window.bounds, [fill convertRect:fill.bounds toView:window]);
-        BOOL visible = onScreen && fill.alpha > 0.0 && !fill.hidden;
-        if (!clockGlass.reportedSolid || clockGlass.reportedSolidVisible != visible) {
-            NSLog(@"[LiquidGlass16] Clock solid: host=%@ outsideVibrancy=%d opacity=%.2f hidden=%d onScreen=%d",
-                  NSStringFromClass(fill.superview.class), outsideVibrancy, fill.alpha, fill.hidden, onScreen);
-        }
-        clockGlass.reportedSolidVisible = visible;
-    }
-    clockGlass.reportedSolid = solid;
+    LGPlaceClockFill(fill, label, hasNativeMask && !solid ? 0.0 : fillOpacity, solid);
     if (solid || hasNativeMask) {
         LGSetClockGlyphHidden(label.layer, clockGlass.opacityMask, NO);
         LGHideClockBlur(glass);
@@ -1842,7 +1621,7 @@ static void LGApplyFolderTitleGlass(SBFolderTitleTextField *field) {
     CFTimeInterval duration = UIAccessibilityIsReduceMotionEnabled() ? 0.0 : 0.16;
     LGAnimateLayerOpacity(glass.surface, editing ? 1.0 : 0.0, duration);
     if (nativeBackground && glass.tintLayer != nativeBackground) {
-        NSLog(@"[LiquidGlass16] Folder rename background: %@", NSStringFromClass([nativeBackground.delegate class]));
+        LG_DEBUG_LOG(@"[LiquidGlass16] Folder rename background: %@", NSStringFromClass([nativeBackground.delegate class]));
     }
     LGSetFolderTintOpacity(glass, nativeBackground, 0.0);
     [CATransaction commit];
@@ -2563,7 +2342,7 @@ static BOOL LGUpdateSystemBackdrop(UIView *owner, enum LGHostIdentifier host, CG
     static BOOL reported[LGHostIdentifierCount];
     if (live && !reported[host]) {
         reported[host] = YES;
-        NSLog(@"[LiquidGlass16] Live %s glass installed on %@", kLGHostRegistry[host].identifier,
+        LG_DEBUG_LOG(@"[LiquidGlass16] Live %s glass installed on %@", kLGHostRegistry[host].identifier,
               NSStringFromClass(owner.class));
     }
     return live;
@@ -2795,7 +2574,7 @@ static void LGLogAppLibraryCategory(UIView *card, NSString *status) {
     NSString *previous = objc_getAssociatedObject(card, &LGAppLibraryCategoryLogKey);
     if ([previous isEqualToString:status]) return;
     objc_setAssociatedObject(card, &LGAppLibraryCategoryLogKey, status, OBJC_ASSOCIATION_COPY_NONATOMIC);
-    NSLog(@"[LiquidGlass16] App Library category: %@ (renderer=%llu)",
+    LG_DEBUG_LOG(@"[LiquidGlass16] App Library category: %@ (renderer=%llu)",
           status, (unsigned long long)LGLiveRendererVersion);
 }
 
@@ -2882,58 +2661,6 @@ static void LGReduceAppLibraryCardFill(UIView *card) {
     LGSetAppLibraryCardFill(layer, applied.CGColor);
 }
 
-static UIImage *LGRefractAppLibraryWallpaper(UIImage *image, CGRect sample, CGFloat cornerRatio) {
-    static CIWarpKernel *kernel;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        // Keep the experimental kernel inline for the single-card comparison.
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-        kernel = [CIWarpKernel kernelWithString:
-            @"kernel vec2 cardRefraction(vec2 center, vec2 halfSize, float radius, float width, float strength) {"
-             "  vec2 p = destCoord() - center;"
-             "  vec2 q = abs(p) - halfSize + vec2(radius);"
-             "  vec2 outside = max(q, vec2(0.0));"
-             "  float outsideLength = length(outside);"
-             "  float distance = radius - outsideLength - min(max(q.x, q.y), 0.0);"
-             "  vec2 axis = q.x > q.y ? vec2(1.0, 0.0) : vec2(0.0, 1.0);"
-             "  vec2 normal = (outsideLength > 0.001 ? outside / outsideLength : axis) * sign(p);"
-             "  float depth = max(0.0, distance);"
-             "  float peak = width * 0.40;"
-             "  float edge = smoothstep(0.0, peak, depth) * (1.0 - smoothstep(peak, width, depth));"
-             "  return destCoord() + normal * strength * edge;"
-             "}"];
-#pragma clang diagnostic pop
-    });
-    if (!kernel || !image.CGImage) return nil;
-
-    CIImage *source = [CIImage imageWithCGImage:image.CGImage];
-    CGFloat width = CGRectGetWidth(source.extent);
-    CGFloat height = CGRectGetHeight(source.extent);
-    CGRect crop = CGRectIntegral(CGRectMake(sample.origin.x * width,
-        (1.0 - CGRectGetMaxY(sample)) * height, sample.size.width * width, sample.size.height * height));
-    if (!CGRectContainsRect(source.extent, crop) || CGRectIsEmpty(crop)) return nil;
-
-    CGFloat shortSide = MIN(CGRectGetWidth(crop), CGRectGetHeight(crop));
-    CGFloat edgeWidth = shortSide * 0.22;
-    CGFloat strength = MIN(LGMaximumRefractionShift, shortSide * 0.125 * 0.55);
-    CIImage *warped = [kernel applyWithExtent:crop roiCallback:^CGRect(int index, CGRect rect) {
-        return CGRectInset(rect, -strength, -strength);
-    } inputImage:source.imageByClampingToExtent arguments:@[
-        [CIVector vectorWithX:CGRectGetMidX(crop) Y:CGRectGetMidY(crop)],
-        [CIVector vectorWithX:CGRectGetWidth(crop) * 0.5 Y:CGRectGetHeight(crop) * 0.5],
-        @(shortSide * cornerRatio), @(edgeWidth), @(strength)
-    ]];
-    if (!warped) return nil;
-
-    CGImageRef result = [LGWallpaperImageContext() createCGImage:warped fromRect:crop];
-    if (!result) return nil;
-    UIImage *output = [UIImage imageWithCGImage:result];
-    CGImageRelease(result);
-    return output;
-}
-
-static __weak UIView *LGAppLibraryEdgeTestCard;
 
 static char LGAppLibrarySearchOriginalClipKey;
 static char LGControlCenterSliderTrackKey;
@@ -2967,7 +2694,15 @@ static void LGSyncAnimatedGlassBounds(UIView *background, LGGlassView *material)
     }];
 }
 
-static CFTimeInterval LGFirstControlCenterLayoutTime;
+
+@interface LGAppLibraryWallpaperSample : NSObject
+@property (nonatomic, weak) LGGlassView *material;
+@property (nonatomic, strong) UIImage *image;
+@property (nonatomic) CGRect rect;
+@end
+@implementation LGAppLibraryWallpaperSample
+@end
+static char LGAppLibraryWallpaperSampleKey;
 
 // All cards sample the same window-sized image in window coordinates.
 @interface LGAppLibraryWallpaper : NSObject
@@ -2978,11 +2713,6 @@ static CFTimeInterval LGFirstControlCenterLayoutTime;
 @property (nonatomic) CGRect capturedBounds;
 @property (nonatomic) CFTimeInterval nextCapture;
 @property (nonatomic) NSUInteger attempts;
-@property (nonatomic) BOOL loggedControlCenterApply;
-@property (nonatomic) CGRect refractionSample;
-@property (nonatomic) CFTimeInterval refractionSampleChanged;
-@property (nonatomic) BOOL refractionAttempted;
-@property (nonatomic, strong) UIImage *refractedImage;
 - (void)update:(CADisplayLink *)link;
 @end
 
@@ -2994,16 +2724,14 @@ static CFTimeInterval LGFirstControlCenterLayoutTime;
         [link invalidate];
         self.displayLink = nil;
         self.image = nil;
-        self.refractedImage = nil;
         return;
     }
 
+    if (window.hidden || window.alpha <= 0.01) return;
     CGRect bounds = window.bounds;
     if (!CGRectEqualToRect(self.capturedBounds, bounds)) {
         self.capturedBounds = bounds;
         self.image = nil;
-        self.refractedImage = nil;
-        self.refractionAttempted = NO;
         self.attempts = 0;
     }
     CFTimeInterval now = CACurrentMediaTime();
@@ -3033,20 +2761,12 @@ static CFTimeInterval LGFirstControlCenterLayoutTime;
                                            crop.size.width, crop.size.height);
                 return [LGWallpaperImageContext() createCGImage:softened fromRect:ciCrop];
             }, YES);
-        if (self.image && LGFirstControlCenterLayoutTime > 0.0 &&
-            [cards indexOfObjectPassingTest:^BOOL(UIView *card, NSUInteger index, BOOL *stop) {
-                return LGMaterialIsInControlCenter(card);
-            }] != NSNotFound) {
-            NSLog(@"[LiquidGlass16] CC startup wallpaper ready elapsed=%.3fs",
-                  CACurrentMediaTime() - LGFirstControlCenterLayoutTime);
-        }
     }
     if (CGRectIsEmpty(bounds)) return;
 
     UIApplication *application = UIApplication.sharedApplication;
     BOOL homeVisible = ![application respondsToSelector:@selector(isShowingHomescreen)] ||
         [application isShowingHomescreen];
-    NSUInteger appliedControlCenterTiles = 0;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     CALayer *windowLayer = window.layer.presentationLayer ?: window.layer;
@@ -3073,11 +2793,7 @@ static CFTimeInterval LGFirstControlCenterLayoutTime;
         if (!siblingGlass && (objc_getAssociatedObject(card, &LGAppLibrarySearchOriginalClipKey) || controlCenter)) {
             LGSyncAnimatedGlassBounds(card, material);
         }
-        if (controlCenter) {
-            // White app backdrops need a darker glass tint to keep white glyphs visible.
-            // Shared material applies the same user-controlled density in both contexts.
-        }
-        if (controlCenter && !homeVisible) {
+            if (controlCenter && !homeVisible) {
             // Over an app, use the live backdrop instead of mixing in Home Screen colors.
             [material setWallpaperCoreImage:nil];
             continue;
@@ -3093,48 +2809,20 @@ static CFTimeInterval LGFirstControlCenterLayoutTime;
                                    (CGRectGetMinY(rect) - CGRectGetMinY(bounds)) / CGRectGetHeight(bounds),
                                    CGRectGetWidth(rect) / CGRectGetWidth(bounds),
                                    CGRectGetHeight(rect) / CGRectGetHeight(bounds));
-        // The left card in the third row overlaps the wallpaper's yellow-green boundary.
-        CGFloat testCardX = CGRectGetMinX(bounds) + CGRectGetWidth(bounds) * 0.06;
-        CGFloat testCardY = CGRectGetMinY(bounds) + CGRectGetHeight(bounds) * 0.64;
-        if (!LGAppLibraryEdgeTestCard && [card isKindOfClass:NSClassFromString(@"SBHLibraryCategoryPodBackgroundView")] &&
-            fabs(CGRectGetMinX(rect) - testCardX) < 12.0 &&
-            fabs(CGRectGetMinY(rect) - testCardY) < 20.0 &&
-            !CGRectIsNull(LGVisibleMaterialRect(card))) {
-            LGAppLibraryEdgeTestCard = card;
-            os_log(OS_LOG_DEFAULT, "[LiquidGlass16] App Library wallpaper lens card x=%.0f y=%.0f",
-                   CGRectGetMinX(rect), CGRectGetMinY(rect));
-        }
-        if (LGAppLibraryEdgeTestCard == card) {
-            if (!CGRectEqualToRect(self.refractionSample, sample)) {
-                self.refractionSample = sample;
-                self.refractionSampleChanged = link.timestamp;
-                self.refractionAttempted = NO;
-                self.refractedImage = nil;
-            } else if (!self.refractionAttempted && link.timestamp - self.refractionSampleChanged >= 0.10) {
-                self.refractionAttempted = YES;
-                CGFloat shortSide = MIN(CGRectGetWidth(card.bounds), CGRectGetHeight(card.bounds));
-                CGFloat radius = card.layer.cornerRadius ?: LGAppLibraryCategoryFallbackRadius;
-                self.refractedImage = LGRefractAppLibraryWallpaper(self.image, sample, MIN(0.5, radius / shortSide));
-                os_log(OS_LOG_DEFAULT, "[LiquidGlass16] App Library wallpaper lens rendered=%d",
-                       self.refractedImage != nil);
+        LGAppLibraryWallpaperSample *applied = objc_getAssociatedObject(card, &LGAppLibraryWallpaperSampleKey);
+        if (applied.material != material || applied.image != self.image || !CGRectEqualToRect(applied.rect, sample) ||
+            material.opticalOverlayAnchor.contents != (__bridge id)self.image.CGImage) {
+            [material setWallpaperCoreImage:self.image contentsRect:sample];
+            if (!applied) {
+                applied = [LGAppLibraryWallpaperSample new];
+                objc_setAssociatedObject(card, &LGAppLibraryWallpaperSampleKey, applied, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             }
-            if (self.refractedImage) {
-                [material setWallpaperCoreImage:self.refractedImage contentsRect:CGRectMake(0.0, 0.0, 1.0, 1.0)];
-                continue;
-            }
-        }
-        [material setWallpaperCoreImage:self.image contentsRect:sample];
-        if (controlCenter && !self.loggedControlCenterApply && card.alpha > 0.01 && !CGRectIsNull(LGVisibleMaterialRect(card))) {
-            appliedControlCenterTiles++;
+            applied.material = material;
+            applied.image = self.image;
+            applied.rect = sample;
         }
     }
     [CATransaction commit];
-    if (appliedControlCenterTiles && !self.loggedControlCenterApply) {
-        self.loggedControlCenterApply = YES;
-        NSLog(@"[LiquidGlass16] CC startup reflection applied tiles=%lu elapsed=%.3fs attempts=%lu",
-              (unsigned long)appliedControlCenterTiles, CACurrentMediaTime() - LGFirstControlCenterLayoutTime,
-              (unsigned long)self.attempts);
-    }
 }
 @end
 
@@ -3144,12 +2832,8 @@ static char LGAppLibraryWallpaperOwnerKey;
 static void LGStopAppLibraryWallpaper(UIView *card) {
     LGAppLibraryWallpaper *wallpaper = objc_getAssociatedObject(card, &LGAppLibraryWallpaperOwnerKey);
     if (!wallpaper) return;
-    if (LGAppLibraryEdgeTestCard == card) {
-        LGAppLibraryEdgeTestCard = nil;
-        wallpaper.refractedImage = nil;
-        wallpaper.refractionAttempted = NO;
-    }
     [wallpaper.cards removeObject:card];
+    objc_setAssociatedObject(card, &LGAppLibraryWallpaperSampleKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(card, &LGAppLibraryWallpaperOwnerKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
@@ -3165,10 +2849,12 @@ static void LGTrackAppLibraryWallpaper(UIView *card) {
     }
     if (objc_getAssociatedObject(card, &LGAppLibraryWallpaperOwnerKey) != wallpaper) {
         LGStopAppLibraryWallpaper(card);
-        [wallpaper.cards addObject:card];
+        LGAppLibraryWallpaper *previous = objc_getAssociatedObject(card, &LGAppLibraryWallpaperOwnerKey);
+    if (previous && previous != wallpaper) LGStopAppLibraryWallpaper(card);
+    [wallpaper.cards addObject:card];
         objc_setAssociatedObject(card, &LGAppLibraryWallpaperOwnerKey, wallpaper, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         if (LGMaterialIsInControlCenter(card)) {
-            NSLog(@"[LiquidGlass16] CC diagnostic wallpaper tracking started cached=%d", wallpaper.image != nil);
+            LG_DEBUG_LOG(@"[LiquidGlass16] CC diagnostic wallpaper tracking started cached=%d", wallpaper.image != nil);
         }
     }
     if (!wallpaper.displayLink) {
@@ -3269,7 +2955,7 @@ static BOOL LGAppLibrarySearchIsResizing(UIView *search, UIView *background) {
         LGTrackAppLibraryWallpaper(background);
         static dispatch_once_t firstSearchMaterial;
         dispatch_once(&firstSearchMaterial, ^{
-            os_log(OS_LOG_DEFAULT, "[LiquidGlass16] App Library search shape native=%.1f glass=%.1f",
+            LG_DEBUG_LOG(@"[LiquidGlass16] App Library search shape native=%.1f glass=%.1f",
                    nativeRadius, radius);
         });
     } else {
@@ -3348,7 +3034,7 @@ static BOOL LGAppLibrarySearchIsResizing(UIView *search, UIView *background) {
     if (self.window) {
         static dispatch_once_t firstCard;
         dispatch_once(&firstCard, ^{
-            os_log(OS_LOG_DEFAULT, "[LiquidGlass16] App Library probe: first category card entered a window");
+            LG_DEBUG_LOG(@"[LiquidGlass16] App Library category attached");
         });
         [self setNeedsLayout];
     } else {
@@ -3499,39 +3185,6 @@ static void LGRefreshNotificationStackMasks(UIView *root, NSUInteger depth) {
 %end
 
 static char LGControlCenterSteppedModuleBackgroundKey;
-static char LGControlCenterDiagnosticStateKey;
-
-static void LGLogControlCenterDiagnostic(UIView *view, NSString *state) {
-    if (!view || [objc_getAssociatedObject(view, &LGControlCenterDiagnosticStateKey) isEqualToString:state]) return;
-    objc_setAssociatedObject(view, &LGControlCenterDiagnosticStateKey, state, OBJC_ASSOCIATION_COPY_NONATOMIC);
-    NSLog(@"[LiquidGlass16] CC diagnostic %@ %@", NSStringFromClass(view.class), state);
-}
-
-static void LGLogSteppedGeometry(UIView *button, UIView *background, LGGlassView *glass) {
-    __weak UIView *weakButton = button;
-    __weak UIView *weakBackground = background;
-    __weak LGGlassView *weakGlass = glass;
-    for (NSNumber *delay in @[@0.0, @0.12, @0.30]) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay.doubleValue * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{
-            UIView *b = weakButton;
-            UIView *bg = weakBackground;
-            LGGlassView *g = weakGlass;
-            if (!b.window || !bg || !g) return;
-            UIView *slider = nil;
-            Class sliderClass = NSClassFromString(@"CCUISteppedSliderView");
-            for (UIView *child in b.superview.subviews) {
-                if ([child isKindOfClass:sliderClass]) { slider = child; break; }
-            }
-            CALayer *bp = bg.layer.presentationLayer ?: bg.layer;
-            CALayer *gp = g.layer.presentationLayer ?: g.layer;
-            CALayer *sp = slider.layer.presentationLayer ?: slider.layer;
-            NSLog(@"[LiquidGlass16] CC geometry t=%.2f bg=%@ glass=%@ slider=%@ sliderHidden=%d",
-                  delay.doubleValue, NSStringFromCGRect(bp.bounds), NSStringFromCGRect(gp.frame),
-                  NSStringFromCGRect(sp.frame), slider.hidden);
-        });
-    }
-}
 
 static BOOL LGControlCenterSteppedSliderIsFlashlight(UIView *slider) {
     Class flashlightClass = NSClassFromString(@"CCUIFlashlightModuleViewController");
@@ -3583,7 +3236,6 @@ static void LGDetachControlCenterSteppedModuleGlass(UIView *button) {
     UIView *background = objc_getAssociatedObject(button, &LGControlCenterSteppedModuleBackgroundKey);
     if (!background) return;
 
-    LGLogControlCenterDiagnostic(button, @"stepped detached");
     LGRemoveMaterial(background);
 
     LGStopAppLibraryWallpaper(background);
@@ -3621,7 +3273,6 @@ static void LGUpdateControlCenterSteppedModuleGlass(UIView *button) {
     // Hidden and zero-sized states can be transient during expansion/collapse.
     // Keep the installed material so it does not disappear and fade in again.
     if (background.hidden || background.alpha < 0.01 || CGRectIsEmpty(background.bounds)) {
-        LGLogControlCenterDiagnostic(button, @"stepped temporarily hidden or empty");
         return;
     }
     [LGGlassViews addObject:button];
@@ -3647,18 +3298,13 @@ static void LGUpdateControlCenterSteppedModuleGlass(UIView *button) {
     LGSuppressSingleNativeMaterialFilter(background);
     LGReduceAppLibraryCardFill(background);
     LGTrackAppLibraryWallpaper(background);
-    NSString *state = expanded ? @"stepped expanded glass attached" : @"stepped compact glass attached";
-    if (![objc_getAssociatedObject(button, &LGControlCenterDiagnosticStateKey) isEqualToString:state]) {
-        LGLogSteppedGeometry(button, background, glass);
-    }
-    LGLogControlCenterDiagnostic(button, state);
     if (!objc_getAssociatedObject(button, &LGControlCenterSteppedModuleBackgroundKey)) {
         objc_setAssociatedObject(button, &LGControlCenterSteppedModuleBackgroundKey, background, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     if (expanded) {
         static dispatch_once_t firstExpandedSlider;
         dispatch_once(&firstExpandedSlider, ^{
-            os_log(OS_LOG_DEFAULT, "[LiquidGlass16] Control Center expanded stepped slider: folder glass attached");
+            LG_DEBUG_LOG(@"[LiquidGlass16] Control Center expanded stepped slider: folder glass attached");
         });
     }
 }
@@ -3749,11 +3395,6 @@ static void LGScheduleControlCenterMaterialRefresh(UIView *material) {
 - (void)layoutSubviews {
     %orig;
     if (!self.window) return;
-    if (!LGFirstControlCenterLayoutTime) {
-        LGFirstControlCenterLayoutTime = CACurrentMediaTime();
-        NSLog(@"[LiquidGlass16] CC startup first module layout renderer=%llu",
-              (unsigned long long)LGLiveRendererVersion);
-    }
     Class buttonClass = NSClassFromString(@"CCUIButtonModuleView");
     BOOL hasSteppedModule = NO;
     Class steppedClass = NSClassFromString(@"CCUISteppedSliderView");
@@ -3875,7 +3516,6 @@ static void LGUpdateControlCenterModuleGlass(UIView *container) {
         LGGlassView *glass = objc_getAssociatedObject(previous, &SharedFolderMaterialKey);
         BOOL sliderOwnsGlass = [objc_getAssociatedObject(previous, &LGControlCenterSliderTrackKey) boolValue] &&
             previous.window && glass.superview;
-        LGLogControlCenterDiagnostic(container, sliderOwnsGlass ? @"module handed glass to slider236" : @"module detached");
         // Volume reparents its track during expansion. The old module must not
         // tear down the same material after the slider has taken ownership.
         if (!sliderOwnsGlass) {
@@ -3889,7 +3529,6 @@ static void LGUpdateControlCenterModuleGlass(UIView *container) {
         objc_setAssociatedObject(container, &LGControlCenterModuleGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     if (!valid) {
-        LGLogControlCenterDiagnostic(container, attached ? @"module temporarily hidden or empty" : @"module background unavailable");
         return;
     }
 
@@ -3910,10 +3549,8 @@ static void LGUpdateControlCenterModuleGlass(UIView *container) {
         glass.layer.shadowOpacity = 0.0;
         [CATransaction commit];
         LGTrackAppLibraryWallpaper(background);
-        LGLogControlCenterDiagnostic(container, @"module glass attached");
         objc_setAssociatedObject(container, &LGControlCenterModuleGlassKey, background, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     } else {
-        LGLogControlCenterDiagnostic(container, @"module glass setup failed");
         LGStopAppLibraryWallpaper(background);
         LGRestoreAppLibraryCardFill(background);
         LGRestoreSingleNativeMaterialFilter(background);
@@ -3940,7 +3577,6 @@ static void LGUpdateControlCenterModuleGlass(UIView *container) {
 @interface CCUIContinuousSliderView : UIControl @end
 
 static char LGExpandedControlCenterGlassKey;
-static char LGControlCenterSliderPlateDiagnosticKey;
 
 static void LGUpdateExpandedControlCenterGlass(UIView *owner, UIView *background, CGFloat radius, BOOL replaceNativeFilter = NO, BOOL sliderTrack = NO, BOOL controlCenterOnly = YES) {
     const CGFloat LGCurrentGlassLevel = LGMaterialLevelForView(owner);
@@ -4006,15 +3642,6 @@ static void LGUpdateExpandedControlCenterGlass(UIView *owner, UIView *background
             [glassParent insertSubview:glass belowSubview:fillBranch];
         }
     }
-    if (sliderTrack) {
-        NSString *diagnostic = [NSString stringWithFormat:@"slider plate233 background=%@ parent=%@ sibling=%d valueClip=%@",
-            NSStringFromClass(background.class), NSStringFromClass(glass.superview.class), besideNative,
-            valueClip ? NSStringFromClass(valueClip.class) : @"missing"];
-        if (![objc_getAssociatedObject(owner, &LGControlCenterSliderPlateDiagnosticKey) isEqualToString:diagnostic]) {
-            objc_setAssociatedObject(owner, &LGControlCenterSliderPlateDiagnosticKey, diagnostic, OBJC_ASSOCIATION_COPY_NONATOMIC);
-            NSLog(@"[LiquidGlass16] CC diagnostic %@ %@", NSStringFromClass(owner.class), diagnostic);
-        }
-    }
     objc_setAssociatedObject(owner, &LGExpandedControlCenterGlassKey, background, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     LGTrackAppLibraryWallpaper(background);
 }
@@ -4048,8 +3675,8 @@ static void LGUpdateNotificationGlass(UIView *owner, UIView *background, CGFloat
     const CGFloat LGCurrentGlassLevel = LGMaterialLevelForView(owner);
     const CGFloat LGGlassTintAmount = LGMaterialTintForView(owner);
     LGNotificationLayoutCache *cache = objc_getAssociatedObject(owner, &LGNotificationLayoutCacheKey);
-    LGGlassView *existing = objc_getAssociatedObject(background, &SharedFolderMaterialKey);
-    LGFolderGlass *nativeState = objc_getAssociatedObject(background, &FolderGlassKey);
+    LGGlassView *existing = (background ? objc_getAssociatedObject(background, &SharedFolderMaterialKey) : nil);
+    LGFolderGlass *nativeState = (background ? objc_getAssociatedObject(background, &FolderGlassKey) : nil);
     BOOL rear = LGNotificationIsRearCard(owner);
     BOOL enabled = LGCurrentGlassLevel > 0.0 && !UIAccessibilityIsReduceTransparencyEnabled();
     // Parent transforms carry the entire notification during a shade swipe.
@@ -4072,7 +3699,7 @@ static void LGUpdateNotificationGlass(UIView *owner, UIView *background, CGFloat
         return;
     }
     LGUpdateExpandedControlCenterGlass(owner, background, radius, YES, NO, NO);
-    LGGlassView *glass = objc_getAssociatedObject(background, &SharedFolderMaterialKey);
+    LGGlassView *glass = (background ? objc_getAssociatedObject(background, &SharedFolderMaterialKey) : nil);
     if (!glass.superview) return;
     LGStopAppLibraryWallpaper(background);
     [glass updateRimIntensity:LGFolderRimIntensity];
@@ -4080,7 +3707,7 @@ static void LGUpdateNotificationGlass(UIView *owner, UIView *background, CGFloat
     BOOL cover = LGMaterialIsOnCoverSheet(owner);
     // The verified native notification background has three filters. Keep its
     // blur at the same reduced strength as a folder, outside the sibling lens.
-    LGFolderGlass *state = objc_getAssociatedObject(background, &FolderGlassKey);
+    LGFolderGlass *state = (background ? objc_getAssociatedObject(background, &FolderGlassKey) : nil);
     if (state) {
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
@@ -4126,7 +3753,7 @@ static void LGUpdateNotificationGlass(UIView *owner, UIView *background, CGFloat
         return;
     }
     liveBackdrop.mask = nil;
-    LGNotificationWallpaper *wallpaper = objc_getAssociatedObject(background, &LGNotificationWallpaperKey);
+    LGNotificationWallpaper *wallpaper = (background ? objc_getAssociatedObject(background, &LGNotificationWallpaperKey) : nil);
     if (!wallpaper) {
         wallpaper = [LGNotificationWallpaper new];
         objc_setAssociatedObject(background, &LGNotificationWallpaperKey, wallpaper, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -4309,7 +3936,6 @@ static void LGUpdateExpandedFocusRow(UIView *row) {
     LGUpdateExpandedControlCenterGlass(row, background, radius, YES);
     LGGlassView *glass = objc_getAssociatedObject(background, &SharedFolderMaterialKey);
     if (glass.superview) [glass updateRimIntensity:LGFolderRimIntensity];
-    LGLogControlCenterDiagnostic(row, @"focus row background styled");
 }
 
 %hook FCUIActivityControl
@@ -4388,7 +4014,7 @@ static void LGUpdateControlCenterRoundButtonGlass(UIControl *button) {
     }
     CGFloat radius = MIN(CGRectGetWidth(background.bounds), CGRectGetHeight(background.bounds)) * 0.5;
     LGUpdateExpandedControlCenterGlass(button, background, radius, YES);
-    LGGlassView *glass = objc_getAssociatedObject(background, &SharedFolderMaterialKey);
+    LGGlassView *glass = (background ? objc_getAssociatedObject(background, &SharedFolderMaterialKey) : nil);
     if (glass.superview) {
         [glass updateRimIntensity:LGFolderRimIntensity];
         glass.alpha = LGCurrentGlassLevel * background.alpha;
@@ -4493,10 +4119,6 @@ static void LGUpdateElasticSliderGlass(UIView *wrapper) {
     CGFloat radius = background.layer.cornerRadius > 0.0
         ? MIN(side * 0.5, background.layer.cornerRadius) : side * LGControlCenterRoundedTileCornerRatio;
     LGUpdateExpandedControlCenterGlass(wrapper, background, radius, YES, YES);
-    LGLogControlCenterDiagnostic(wrapper, [NSString stringWithFormat:@"slider material=%@ filters=%lu glass=%d",
-        background ? NSStringFromClass(background.class) : @"missing",
-        (unsigned long)background.layer.filters.count,
-        [objc_getAssociatedObject(background, &SharedFolderMaterialKey) superview] == background && background != nil]);
 }
 
 static void LGUpdateContinuousSliderGlass(UIView *slider) {
@@ -4553,10 +4175,6 @@ static void LGUpdateContinuousSliderGlass(UIView *slider) {
     } else {
         LGUpdateExpandedControlCenterGlass(slider, nil, 0.0);
     }
-    LGLogControlCenterDiagnostic(slider, [NSString stringWithFormat:@"continuous track background=%@ bounds=%@ covered=%d styled=%d",
-        background ? NSStringFromClass(background.class) : @"missing",
-        NSStringFromCGRect(background.bounds), hasModuleGlass,
-        objc_getAssociatedObject(slider, &LGExpandedControlCenterGlassKey) != nil]);
 }
 
 %group LGContinuousSliderHooks
@@ -4641,9 +4259,6 @@ static UIView *LGExpandedPlayerBackground(UIView *root, CGSize minimum, CGSize s
     if (background == self) background = nil;
     CGFloat radius = background.layer.cornerRadius ?: size.width * 0.125;
     LGUpdateExpandedControlCenterGlass(self, background, radius, YES);
-    LGLogControlCenterDiagnostic(self, [NSString stringWithFormat:@"expanded player background=%@ styled=%d",
-        background ? NSStringFromClass(background.class) : @"missing",
-        objc_getAssociatedObject(self, &LGExpandedControlCenterGlassKey) != nil]);
 }
 
 %end
@@ -4724,7 +4339,7 @@ static void LGUpdateSystemVolumeOverlay(UIView *wrapper) {
     LGUpdateExpandedControlCenterGlass(wrapper, track, radius, NO, YES, NO);
     // The verified empty track has one colorMatrix; leave the clipped value
     // material alone and allow our lens to inherit the track's native animation.
-    LGGlassView *glass = objc_getAssociatedObject(track, &SharedFolderMaterialKey);
+    LGGlassView *glass = (track ? objc_getAssociatedObject(track, &SharedFolderMaterialKey) : nil);
     BOOL active = glass.superview && LGCurrentGlassLevel > 0.0 && !UIAccessibilityIsReduceTransparencyEnabled();
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
@@ -4787,25 +4402,25 @@ static BOOL LGInstallControlCenterSliderHooks(void) {
         continuousInstalled = YES;
         %init(LGContinuousSliderHooks);
         changed = YES;
-        NSLog(@"[LiquidGlass16] slider hooks235 installed CCUIContinuousSliderView");
+        LG_DEBUG_LOG(@"[LiquidGlass16] Slider hook installed: CCUIContinuousSliderView");
     }
     if (!mediaInstalled && NSClassFromString(@"MRUContinuousSliderView")) {
         mediaInstalled = YES;
         %init(LGMediaSliderHooks);
         changed = YES;
-        NSLog(@"[LiquidGlass16] slider hooks235 installed MRUContinuousSliderView");
+        LG_DEBUG_LOG(@"[LiquidGlass16] Slider hook installed: MRUContinuousSliderView");
     }
     if (!elasticInstalled && NSClassFromString(@"SBElasticSliderMaterialWrapperView")) {
         elasticInstalled = YES;
         %init(LGElasticSliderHooks);
         changed = YES;
-        NSLog(@"[LiquidGlass16] slider hooks235 installed SBElasticSliderMaterialWrapperView");
+        LG_DEBUG_LOG(@"[LiquidGlass16] Slider hook installed: SBElasticSliderMaterialWrapperView");
     }
     static unsigned lastStatus = ~0u;
     unsigned status = (continuousInstalled ? 1u : 0u) | (mediaInstalled ? 2u : 0u) | (elasticInstalled ? 4u : 0u);
     if (status != lastStatus) {
         lastStatus = status;
-        NSLog(@"[LiquidGlass16] slider hooks236 status continuous=%d media=%d elastic=%d",
+        LG_DEBUG_LOG(@"[LiquidGlass16] Slider hook status continuous=%d media=%d elastic=%d",
               continuousInstalled, mediaInstalled, elasticInstalled);
     }
     return changed;
@@ -4830,7 +4445,7 @@ static void LGUpdateHomeScreenEditingMaterialGlass(UIView *material) {
     }
     CGFloat radius = MIN(CGRectGetWidth(background.bounds), CGRectGetHeight(background.bounds)) * 0.5;
     LGUpdateExpandedControlCenterGlass(material, background, radius, YES, NO, NO);
-    LGGlassView *glass = objc_getAssociatedObject(background, &SharedFolderMaterialKey);
+    LGGlassView *glass = (background ? objc_getAssociatedObject(background, &SharedFolderMaterialKey) : nil);
     if (glass.superview) {
         [glass updateRimIntensity:LGFolderRimIntensity];
         // Home Screen materials keep their native tint and two glyph variants
@@ -5157,7 +4772,7 @@ static void LGReadLiveRendererStatus(int token) {
     }
     if (LGLiveRendererVersion != version) {
         LGLiveRendererVersion = version;
-        NSLog(@"[LiquidGlass16] Live renderer version: %llu", (unsigned long long)version);
+        LG_DEBUG_LOG(@"[LiquidGlass16] Live renderer version: %llu", (unsigned long long)version);
         NSArray<UIView *> *views = LGGlassViews.allObjects;
         for (UIView *view in views) [view setNeedsLayout];
         if (version) {
@@ -5170,7 +4785,6 @@ static void LGReadLiveRendererStatus(int token) {
 
 %ctor {
     @autoreleasepool {
-        os_log(OS_LOG_DEFAULT, "[LiquidGlass16] App Library probe loaded (built " __DATE__ " " __TIME__ ")");
         CFPreferencesAppSynchronize(LGGlassPreferencesDomain());
         LGCurrentGlassLevel = LGReadGlassPreference(CFSTR("GlassLevel"));
         LGGlassTintAmount = LGReadGlassPreference(CFSTR("GlassTint"));
@@ -5214,7 +4828,7 @@ static void LGReadLiveRendererStatus(int token) {
             LGLibrarySearchGlassEnabled = searchEnabled;
             LGQuickActionsGlassEnabled = quickActionsEnabled;
             LGAlertsGlassEnabled = alertsEnabled;
-            NSLog(@"[LiquidGlass16] Glass level: %.0f tint: %.0f", level * 100.0, tint * 100.0);
+            LG_DEBUG_LOG(@"[LiquidGlass16] Glass level: %.0f tint: %.0f", level * 100.0, tint * 100.0);
             [LGGlassViews.allObjects makeObjectsPerformSelector:@selector(setNeedsLayout)];
         });
         [NSNotificationCenter.defaultCenter addObserverForName:UIAccessibilityReduceTransparencyStatusDidChangeNotification
@@ -5277,7 +4891,6 @@ static void LGReadLiveRendererStatus(int token) {
                 }
             }
         }];
-        NSLog(@"[LiquidGlass16] Loaded build %@ level=%.0f notify=%u",
-              LGBuildStamp, LGCurrentGlassLevel * 100.0, status);
+        if (status != NOTIFY_STATUS_OK) NSLog(@"[LiquidGlass16] Could not observe preference changes (%u)", status);
     }
 }

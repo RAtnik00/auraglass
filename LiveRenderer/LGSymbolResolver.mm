@@ -5,12 +5,14 @@
 
 
 #import "LGSymbolResolver.h"
+#import "LGArm64Decode.h"
 #import <Foundation/Foundation.h>
 #include <dlfcn.h>
 #include <mach-o/dyld.h>
 #include <mach-o/getsect.h>
 #include <mach-o/loader.h>
 #include <string.h>
+#include <algorithm>
 #include <stdio.h>
 #include <stdarg.h>
 #include <ptrauth.h>
@@ -138,20 +140,6 @@ static uint8_t *rawScan(const uint8_t *needle, size_t needleLen,
     return nullptr;
 }
 
-void *LGSymScanText(const uint8_t *pattern, const char *mask, size_t patternLen) {
-    // x bytes match exactly and every other mask byte is a wildcard
-    if (!g_inited) return nullptr;
-    uint8_t *end = g_qcTextBase + g_qcTextSize - patternLen;
-    for (uint8_t *p = g_qcTextBase; p <= end; p++) {
-        bool match = true;
-        for (size_t i = 0; i < patternLen; i++) {
-            if (mask[i] == 'x' && p[i] != pattern[i]) { match = false; break; }
-        }
-        if (match) return p;
-    }
-    return nullptr;
-}
-
 static uint8_t *findCString(const char *str) {
     if (!g_inited) return nullptr;
     size_t len = strlen(str) + 1;
@@ -194,20 +182,21 @@ static inline bool isMOVreg(uint32_t instr) {
     return (instr & 0xFFE0FFE0) == 0xAA0003E0;
 }
 
-static int64_t signExtend(uint64_t v, int bits) {
-    uint64_t m = 1ULL << (bits - 1);
-    return (int64_t)((v ^ m) - m);
+static bool textContains(const void *address, size_t length) {
+    if (!g_inited || !address || length > g_qcTextSize) return false;
+    uintptr_t begin = (uintptr_t)g_qcTextBase;
+    uintptr_t value = (uintptr_t)address;
+    return value >= begin && value - begin <= g_qcTextSize - length;
 }
 
 void *LGSymDecodeAdrpAdd(void *adrpInstrAddr) {
+    if (!textContains(adrpInstrAddr, 2 * sizeof(uint32_t))) return nullptr;
     uint32_t *p = (uint32_t *)adrpInstrAddr;
     if (!isADRP(p[0])) { rlog("decodeAdrpAdd: not ADRP at %p", p); return nullptr; }
     if (!isADD_imm(p[1])) { rlog("decodeAdrpAdd: not ADD at %p", p + 1); return nullptr; }
 
     uint32_t adrp = p[0], add = p[1];
-    uint64_t immlo = (adrp >> 29) & 0x3;
-    uint64_t immhi = (adrp >> 5)  & 0x7FFFF;
-    int64_t  pageOff = signExtend((immhi << 2) | immlo, 21) << 12;
+    int64_t pageOff = LGArm64AdrpPageOffset(adrp);
 
     uint64_t pc = (uint64_t)p;
     uint64_t page = (pc & ~0xFFFULL) + pageOff;
@@ -220,14 +209,13 @@ void *LGSymDecodeAdrpAdd(void *adrpInstrAddr) {
 }
 
 void *LGSymDecodeAdrpLdr(void *adrpInstrAddr) {
+    if (!textContains(adrpInstrAddr, 2 * sizeof(uint32_t))) return nullptr;
     uint32_t *p = (uint32_t *)adrpInstrAddr;
     if (!isADRP(p[0])) { rlog("decodeAdrpLdr: not ADRP at %p", p); return nullptr; }
     if (!isLDR_uoff64(p[1])) { rlog("decodeAdrpLdr: not LDR at %p", p + 1); return nullptr; }
 
     uint32_t adrp = p[0], ldr = p[1];
-    uint64_t immlo = (adrp >> 29) & 0x3;
-    uint64_t immhi = (adrp >> 5)  & 0x7FFFF;
-    int64_t  pageOff = signExtend((immhi << 2) | immlo, 21) << 12;
+    int64_t pageOff = LGArm64AdrpPageOffset(adrp);
 
     uint64_t pc = (uint64_t)p;
     uint64_t page = (pc & ~0xFFFULL) + pageOff;
@@ -247,7 +235,7 @@ void *LGResolve_CAInternAtomWithCString(void) {
     void *sym = LGSymResolveExported("CAInternAtomWithCString");
     if (sym) return sym;
 
-    if (!g_inited) return nullptr;
+    if (!g_inited || g_qcTextSize < 32) return nullptr;
 
     uint32_t *base  = (uint32_t *)g_qcTextBase;
     uint32_t *limit = (uint32_t *)(g_qcTextBase + g_qcTextSize) - 6;
@@ -299,8 +287,7 @@ static void *matchAddFilterCallAt(uint32_t *p, uint32_t *limit, void **outCtx,
     for (int i = 1; i <= 4; i++) {
         if (p + i >= limit) break;
         if (isBL(p[i])) {
-            int32_t off = (int32_t)((p[i] & 0x03FFFFFF) << 2);
-            off = (off << 4) >> 4;
+            int64_t off = LGArm64BranchOffset(p[i]);
             void *blTarget = (uint8_t *)(p + i) + off;
             *outCtx = ctx;
             if (outAtom) *outAtom = decodeMOVZimm16(*p);
@@ -313,8 +300,8 @@ static void *matchAddFilterCallAt(uint32_t *p, uint32_t *limit, void **outCtx,
 static void scanGaussianSite(void) {
     // atom values move between builds so find the registration cluster
     if (g_gaussianSiteScanned) return;
+    if (!g_inited || g_qcTextSize < 40) return;
     g_gaussianSiteScanned = true;
-    if (!g_inited) return;
 
     uint32_t *base  = (uint32_t *)g_qcTextBase;
     uint32_t *limit = (uint32_t *)(g_qcTextBase + g_qcTextSize) - 8;
@@ -380,7 +367,8 @@ static void scanGaussianSite(void) {
 
         void *filterTableSlot = nullptr;
         uint32_t *clusterStart = matchAddrs[0];
-        for (uint32_t *r = clusterStart - 2; r > clusterStart - 2 - 24 && r > base; r--) {
+        for (int distance = 0; distance < 24 && distance < clusterStart - 2 - base; ++distance) {
+            uint32_t *r = clusterStart - 2 - distance;
             if (isADRP(*r) && r + 1 < limit && isLDR_uoff64(r[1])) {
                 filterTableSlot = LGSymDecodeAdrpLdr((void *)r);
                 break;
@@ -438,9 +426,10 @@ void *LGResolve_StopEncoders(void) {
 
     uint8_t *fnStart = nullptr;
     {
-        uint32_t *p = (uint32_t *)xrefSite;
-        uint32_t *lim = (uint32_t *)((uint8_t *)xrefSite - 0x800);
-        for (; p >= lim && (uint8_t *)p >= g_qcTextBase; p--) {
+        size_t available = ((uint8_t *)xrefSite - g_qcTextBase) / sizeof(uint32_t);
+        size_t count = std::min(available, (size_t)0x800 / sizeof(uint32_t));
+        for (size_t step = 0; step <= count; ++step) {
+            uint32_t *p = (uint32_t *)xrefSite - step;
             if (!isPACIBSP(*p) && !isSTP_preindex_SP_neg(*p) && !isSUBsp(*p))
                 continue;
             if ((isSTP_preindex_SP_neg(*p) || isSUBsp(*p)) &&
@@ -477,9 +466,10 @@ ptrdiff_t LGResolve_MetalCmdBufOffset(void) {
 
     uint8_t *fnStart = nullptr;
     {
-        uint32_t *p   = (uint32_t *)xrefSite;
-        uint32_t *lim = (uint32_t *)((uint8_t *)xrefSite - 0x1000);
-        for (; p >= lim && (uint8_t *)p >= g_qcTextBase; p--) {
+        size_t available = ((uint8_t *)xrefSite - g_qcTextBase) / sizeof(uint32_t);
+        size_t count = std::min(available, (size_t)0x1000 / sizeof(uint32_t));
+        for (size_t step = 0; step <= count; ++step) {
+            uint32_t *p = (uint32_t *)xrefSite - step;
             if (isPACIBSP(*p) || isSTP_preindex_SP_neg(*p) || isSUBsp(*p)) {
                 if ((isSTP_preindex_SP_neg(*p) || isSUBsp(*p)) &&
                     p > (uint32_t *)g_qcTextBase && isPACIBSP(*(p - 1)))
@@ -524,7 +514,7 @@ int LGResolve_RenderVtableSlot(void * const *vtable, int maxSlots) {
     for (int i = 0; i + 1 < maxSlots; i++) {
 
         uint32_t *fn = (uint32_t *)LGSymStripCode(vtable[i]);
-        if (!fn || !LGSymAddressInQuartzCoreImage((void *)fn)) continue;
+        if (!textContains(fn, 40 * sizeof(uint32_t))) continue;
 
         for (int k = 0; k + 1 < 24; k++) {
             uint32_t ins = fn[k];
@@ -578,7 +568,7 @@ int LGResolve_EdgeInfoVtableSlot(void * const *vtable, int maxSlots) {
 
     for (int i = 0; i < maxSlots; i++) {
         uint32_t *fn = (uint32_t *)LGSymStripCode(vtable[i]);
-        if (!fn || !LGSymAddressInQuartzCoreImage((void *)fn)) continue;
+        if (!textContains(fn, 80 * sizeof(uint32_t))) continue;
 
         bool savesEdge = false;
         bool savesFlag = false;
@@ -604,19 +594,4 @@ int LGResolve_EdgeInfoVtableSlot(void * const *vtable, int maxSlots) {
 bool LGSymAddressInQuartzCoreImage(void *addr) {
     if (!g_inited || !addr) return false;
     return (addr >= (void *)g_qcImageLo && addr < (void *)g_qcImageHi);
-}
-
-void LGSymResolverSaveCache(void) {
-    NSBundle *qc = [NSBundle bundleWithPath:@"/System/Library/Frameworks/QuartzCore.framework"];
-    NSString *version = qc.infoDictionary[@"CFBundleVersion"] ?: @"unknown";
-
-    NSDictionary *cache = @{
-        @"qcVersion"      : version,
-        @"addFilter"      : @((uintptr_t)LGResolve_AddFilter() - g_qcSlide),
-        @"stopEncoders"   : @((uintptr_t)LGResolve_StopEncoders() - g_qcSlide),
-        @"gaussianCtxSlot": @((uintptr_t)LGResolve_GaussianCtxSlot() - g_qcSlide),
-        @"filterTableSlot": @((uintptr_t)LGResolve_FilterTableSlot() - g_qcSlide),
-    };
-    [cache writeToFile:@"/tmp/liquidglass16-renderer-symbols.plist" atomically:YES];
-    rlog("cache saved for QuartzCore version %s", version.UTF8String);
 }

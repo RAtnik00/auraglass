@@ -34,17 +34,22 @@ static UIView *LGSpotlightViewIvar(id owner, const char *name) {
 }
 
 static void LGSpotlightRestore(LGSpotlightGlassState *state) {
+    if (!state) return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
     if (state.background && state.background.layer.opacity == state.appliedOpacity)
         state.background.layer.opacity = state.originalOpacity;
     [state.glass removeFromSuperview];
     LGRemoveLiveBackdrop(state.glass.opticalOverlayAnchor.superlayer);
+    [CATransaction commit];
 }
 
 static void LGSpotlightApplyGlass(UIView *owner, UIView *background, CGFloat radius, BOOL subtle) {
+    [LGSpotlightOwners addObject:owner];
     LGSpotlightGlassState *state = objc_getAssociatedObject(owner, &LGSpotlightGlassKey);
     BOOL enabled = owner.window && background.superview && !background.hidden &&
         !CGRectIsEmpty(background.bounds) && LGSpotlightGlassLevel > 0.0 && !UIAccessibilityIsReduceTransparencyEnabled();
-    if (!enabled || (state.background && state.background != background)) {
+    if (!enabled || (state && state.background != background)) {
         LGSpotlightRestore(state);
         objc_setAssociatedObject(owner, &LGSpotlightGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         state = nil;
@@ -56,7 +61,6 @@ static void LGSpotlightApplyGlass(UIView *owner, UIView *background, CGFloat rad
         state.rendererVersion == LGLiveRendererVersion && state.style == owner.traitCollection.userInterfaceStyle &&
         background.layer.opacity == state.appliedOpacity &&
         CGRectEqualToRect(state.glass.frame, [background convertRect:background.bounds toView:background.superview])) return;
-    [LGSpotlightOwners addObject:owner];
     if (!state) {
         state = [LGSpotlightGlassState new];
         state.background = background;
@@ -161,14 +165,14 @@ static char LGSpotlightHeaderButtonPlateKey;
         objc_setAssociatedObject(button, &LGSpotlightHeaderButtonPlateKey, plate, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     plate.frame = CGRectInset(button.bounds, -4.0, -1.0);
-    LGSpotlightApplyGlass(button, plate, CGRectGetHeight(plate.bounds) * 0.5, YES);
+    LGSpotlightApplyGlass(self, plate, CGRectGetHeight(plate.bounds) * 0.5, YES);
 }
 %end
 
 static void LGSpotlightReadRenderer(int token) {
     uint64_t version = 0;
-    if (notify_get_state(token, &version) == NOTIFY_STATUS_OK &&
-        version >= LGRendererDockAndFoldersVersion && version <= LGRendererProtocolVersion) LGLiveRendererVersion = version;
+    if (notify_get_state(token, &version) != NOTIFY_STATUS_OK) version = 0;
+    LGLiveRendererVersion = LGValidRendererVersion(version);
     for (UIView *owner in LGSpotlightOwners.allObjects) [owner setNeedsLayout];
 }
 
