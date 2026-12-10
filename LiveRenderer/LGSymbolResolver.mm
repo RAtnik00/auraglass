@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Liquid (Gl)ass 0.1.0b by dylv and contributors.
 // https://github.com/winaviation-tweaks/liquidass/blob/0.1.0b/LiquidAssBackboardd/LGSymbolResolver.mm
-// Adapted for LiquidGlass16 on 2026-11-16.
+// Adapted for AuraGlass on 2026-11-16.
 
 
 #import "LGSymbolResolver.h"
@@ -54,10 +54,10 @@ void *LGSymStripData(void *dataAddr) {
 #endif
 }
 
-#define LG_LOG_PATH "/var/mobile/Library/Accessibility/liquidglass16-renderer.log"
+#define LG_LOG_PATH "/var/mobile/Library/Accessibility/auraglass-renderer.log"
 static void rlog(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 static void rlog(const char *fmt, ...) {
-#if LIQUIDASS_DEBUG
+#if AURAGLASS_RENDERER_DEBUG
     FILE *f = fopen(LG_LOG_PATH, "a");
     if (!f) return;
     fputs("[LGSYM] ", f);

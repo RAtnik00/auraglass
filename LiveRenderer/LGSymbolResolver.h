@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Liquid (Gl)ass 0.1.0b by dylv and contributors.
 // https://github.com/winaviation-tweaks/liquidass/blob/0.1.0b/LiquidAssBackboardd/LGSymbolResolver.h
-// Adapted for LiquidGlass16 on 2026-11-16.
+// Adapted for AuraGlass on 2026-11-16.
 
 
 #import <Foundation/Foundation.h>

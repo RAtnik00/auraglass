@@ -9,9 +9,9 @@
     <key>CFBundleDevelopmentRegion</key>
     <string>ru</string>
     <key>CFBundleExecutable</key>
-    <string>LiquidGlass16Prefs</string>
+    <string>AuraGlassPrefs</string>
     <key>CFBundleIdentifier</key>
-    <string>io.github.ratnik00.liquidglass16.preferences</string>
+    <string>io.github.ratnik00.auraglass.preferences</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundlePackageType</key>

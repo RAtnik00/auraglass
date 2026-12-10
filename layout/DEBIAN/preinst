@@ -1,0 +1,19 @@
+#!/bin/sh
+set -eu
+
+# Legacy package ID is used only here and in control for upgrade compatibility.
+# Keep originals intact, preserve mobile ownership, and never replace new settings.
+case "${1:-}" in
+    install|upgrade)
+        for preferences in /var/jb/var/mobile/Library/Preferences /var/mobile/Library/Preferences; do
+            for suffix in .plist .rendererprefs.plist; do
+                source="$preferences/io.github.ratnik00.liquidglass16$suffix"
+                destination="$preferences/io.github.ratnik00.auraglass$suffix"
+                if [ -f "$source" ] && [ ! -e "$destination" ]; then
+                    cp -p "$source" "$destination"
+                fi
+            done
+        done
+        ;;
+esac
+exit 0

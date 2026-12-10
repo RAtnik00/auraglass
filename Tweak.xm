@@ -307,7 +307,7 @@ static UIImage *LGRenderWallpaper(UIView *target, NSString *surface, CGFloat lay
     Class<LGWallpaperController> controllerClass =
         (Class<LGWallpaperController>)NSClassFromString(@"SBWallpaperController");
     if (!class_getClassMethod(controllerClass, @selector(sharedInstance))) {
-        LG_DEBUG_LOG(@"[LiquidGlass16] Wallpaper controller unavailable");
+        LG_DEBUG_LOG(@"[AuraGlass] Wallpaper controller unavailable");
         return nil;
     }
 
@@ -343,12 +343,12 @@ static UIImage *LGRenderWallpaper(UIView *target, NSString *surface, CGFloat lay
             UIImage *image = LGRenderWallpaperView(wallpaper, target, usePresentedFrame,
                                                    cropScale, reuseFrame, render, &failure);
             if (image) {
-                LG_DEBUG_LOG(@"[LiquidGlass16] %@ wallpaper captured (%@, presented=%d, scale=%.3f)",
+                LG_DEBUG_LOG(@"[AuraGlass] %@ wallpaper captured (%@, presented=%d, scale=%.3f)",
                       surface, sourceNames[index], usePresentedFrame, cropScale);
                 return image;
             }
 
-            LG_DEBUG_LOG(@"[LiquidGlass16] %@ wallpaper capture failed (%@, presented=%d): %@",
+            LG_DEBUG_LOG(@"[AuraGlass] %@ wallpaper capture failed (%@, presented=%d): %@",
                   surface, sourceNames[index], usePresentedFrame, failure);
         }
     }
@@ -459,7 +459,7 @@ static void LGShowDockWallpaperCore(LGDockAdaptiveSample *sample, LGGlassView *g
     if (sample.wallpaperCoreShown == show) return;
     [glass setWallpaperCoreImage:show ? sample.wallpaperCore : nil];
     sample.wallpaperCoreShown = show;
-    if (show) LG_DEBUG_LOG(@"[LiquidGlass16] Dock wallpaper core applied");
+    if (show) LG_DEBUG_LOG(@"[AuraGlass] Dock wallpaper core applied");
 }
 
 static void LGUpdateDockAdaptiveTint(UIView *dock, UIView *background, LGGlassView *glass) {
@@ -609,7 +609,7 @@ static void LGStopDockMotionLighting(void) {
     }
     ++LGDockMotionGeneration;
     [LGDockMotionManager stopDeviceMotionUpdates];
-    LG_DEBUG_LOG(@"[LiquidGlass16] Dock motion stopped");
+    LG_DEBUG_LOG(@"[AuraGlass] Dock motion stopped");
     [LGDockMotionGlass updateRimLightingOffset:CGPointZero];
     LGDockMotionGlass = nil;
     LGDockMotionOffset = CGPointZero;
@@ -640,7 +640,7 @@ static void LGUpdateDockMotionLighting(LGGlassView *glass) {
 
     LGDockMotionGlass = glass;
     NSUInteger generation = ++LGDockMotionGeneration;
-    LG_DEBUG_LOG(@"[LiquidGlass16] Dock motion start requested (%.0f Hz)", 1.0 / LGDockMotionInterval);
+    LG_DEBUG_LOG(@"[AuraGlass] Dock motion start requested (%.0f Hz)", 1.0 / LGDockMotionInterval);
     [LGDockMotionManager startDeviceMotionUpdatesToQueue:NSOperationQueue.mainQueue
         withHandler:^(CMDeviceMotion *motion, NSError *error) {
             if (generation != LGDockMotionGeneration) {
@@ -648,7 +648,7 @@ static void LGUpdateDockMotionLighting(LGGlassView *glass) {
             }
             LGGlassView *target = LGDockMotionGlass;
             if (error) {
-                LG_DEBUG_LOG(@"[LiquidGlass16] Dock motion error: %@ (%ld)", error.domain, (long)error.code);
+                LG_DEBUG_LOG(@"[AuraGlass] Dock motion error: %@ (%ld)", error.domain, (long)error.code);
             }
             NSString *stopReason = error ? @"CoreMotion error" : LGDockMotionBlockReason(target);
             if (stopReason) {
@@ -1621,7 +1621,7 @@ static void LGApplyFolderTitleGlass(SBFolderTitleTextField *field) {
     CFTimeInterval duration = UIAccessibilityIsReduceMotionEnabled() ? 0.0 : 0.16;
     LGAnimateLayerOpacity(glass.surface, editing ? 1.0 : 0.0, duration);
     if (nativeBackground && glass.tintLayer != nativeBackground) {
-        LG_DEBUG_LOG(@"[LiquidGlass16] Folder rename background: %@", NSStringFromClass([nativeBackground.delegate class]));
+        LG_DEBUG_LOG(@"[AuraGlass] Folder rename background: %@", NSStringFromClass([nativeBackground.delegate class]));
     }
     LGSetFolderTintOpacity(glass, nativeBackground, 0.0);
     [CATransaction commit];
@@ -2342,7 +2342,7 @@ static BOOL LGUpdateSystemBackdrop(UIView *owner, enum LGHostIdentifier host, CG
     static BOOL reported[LGHostIdentifierCount];
     if (live && !reported[host]) {
         reported[host] = YES;
-        LG_DEBUG_LOG(@"[LiquidGlass16] Live %s glass installed on %@", kLGHostRegistry[host].identifier,
+        LG_DEBUG_LOG(@"[AuraGlass] Live %s glass installed on %@", kLGHostRegistry[host].identifier,
               NSStringFromClass(owner.class));
     }
     return live;
@@ -2574,7 +2574,7 @@ static void LGLogAppLibraryCategory(UIView *card, NSString *status) {
     NSString *previous = objc_getAssociatedObject(card, &LGAppLibraryCategoryLogKey);
     if ([previous isEqualToString:status]) return;
     objc_setAssociatedObject(card, &LGAppLibraryCategoryLogKey, status, OBJC_ASSOCIATION_COPY_NONATOMIC);
-    LG_DEBUG_LOG(@"[LiquidGlass16] App Library category: %@ (renderer=%llu)",
+    LG_DEBUG_LOG(@"[AuraGlass] App Library category: %@ (renderer=%llu)",
           status, (unsigned long long)LGLiveRendererVersion);
 }
 
@@ -2854,7 +2854,7 @@ static void LGTrackAppLibraryWallpaper(UIView *card) {
     [wallpaper.cards addObject:card];
         objc_setAssociatedObject(card, &LGAppLibraryWallpaperOwnerKey, wallpaper, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         if (LGMaterialIsInControlCenter(card)) {
-            LG_DEBUG_LOG(@"[LiquidGlass16] CC diagnostic wallpaper tracking started cached=%d", wallpaper.image != nil);
+            LG_DEBUG_LOG(@"[AuraGlass] CC diagnostic wallpaper tracking started cached=%d", wallpaper.image != nil);
         }
     }
     if (!wallpaper.displayLink) {
@@ -2955,7 +2955,7 @@ static BOOL LGAppLibrarySearchIsResizing(UIView *search, UIView *background) {
         LGTrackAppLibraryWallpaper(background);
         static dispatch_once_t firstSearchMaterial;
         dispatch_once(&firstSearchMaterial, ^{
-            LG_DEBUG_LOG(@"[LiquidGlass16] App Library search shape native=%.1f glass=%.1f",
+            LG_DEBUG_LOG(@"[AuraGlass] App Library search shape native=%.1f glass=%.1f",
                    nativeRadius, radius);
         });
     } else {
@@ -3034,7 +3034,7 @@ static BOOL LGAppLibrarySearchIsResizing(UIView *search, UIView *background) {
     if (self.window) {
         static dispatch_once_t firstCard;
         dispatch_once(&firstCard, ^{
-            LG_DEBUG_LOG(@"[LiquidGlass16] App Library category attached");
+            LG_DEBUG_LOG(@"[AuraGlass] App Library category attached");
         });
         [self setNeedsLayout];
     } else {
@@ -3304,7 +3304,7 @@ static void LGUpdateControlCenterSteppedModuleGlass(UIView *button) {
     if (expanded) {
         static dispatch_once_t firstExpandedSlider;
         dispatch_once(&firstExpandedSlider, ^{
-            LG_DEBUG_LOG(@"[LiquidGlass16] Control Center expanded stepped slider: folder glass attached");
+            LG_DEBUG_LOG(@"[AuraGlass] Control Center expanded stepped slider: folder glass attached");
         });
     }
 }
@@ -4402,25 +4402,25 @@ static BOOL LGInstallControlCenterSliderHooks(void) {
         continuousInstalled = YES;
         %init(LGContinuousSliderHooks);
         changed = YES;
-        LG_DEBUG_LOG(@"[LiquidGlass16] Slider hook installed: CCUIContinuousSliderView");
+        LG_DEBUG_LOG(@"[AuraGlass] Slider hook installed: CCUIContinuousSliderView");
     }
     if (!mediaInstalled && NSClassFromString(@"MRUContinuousSliderView")) {
         mediaInstalled = YES;
         %init(LGMediaSliderHooks);
         changed = YES;
-        LG_DEBUG_LOG(@"[LiquidGlass16] Slider hook installed: MRUContinuousSliderView");
+        LG_DEBUG_LOG(@"[AuraGlass] Slider hook installed: MRUContinuousSliderView");
     }
     if (!elasticInstalled && NSClassFromString(@"SBElasticSliderMaterialWrapperView")) {
         elasticInstalled = YES;
         %init(LGElasticSliderHooks);
         changed = YES;
-        LG_DEBUG_LOG(@"[LiquidGlass16] Slider hook installed: SBElasticSliderMaterialWrapperView");
+        LG_DEBUG_LOG(@"[AuraGlass] Slider hook installed: SBElasticSliderMaterialWrapperView");
     }
     static unsigned lastStatus = ~0u;
     unsigned status = (continuousInstalled ? 1u : 0u) | (mediaInstalled ? 2u : 0u) | (elasticInstalled ? 4u : 0u);
     if (status != lastStatus) {
         lastStatus = status;
-        LG_DEBUG_LOG(@"[LiquidGlass16] Slider hook status continuous=%d media=%d elastic=%d",
+        LG_DEBUG_LOG(@"[AuraGlass] Slider hook status continuous=%d media=%d elastic=%d",
               continuousInstalled, mediaInstalled, elasticInstalled);
     }
     return changed;
@@ -4772,7 +4772,7 @@ static void LGReadLiveRendererStatus(int token) {
     }
     if (LGLiveRendererVersion != version) {
         LGLiveRendererVersion = version;
-        LG_DEBUG_LOG(@"[LiquidGlass16] Live renderer version: %llu", (unsigned long long)version);
+        LG_DEBUG_LOG(@"[AuraGlass] Live renderer version: %llu", (unsigned long long)version);
         NSArray<UIView *> *views = LGGlassViews.allObjects;
         for (UIView *view in views) [view setNeedsLayout];
         if (version) {
@@ -4828,7 +4828,7 @@ static void LGReadLiveRendererStatus(int token) {
             LGLibrarySearchGlassEnabled = searchEnabled;
             LGQuickActionsGlassEnabled = quickActionsEnabled;
             LGAlertsGlassEnabled = alertsEnabled;
-            LG_DEBUG_LOG(@"[LiquidGlass16] Glass level: %.0f tint: %.0f", level * 100.0, tint * 100.0);
+            LG_DEBUG_LOG(@"[AuraGlass] Glass level: %.0f tint: %.0f", level * 100.0, tint * 100.0);
             [LGGlassViews.allObjects makeObjectsPerformSelector:@selector(setNeedsLayout)];
         });
         [NSNotificationCenter.defaultCenter addObserverForName:UIAccessibilityReduceTransparencyStatusDidChangeNotification
@@ -4891,6 +4891,6 @@ static void LGReadLiveRendererStatus(int token) {
                 }
             }
         }];
-        if (status != NOTIFY_STATUS_OK) NSLog(@"[LiquidGlass16] Could not observe preference changes (%u)", status);
+        if (status != NOTIFY_STATUS_OK) NSLog(@"[AuraGlass] Could not observe preference changes (%u)", status);
     }
 }

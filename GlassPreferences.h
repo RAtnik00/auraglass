@@ -2,11 +2,11 @@
 #import <CoreFoundation/CoreFoundation.h>
 #include <math.h>
 
-static const char LGGlassPreferencesChanged[] = "io.github.ratnik00.liquidglass16/preferences.changed";
+static const char LGGlassPreferencesChanged[] = "io.github.ratnik00.auraglass/preferences.changed";
 static const double LGDefaultGlassTintPercent = 35.0;
 
 static inline CFStringRef LGGlassPreferencesDomain(void) {
-    return CFSTR("io.github.ratnik00.liquidglass16");
+    return CFSTR("io.github.ratnik00.auraglass");
 }
 
 static inline CFStringRef LGClockGlassEnabledKey(void) {

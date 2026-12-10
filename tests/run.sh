@@ -2,7 +2,7 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
-test_build_dir="$(mktemp -d "${TMPDIR:-/tmp}/liquidglass-tests.XXXXXX")"
+test_build_dir="$(mktemp -d "${TMPDIR:-/tmp}/auraglass-tests.XXXXXX")"
 trap 'rm -rf "$test_build_dir"' EXIT
 test_compiler="${CC:-clang}"
 test_flags=(-Wall -Wextra -Werror -Wno-unused-parameter -Wno-unused-const-variable)
@@ -28,6 +28,8 @@ for source in tests/*_test.mm; do
     "$test_compiler" "${test_flags[@]}" -std=c++17 -fobjc-arc "$source" -framework Foundation -framework CoreGraphics -o "$binary"
     "$binary"
 done
-for plist in Preferences/Resources/*.plist Spotlight/*.plist LiveRenderer/*.plist LiquidGlass16.plist layout/Library/PreferenceLoader/Preferences/*.plist; do
+for plist in Preferences/Resources/*.plist Spotlight/*.plist LiveRenderer/*.plist AuraGlass.plist layout/Library/PreferenceLoader/Preferences/*.plist; do
     plutil -lint "$plist"
 done
+
+python3 tests/package_migration_test.py

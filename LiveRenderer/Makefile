@@ -1,9 +1,9 @@
 include $(THEOS)/makefiles/common.mk
 
-TWEAK_NAME = LiquidGlass16Renderer
+TWEAK_NAME = AuraGlassRenderer
 
-LiquidGlass16Renderer_FILES = Renderer.mm LGSymbolResolver.mm
-LiquidGlass16Renderer_CFLAGS = -fobjc-arc -std=c++17 -fno-objc-arc-exceptions -DLIQUIDASS_DEBUG=0
-LiquidGlass16Renderer_FRAMEWORKS = Metal QuartzCore CoreFoundation
+AuraGlassRenderer_FILES = Renderer.mm LGSymbolResolver.mm
+AuraGlassRenderer_CFLAGS = -fobjc-arc -std=c++17 -fno-objc-arc-exceptions -DAURAGLASS_RENDERER_DEBUG=0
+AuraGlassRenderer_FRAMEWORKS = Metal QuartzCore CoreFoundation
 
 include $(THEOS_MAKE_PATH)/tweak.mk

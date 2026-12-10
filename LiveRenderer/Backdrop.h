@@ -55,11 +55,11 @@ static BOOL LGUpdateLiveBackdrop(CALayer *host, CALayer *outline, UITraitCollect
         if (!backdrop) {
             static NSUInteger nextGroup;
             backdrop = [backdropClass layer];
-            NSString *group = [NSString stringWithFormat:@"LiquidGlass16.%lu", (unsigned long)++nextGroup];
+            NSString *group = [NSString stringWithFormat:@"AuraGlass.%lu", (unsigned long)++nextGroup];
             [backdrop setValue:@NO forKey:@"layerUsesCoreImageFilters"];
             [backdrop setValue:@YES forKey:@"windowServerAware"];
             [backdrop setValue:group forKey:@"groupName"];
-            [backdrop setValue:@"io.github.ratnik00.liquidglass16.live" forKey:@"groupNamespace"];
+            [backdrop setValue:@"io.github.ratnik00.auraglass.live" forKey:@"groupNamespace"];
             backdrop.masksToBounds = YES;
         }
         if (![filterKey isEqual:objc_getAssociatedObject(backdrop, &LGBackdropFilterKey)]) {

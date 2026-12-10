@@ -4,12 +4,12 @@ THEOS_PACKAGE_SCHEME = rootless
 
 include $(THEOS)/makefiles/common.mk
 
-TWEAK_NAME = LiquidGlass16
+TWEAK_NAME = AuraGlass
 
-LiquidGlass16_FILES = Tweak.xm LGGlassView.m
+AuraGlass_FILES = Tweak.xm LGGlassView.m
 LG_DIAGNOSTICS ?= 0
-LiquidGlass16_CFLAGS = -fobjc-arc -DLG_ENABLE_DIAGNOSTICS=$(LG_DIAGNOSTICS)
-LiquidGlass16_FRAMEWORKS = UIKit QuartzCore CoreImage CoreMotion
+AuraGlass_CFLAGS = -fobjc-arc -DLG_ENABLE_DIAGNOSTICS=$(LG_DIAGNOSTICS)
+AuraGlass_FRAMEWORKS = UIKit QuartzCore CoreImage CoreMotion
 
 include $(THEOS_MAKE_PATH)/tweak.mk
 

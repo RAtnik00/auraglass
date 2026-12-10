@@ -55,7 +55,7 @@ python3 tests/package_manifest_test.py packages/<имя-пакета>.deb --rele
 5. Громкость вне Пункта управления, кнопки блокировки и режим редактирования.
 6. Светлую/тёмную темы, уменьшение прозрачности и уменьшение движения.
 
-После изменения `LiquidGlass16Renderer.dylib` нужно перезапустить и
+После изменения `AuraGlassRenderer.dylib` нужно перезапустить и
 backboardd: обычный respring может оставить старый рендерер в памяти.
 Для полной проверки выполнить userspace reboot доступным на устройстве
 способом, сохранив работу jailbreak. Сам пакет не завершает backboardd.
@@ -65,7 +65,7 @@ backboardd: обычный respring может оставить старый р�
 GPL-3.0-only. Использованы адаптации Liquid (Gl)ass 0.1.0b
 [dylv и участников проекта](https://github.com/winaviation-tweaks/liquidass/tree/0.1.0b).
 Сохранены атрибуция исходных файлов и [полный текст лицензии](LICENSE).
-Исходный код: [RAtnik00/liquid-glass-16](https://github.com/RAtnik00/liquid-glass-16).
+Исходный код: [RAtnik00/auraglass](https://github.com/RAtnik00/auraglass).
 
 ## Материалы для Sileo и Zebra
 
@@ -73,5 +73,6 @@ GPL-3.0-only. Использованы адаптации Liquid (Gl)ass 0.1.0b
 HTML-карточка пакета и нативная JSON-карточка Sileo. Инструкции по подключению
 к будущему APT-источнику — в [distribution/README.md](distribution/README.md).
 GitHub-репозиторий с исходниками сам по себе не является APT-источником.
-Идентификатор пакета сохранён: `io.github.ratnik00.liquidglass16`, чтобы
-обновление сохраняло существующие настройки.
+Идентификатор пакета: `io.github.ratnik00.auraglass`. При установке старый
+пакет заменяется, сохранённые настройки копируются в новый домен без
+перезаписи уже настроенного Aura Glass.

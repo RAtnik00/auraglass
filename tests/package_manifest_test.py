@@ -32,7 +32,10 @@ def files(prefix):
                 for entry in tar.getmembers() if entry.isfile()}
 
 data = files("data.tar")
-control = files("control.tar")["control"].decode()
+control_files = files("control.tar")
+control = control_files["control"].decode()
+assert control_files["preinst"] == Path("layout/DEBIAN/preinst").read_bytes()
+assert "Package: io.github.ratnik00.auraglass" in control
 assert "Architecture: iphoneos-arm64" in control
 assert "Name: Aura Glass" in control
 if args.release:
@@ -41,20 +44,20 @@ if args.release:
 
 root = "var/jb/Library/"
 dynamic = root + "MobileSubstrate/DynamicLibraries/"
-bundle = root + "PreferenceBundles/LiquidGlass16Prefs.bundle/"
-required = {bundle + name for name in ("Info.plist", "LiquidGlass16Prefs", "Root.plist", "Presets.plist", "Section.plist", "icon.png", "icon@2x.png", "icon@3x.png")}
-required.add(root + "PreferenceLoader/Preferences/LiquidGlass16.plist")
-filters = {"LiquidGlass16": "com.apple.springboard", "LiquidGlass16Spotlight": "com.apple.Spotlight", "LiquidGlass16Renderer": "com.apple.backboardd"}
+bundle = root + "PreferenceBundles/AuraGlassPrefs.bundle/"
+required = {bundle + name for name in ("Info.plist", "AuraGlassPrefs", "Root.plist", "Presets.plist", "Section.plist", "icon.png", "icon@2x.png", "icon@3x.png")}
+required.add(root + "PreferenceLoader/Preferences/AuraGlass.plist")
+filters = {"AuraGlass": "com.apple.springboard", "AuraGlassSpotlight": "com.apple.Spotlight", "AuraGlassRenderer": "com.apple.backboardd"}
 for name, process in filters.items():
     required.update({dynamic + name + ".dylib", dynamic + name + ".plist"})
     assert plistlib.loads(data[dynamic + name + ".plist"])["Filter"]["Bundles"] == [process]
-doc = "var/jb/usr/share/doc/io.github.ratnik00.liquidglass16/"
+doc = "var/jb/usr/share/doc/io.github.ratnik00.auraglass/"
 required.update({doc + "LICENSE", doc + "copyright"})
 assert set(data) == required, f"unexpected/missing payload: {set(data) ^ required}"
 assert data[doc + "LICENSE"] == Path("LICENSE").read_bytes()
 assert plistlib.loads(data[bundle + "Info.plist"])["NSPrincipalClass"] == "LGSettingsController"
-with tempfile.TemporaryDirectory(prefix="liquidglass-package-") as temporary:
-    for name in [dynamic + module + ".dylib" for module in filters] + [bundle + "LiquidGlass16Prefs"]:
+with tempfile.TemporaryDirectory(prefix="auraglass-package-") as temporary:
+    for name in [dynamic + module + ".dylib" for module in filters] + [bundle + "AuraGlassPrefs"]:
         binary = Path(temporary) / Path(name).name
         binary.write_bytes(data[name])
         slices = subprocess.check_output(["xcrun", "lipo", "-archs", str(binary)], text=True).split()

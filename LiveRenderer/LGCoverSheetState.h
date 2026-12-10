@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Liquid (Gl)ass 0.1.0b by dylv and contributors.
 // https://github.com/winaviation-tweaks/liquidass/blob/0.1.0b/Shared/LGCoverSheetState.h
-// Adapted for LiquidGlass16 on 2026-11-16.
+// Adapted for AuraGlass on 2026-11-16.
 
 #ifndef LG_COVER_SHEET_STATE_H
 #define LG_COVER_SHEET_STATE_H
@@ -24,7 +24,7 @@
 
 #define LG_COVER_SHEET_STATE_MAGIC 0x4c474353u
 static inline const char *LGCoverSheetStatePath(void) {
-    return "/var/mobile/Library/Accessibility/liquidglass16-renderer-coversheet-state.bin";
+    return "/var/mobile/Library/Accessibility/auraglass-renderer-coversheet-state.bin";
 }
 
 typedef struct {

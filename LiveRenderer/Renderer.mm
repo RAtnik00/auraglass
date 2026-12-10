@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Liquid (Gl)ass 0.1.0b by dylv and contributors.
 // https://github.com/winaviation-tweaks/liquidass/blob/0.1.0b/LiquidAssBackboardd/Tweak.mm
-// Adapted for LiquidGlass16 on 2026-11-16.
+// Adapted for AuraGlass on 2026-11-16.
 
 
 #import <Foundation/Foundation.h>
@@ -28,11 +28,11 @@
 #endif
 
 // backboardd can write here outside its temporary path
-#define LG_LOG_PATH "/var/mobile/Library/Accessibility/liquidglass16-renderer.log"
+#define LG_LOG_PATH "/var/mobile/Library/Accessibility/auraglass-renderer.log"
 
 static void lglog(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 static void lglog(const char *fmt, ...) {
-#if LIQUIDASS_DEBUG
+#if AURAGLASS_RENDERER_DEBUG
     FILE *f = fopen(LG_LOG_PATH, "a");
     if (!f) return;
     struct timeval tv; gettimeofday(&tv, NULL);
@@ -68,7 +68,7 @@ static void *logResolveResult(const char *label, void *resolved) {
 }
 
 // must match the springboard filter type
-static const char *kCustomFilterTypeName = "io.github.ratnik00.liquidglass16.live.refraction";
+static const char *kCustomFilterTypeName = "io.github.ratnik00.auraglass.live.refraction";
 static int g_rendererStatusToken;
 
 // resolved from quartzcore at startup
@@ -161,7 +161,7 @@ static thread_local bool g_inLegacyRender = false;
 static thread_local simd_float2 g_legacyRenderOffset = { 0.0f, 0.0f };
 static std::unordered_set<uint32_t> g_customAtoms;
 static os_unfair_lock g_customAtomsLock = OS_UNFAIR_LOCK_INIT;
-#if LIQUIDASS_DEBUG
+#if AURAGLASS_RENDERER_DEBUG
 static std::unordered_set<uint32_t> g_loggedRenderAtoms;
 static os_unfair_lock g_loggedRenderAtomsLock = OS_UNFAIR_LOCK_INIT;
 #endif
@@ -173,7 +173,7 @@ static const bool kIsPACSlice =
     false;
 #endif
 static const char *kForceHookPath =
-    "/var/mobile/Library/Accessibility/liquidglass16-force-hook";
+    "/var/mobile/Library/Accessibility/auraglass-force-hook";
 
 static id<MTLLibrary>              g_shaderLibrary = nil;
 static std::unordered_map<NSUInteger, id<MTLRenderPipelineState>> *g_renderPipelines = nullptr;
@@ -191,9 +191,9 @@ static os_unfair_lock g_clockMaskLock = OS_UNFAIR_LOCK_INIT;
 static bool           g_pipelineInit = false;
 
 static NSString * const kClockMaskPath =
-    @"/var/mobile/Library/Accessibility/liquidglass16-renderer-clock-mask.bin";
+    @"/var/mobile/Library/Accessibility/auraglass-renderer-clock-mask.bin";
 static CFStringRef const kClockMaskReloadNotification =
-CFSTR("io.github.ratnik00.liquidglass16.live/ClockMaskReload");
+CFSTR("io.github.ratnik00.auraglass.live/ClockMaskReload");
 
 typedef struct __attribute__((packed)) {
     uint32_t magic;
@@ -206,7 +206,7 @@ typedef struct __attribute__((packed)) {
 
 // clear arc globals before cxa finalization
 __attribute__((destructor))
-static void liquidGlassShutdown(void) {
+static void auraGlassShutdown(void) {
     g_shaderLibrary = nil;
     g_clockMaskTexture = nil;
     g_clockMaskData = nil;
@@ -403,7 +403,7 @@ float4 sampleDiffusedBackdrop(texture2d<float, access::sample> src,
     return sum / total;
 }
 
-float4 liquidGlassPixel(texture2d<float, access::sample> src,
+float4 auraGlassPixel(texture2d<float, access::sample> src,
                         texture2d<float, access::sample> glyphMask,
                         constant Uniforms &u, uint2 gid, uint2 dimensions)
 {
@@ -671,7 +671,7 @@ struct LGVertexOut {
     float4 position [[position]];
 };
 
-vertex LGVertexOut liquidGlassVertex(uint vertexID [[vertex_id]])
+vertex LGVertexOut auraGlassVertex(uint vertexID [[vertex_id]])
 {
     constexpr float2 positions[] = {
         float2(-1.0, -1.0), float2(3.0, -1.0), float2(-1.0, 3.0)
@@ -681,7 +681,7 @@ vertex LGVertexOut liquidGlassVertex(uint vertexID [[vertex_id]])
     return out;
 }
 
-fragment float4 liquidGlassFragment(
+fragment float4 auraGlassFragment(
     LGVertexOut in [[stage_in]],
     texture2d<float, access::sample> src [[texture(0)]],
     texture2d<float, access::sample> glyphMask [[texture(1)]],
@@ -693,7 +693,7 @@ fragment float4 liquidGlassFragment(
     if (any(sourcePosition < float2(0.0)) ||
         any(sourcePosition >= u.resolution)) return float4(0.0);
     uint2 gid = min(uint2(sourcePosition), dimensions - 1);
-    return liquidGlassPixel(src, glyphMask, u, gid, dimensions);
+    return auraGlassPixel(src, glyphMask, u, gid, dimensions);
 }
 
 )MSL";
@@ -730,8 +730,8 @@ renderPipelineForFormat(__unsafe_unretained id<MTLDevice> device, MTLPixelFormat
         return pipeline;
     }
 
-    id<MTLFunction> vertex = [g_shaderLibrary newFunctionWithName:@"liquidGlassVertex"];
-    id<MTLFunction> fragment = [g_shaderLibrary newFunctionWithName:@"liquidGlassFragment"];
+    id<MTLFunction> vertex = [g_shaderLibrary newFunctionWithName:@"auraGlassVertex"];
+    id<MTLFunction> fragment = [g_shaderLibrary newFunctionWithName:@"auraGlassFragment"];
     MTLRenderPipelineDescriptor *descriptor = [MTLRenderPipelineDescriptor new];
     descriptor.vertexFunction = vertex;
     descriptor.fragmentFunction = fragment;
@@ -938,13 +938,13 @@ static NSString *lgPrefsPath(void) {
     static NSString *cached = nil;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        cached = jbroot(@"/var/mobile/Library/Preferences/io.github.ratnik00.liquidglass16.rendererprefs.plist");
+        cached = jbroot(@"/var/mobile/Library/Preferences/io.github.ratnik00.auraglass.rendererprefs.plist");
     });
     return cached;
 }
-static NSString * const kLGPrefsReloadNote = @"io.github.ratnik00.liquidglass16.rendererprefs/Reload";
+static NSString * const kLGPrefsReloadNote = @"io.github.ratnik00.auraglass.rendererprefs/Reload";
 static CFStringRef const kLGParametersReloadedNote =
-    CFSTR("io.github.ratnik00.liquidglass16.live/ParametersReloaded");
+    CFSTR("io.github.ratnik00.auraglass.live/ParametersReloaded");
 
 static bool lgDecodeTintColor(NSString *hex, simd_float4 *out);
 
@@ -1051,12 +1051,12 @@ static void ourCustomRender13(void *self, void *filter, void *layer, void *ctx,
                                float opacity, void *surface, float scale,
                                bool flag, void *cm, void *shape, float *out)
 {
-#if LIQUIDASS_DEBUG
+#if AURAGLASS_RENDERER_DEBUG
     static uint64_t tsum_stop = 0, tsum_ours = 0, tsum_gauss = 0, tcount = 0;
     uint64_t t_start = mach_absolute_time();
 #endif
 
-#if LIQUIDASS_DEBUG
+#if AURAGLASS_RENDERER_DEBUG
     // trace only the first calls so render logs stay usable
     static uint64_t g_traceCalls = 0;
     uint64_t callN = ++g_traceCalls;
@@ -1174,7 +1174,7 @@ static void ourCustomRender13(void *self, void *filter, void *layer, void *ctx,
                 lu.radius = 39.0f * pixelsPerPoint;
             }
         }
-#if LIQUIDASS_DEBUG
+#if AURAGLASS_RENDERER_DEBUG
         static uint32_t sLastCoverOrientation = UINT32_MAX;
         static int sInitialCoverStateLogs = 0;
         uint32_t previousOrientation = __sync_lock_test_and_set(
@@ -1201,7 +1201,7 @@ static void ourCustomRender13(void *self, void *filter, void *layer, void *ctx,
         g_origGaussR13(self, filter, layer, ctx, opacity, surface,
                        0.0f, flag, cm, shape, out);
     }
-#if LIQUIDASS_DEBUG
+#if AURAGLASS_RENDERER_DEBUG
     uint64_t t_afterGauss = mach_absolute_time();
 #endif
     R13TRACE("R13[%llu] after g_origGaussR13", callN);
@@ -1241,7 +1241,7 @@ static void ourCustomRender13(void *self, void *filter, void *layer, void *ctx,
     lu.outputResolution =
         simd_make_float2((float)destTex.width, (float)destTex.height);
 
-#if LIQUIDASS_DEBUG
+#if AURAGLASS_RENDERER_DEBUG
     os_unfair_lock_lock(&g_loggedRenderAtomsLock);
     bool firstSuccessfulAtom = g_loggedRenderAtoms.insert(ftype).second;
     os_unfair_lock_unlock(&g_loggedRenderAtomsLock);
@@ -1259,7 +1259,7 @@ static void ourCustomRender13(void *self, void *filter, void *layer, void *ctx,
     if (!g_stopEncoders) { lglog("ourCustomRender13: null stopEncoders"); return; }
     R13TRACE("R13[%llu] before stopEncoders(%p)", callN, (void *)g_stopEncoders);
     g_stopEncoders(ctx);
-#if LIQUIDASS_DEBUG
+#if AURAGLASS_RENDERER_DEBUG
     uint64_t t_afterStop = mach_absolute_time();
 #endif
     R13TRACE("R13[%llu] after stopEncoders, before encoder", callN);
@@ -1291,14 +1291,14 @@ static void ourCustomRender13(void *self, void *filter, void *layer, void *ctx,
     [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     [enc endEncoding];
 
-#if LIQUIDASS_DEBUG
+#if AURAGLASS_RENDERER_DEBUG
     uint64_t t_afterOurs = mach_absolute_time();
 #endif
     R13TRACE("R13[%llu] after our compute dispatch", callN);
 
     R13TRACE("R13[%llu] DONE", callN);
 
-#if LIQUIDASS_DEBUG
+#if AURAGLASS_RENDERER_DEBUG
     tsum_stop  += (t_afterStop  - t_afterGauss);
     tsum_ours  += (t_afterOurs  - t_afterStop);
     tsum_gauss += (t_afterGauss - t_start);
@@ -1322,7 +1322,7 @@ static void ourCustomRender13(void *self, void *filter, void *layer, void *ctx,
 
 // cloned descriptors must report non identity while hooked descriptors keep stock identity
 static int ourIdentityStub(void *self, void *filter) {
-#if LIQUIDASS_DEBUG
+#if AURAGLASS_RENDERER_DEBUG
     static bool identityLogged = false;
     if (!identityLogged) {
         identityLogged = true;
@@ -1361,7 +1361,7 @@ static void ourGaussianRenderHook(void *self, void *filter, void *layer, void *c
     uint32_t atom = filter
         ? *(uint32_t *)((uint8_t *)filter + g_filterAtomOffset) : 0;
     if (lgIsCustomAtom(atom)) {
-#if LIQUIDASS_DEBUG
+#if AURAGLASS_RENDERER_DEBUG
         static int loggedCustomDispatch = 0;
         if (__sync_bool_compare_and_swap(&loggedCustomDispatch, 0, 1)) {
             lglog("hook: first custom render atom=0x%x self=%p filter=%p",
@@ -1372,7 +1372,7 @@ static void ourGaussianRenderHook(void *self, void *filter, void *layer, void *c
                           scale, flag, cm, shape, out);
         return;
     }
-#if LIQUIDASS_DEBUG
+#if AURAGLASS_RENDERER_DEBUG
     static int loggedStockDispatch = 0;
     if (__sync_bool_compare_and_swap(&loggedStockDispatch, 0, 1)) {
         lglog("hook: first stock Gaussian forwarded atom=0x%x self=%p filter=%p",
@@ -1392,7 +1392,7 @@ static void ourGaussianRender14Hook(void *self, void *filter, void *layer, void 
     uint32_t atom = filter
         ? *(uint32_t *)((uint8_t *)filter + g_filterAtomOffset) : 0;
     if (lgIsCustomAtom(atom)) {
-#if LIQUIDASS_DEBUG
+#if AURAGLASS_RENDERER_DEBUG
         static int loggedCustomDispatch = 0;
         if (__sync_bool_compare_and_swap(&loggedCustomDispatch, 0, 1)) {
             lglog("hook: first iOS 14 custom render atom=0x%x self=%p filter=%p",
@@ -1416,7 +1416,7 @@ static int ourGaussianIdentityHook(void *self, void *filter) {
     uint32_t atom = filter
         ? *(uint32_t *)((uint8_t *)filter + g_filterAtomOffset) : 0;
     if (lgIsCustomAtom(atom)) {
-#if LIQUIDASS_DEBUG
+#if AURAGLASS_RENDERER_DEBUG
         static int loggedCustomIdentity = 0;
         if (__sync_bool_compare_and_swap(&loggedCustomIdentity, 0, 1)) {
             lglog("hook: first custom identity forced nonidentity atom=0x%x self=%p filter=%p",
@@ -1603,7 +1603,7 @@ static bool registerCustomFilter(void) {
     id<MTLDevice> device = MTLCreateSystemDefaultDevice();
     if (device) ensurePipeline(device);
     if (!g_shaderLibrary) {
-        NSLog(@"[LiquidGlass16] Live renderer could not load its Metal shader");
+        NSLog(@"[AuraGlass] Live renderer could not load its Metal shader");
         return false;
     }
     uint32_t atomId    = g_internAtom(kCustomFilterTypeName);
@@ -1750,7 +1750,7 @@ static bool registerCustomFilter(void) {
 __attribute__((constructor))
 static void tweakInit(void) {
     @autoreleasepool {
-#if LIQUIDASS_DEBUG
+#if AURAGLASS_RENDERER_DEBUG
     { FILE *lf = fopen(LG_LOG_PATH, "w"); if (lf) fclose(lf); }
 #endif
 
@@ -1762,7 +1762,7 @@ static void tweakInit(void) {
     notify_set_state(g_rendererStatusToken, 0);
     notify_post(LGRendererStatusNotification);
     g_legacyRenderABI = osv.majorVersion <= 14;
-    lglog("===== LiquidGlass (backboardd) on iOS %ld.%ld.%ld =====",
+    lglog("===== AuraGlass (backboardd) on iOS %ld.%ld.%ld =====",
           (long)osv.majorVersion, (long)osv.minorVersion, (long)osv.patchVersion);
 
     g_filterAtomOffset = osv.majorVersion <= 14 ? 0x14 : 0x18;
@@ -1810,7 +1810,7 @@ static void tweakInit(void) {
 
     g_cmdBufOffset = LGResolve_MetalCmdBufOffset();
     if (g_cmdBufOffset < 0) {
-        NSLog(@"[LiquidGlass16] Live renderer unavailable on this QuartzCore build");
+        NSLog(@"[AuraGlass] Live renderer unavailable on this QuartzCore build");
         return;
     }
 

@@ -1,11 +1,11 @@
 include $(THEOS)/makefiles/common.mk
 
-BUNDLE_NAME = LiquidGlass16Prefs
+BUNDLE_NAME = AuraGlassPrefs
 
-LiquidGlass16Prefs_FILES = LGSettingsController.m ../LGGlassView.m
-LiquidGlass16Prefs_FRAMEWORKS = UIKit QuartzCore
-LiquidGlass16Prefs_PRIVATE_FRAMEWORKS = Preferences
-LiquidGlass16Prefs_INSTALL_PATH = /Library/PreferenceBundles
-LiquidGlass16Prefs_CFLAGS = -fobjc-arc
+AuraGlassPrefs_FILES = LGSettingsController.m ../LGGlassView.m
+AuraGlassPrefs_FRAMEWORKS = UIKit QuartzCore
+AuraGlassPrefs_PRIVATE_FRAMEWORKS = Preferences
+AuraGlassPrefs_INSTALL_PATH = /Library/PreferenceBundles
+AuraGlassPrefs_CFLAGS = -fobjc-arc
 
 include $(THEOS_MAKE_PATH)/bundle.mk

@@ -168,7 +168,7 @@ static id LGConfiguredFilter(Class<LGMaterialFilterFactory> factory, NSString *t
         [backdrop setValue:@NO forKey:@"layerUsesCoreImageFilters"];
         [backdrop setValue:@YES forKey:@"windowServerAware"];
         [backdrop setValue:NSUUID.UUID.UUIDString forKey:@"groupName"];
-        [backdrop setValue:@"io.github.ratnik00.liquidglass16.base" forKey:@"groupNamespace"];
+        [backdrop setValue:@"io.github.ratnik00.auraglass.base" forKey:@"groupNamespace"];
         [backdrop setValue:@(LGBackdropCaptureScale) forKey:@"scale"];
         backdrop.filters = @[blur, saturation, brightness];
         return backdrop;
