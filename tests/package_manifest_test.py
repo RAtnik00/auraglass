@@ -46,6 +46,13 @@ root = "var/jb/Library/"
 dynamic = root + "MobileSubstrate/DynamicLibraries/"
 bundle = root + "PreferenceBundles/AuraGlassPrefs.bundle/"
 required = {bundle + name for name in ("Info.plist", "AuraGlassPrefs", "Root.plist", "Presets.plist", "Section.plist", "icon.png", "icon@2x.png", "icon@3x.png")}
+for language in ("en", "uk", "be", "pl"):
+    resource = f"{language}.lproj/Localizable.strings"
+    required.add(bundle + resource)
+    for_strings = ["plutil", "-convert", "xml1", "-o", "-", "-"]
+    bundled = subprocess.check_output(for_strings, input=data[bundle + resource])
+    source = subprocess.check_output(for_strings, input=Path("Preferences/Resources", resource).read_bytes())
+    assert plistlib.loads(bundled) == plistlib.loads(source), f"translation mismatch: {language}"
 required.add(root + "PreferenceLoader/Preferences/AuraGlass.plist")
 filters = {"AuraGlass": "com.apple.springboard", "AuraGlassSpotlight": "com.apple.Spotlight", "AuraGlassRenderer": "com.apple.backboardd"}
 for name, process in filters.items():

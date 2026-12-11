@@ -1755,7 +1755,7 @@ static void tweakInit(void) {
 #endif
 
     NSOperatingSystemVersion osv = NSProcessInfo.processInfo.operatingSystemVersion;
-    if (osv.majorVersion != 16 ||
+    if (osv.majorVersion < 15 || osv.majorVersion > 18 ||
         notify_register_check(LGRendererStatusNotification, &g_rendererStatusToken) != NOTIFY_STATUS_OK) {
         return;
     }

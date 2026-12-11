@@ -10,6 +10,21 @@
 #import "../LGSettingsReset.h"
 #import "../LiveRenderer/Backdrop.h"
 
+static NSString *LGL10n(NSString *key) {
+    if (!key.length) return key;
+    static NSBundle *translations;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSBundle *bundle = [NSBundle bundleWithIdentifier:@"io.github.ratnik00.auraglass.preferences"];
+        if (!bundle) bundle = [NSBundle bundleForClass:NSClassFromString(@"LGSettingsController")];
+        NSString *language = [NSBundle preferredLocalizationsFromArray:@[@"en", @"uk", @"be", @"pl", @"ru"]
+                                                      forPreferences:NSLocale.preferredLanguages].firstObject ?: @"en";
+        NSString *path = [bundle pathForResource:language ofType:@"lproj"];
+        if (path) translations = [NSBundle bundleWithPath:path];
+    });
+    return [translations localizedStringForKey:key value:key table:nil] ?: key;
+}
+
 static UILabel *LGSettingsLabel(NSString *text, UIFontTextStyle style, UIColor *color) {
     UILabel *label = [UILabel new];
     label.text = text;
@@ -133,7 +148,7 @@ static UIView *LGPreviewIconRow(NSArray<NSString *> *symbols, NSArray<UIColor *>
     self.stage.layer.cornerCurve = kCACornerCurveContinuous;
     self.stage.clipsToBounds = YES;
     self.stage.isAccessibilityElement = YES;
-    self.stage.accessibilityHint = @"Удерживайте для сравнения. Также доступно действие сравнения в меню VoiceOver.";
+    self.stage.accessibilityHint = LGL10n(@"Удерживайте для сравнения. Также доступно действие сравнения в меню VoiceOver.");
     UILongPressGestureRecognizer *compare = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(compareHeld:)];
     compare.minimumPressDuration = 0.18;
     compare.allowableMovement = 10;
@@ -211,7 +226,7 @@ static UIView *LGPreviewIconRow(NSArray<NSString *> *symbols, NSArray<UIColor *>
     CGFloat preferredWidth = 180;
     CGFloat horizontalPadding = 14;
     CGFloat verticalPadding = 16;
-    NSString *name = @"материала";
+    NSString *name = LGL10n(@"материала");
     switch (self.materialSection) {
         case LGMaterialSectionDock: {
             name = @"Dock";
@@ -229,7 +244,7 @@ static UIView *LGPreviewIconRow(NSArray<NSString *> *symbols, NSArray<UIColor *>
             break;
         }
         case LGMaterialSectionFolders:
-            name = @"папки";
+            name = LGL10n(@"папки");
             compact = YES;
             preferredWidth = 132;
             self.sampleRadius = 18;
@@ -242,14 +257,14 @@ static UIView *LGPreviewIconRow(NSArray<NSString *> *symbols, NSArray<UIColor *>
                 @[UIColor.systemGrayColor, UIColor.systemOrangeColor, UIColor.systemYellowColor], 30)];
             break;
         case LGMaterialSectionNotifications: {
-            name = @"уведомления";
+            name = LGL10n(@"уведомления");
             minimumHeight = 66;
             verticalPadding = 10;
             UIView *icon = LGPreviewIcon(@"message.fill", UIColor.systemGreenColor);
             [icon.heightAnchor constraintEqualToConstant:28].active = YES;
             UIStackView *text = [[UIStackView alloc] initWithArrangedSubviews:@[
-                LGSettingsLabel(@"Сообщения", UIFontTextStyleSubheadline, UIColor.labelColor),
-                LGSettingsLabel(@"Так будет выглядеть уведомление.", UIFontTextStyleFootnote, UIColor.secondaryLabelColor)]];
+                LGSettingsLabel(LGL10n(@"Сообщения"), UIFontTextStyleSubheadline, UIColor.labelColor),
+                LGSettingsLabel(LGL10n(@"Так будет выглядеть уведомление."), UIFontTextStyleFootnote, UIColor.secondaryLabelColor)]];
             text.axis = UILayoutConstraintAxisVertical;
             text.spacing = 4;
             UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[icon, text]];
@@ -259,7 +274,7 @@ static UIView *LGPreviewIconRow(NSArray<NSString *> *symbols, NSArray<UIColor *>
             break;
         }
         case LGMaterialSectionControlCenter:
-            name = @"Пункта управления";
+            name = LGL10n(@"Пункта управления");
             compact = YES;
             preferredWidth = 132;
             minimumHeight = 108;
@@ -270,15 +285,15 @@ static UIView *LGPreviewIconRow(NSArray<NSString *> *symbols, NSArray<UIColor *>
             [content addArrangedSubview:LGPreviewIconRow(@[@"moon.fill", @"flashlight.on.fill"], @[UIColor.systemIndigoColor, UIColor.systemGrayColor], 30)];
             break;
         case LGMaterialSectionAlerts: {
-            name = @"системных диалогов";
+            name = LGL10n(@"системных диалогов");
             minimumHeight = 120;
             self.sampleRadius = 20;
             horizontalPadding = 0;
             verticalPadding = 0;
             content.spacing = 0;
 
-            UILabel *title = LGSettingsLabel(@"Подтверждение", UIFontTextStyleHeadline, UIColor.labelColor);
-            UILabel *message = LGSettingsLabel(@"Продолжить выполнение действия?", UIFontTextStyleSubheadline, UIColor.labelColor);
+            UILabel *title = LGSettingsLabel(LGL10n(@"Подтверждение"), UIFontTextStyleHeadline, UIColor.labelColor);
+            UILabel *message = LGSettingsLabel(LGL10n(@"Продолжить выполнение действия?"), UIFontTextStyleSubheadline, UIColor.labelColor);
             title.textAlignment = NSTextAlignmentCenter;
             message.textAlignment = NSTextAlignmentCenter;
             UIStackView *body = [[UIStackView alloc] initWithArrangedSubviews:@[title, message]];
@@ -293,8 +308,8 @@ static UIView *LGPreviewIconRow(NSArray<NSString *> *symbols, NSArray<UIColor *>
             [rule.heightAnchor constraintEqualToConstant:1.0 / UIScreen.mainScreen.scale].active = YES;
             [content addArrangedSubview:rule];
 
-            UILabel *decline = LGSettingsLabel(@"Отмена", UIFontTextStyleBody, UIColor.labelColor);
-            UILabel *accept = LGSettingsLabel(@"Продолжить", UIFontTextStyleHeadline, UIColor.labelColor);
+            UILabel *decline = LGSettingsLabel(LGL10n(@"Отмена"), UIFontTextStyleBody, UIColor.labelColor);
+            UILabel *accept = LGSettingsLabel(LGL10n(@"Продолжить"), UIFontTextStyleHeadline, UIColor.labelColor);
             decline.textAlignment = NSTextAlignmentCenter;
             accept.textAlignment = NSTextAlignmentCenter;
             UIView *divider = [UIView new];
@@ -307,12 +322,12 @@ static UIView *LGPreviewIconRow(NSArray<NSString *> *symbols, NSArray<UIColor *>
             break;
         }
         case LGMaterialSectionSearch: {
-            name = @"поиска";
+            name = LGL10n(@"поиска");
             minimumHeight = 48;
             verticalPadding = 8;
             self.sampleRadius = 16;
             UITextField *field = [UITextField new];
-            field.placeholder = @"Поиск";
+            field.placeholder = LGL10n(@"Поиск");
             field.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
             field.adjustsFontForContentSizeCategory = YES;
             field.borderStyle = UITextBorderStyleNone;
@@ -334,14 +349,14 @@ static UIView *LGPreviewIconRow(NSArray<NSString *> *symbols, NSArray<UIColor *>
             break;
         }
         default:
-            [content addArrangedSubview:LGSettingsLabel(@"Ваше стекло", UIFontTextStyleHeadline, UIColor.labelColor)];
-            [content addArrangedSubview:LGSettingsLabel(@"Свет, глубина и мягкая кромка.", UIFontTextStyleSubheadline, UIColor.secondaryLabelColor)];
+            [content addArrangedSubview:LGSettingsLabel(LGL10n(@"Ваше стекло"), UIFontTextStyleHeadline, UIColor.labelColor)];
+            [content addArrangedSubview:LGSettingsLabel(LGL10n(@"Свет, глубина и мягкая кромка."), UIFontTextStyleSubheadline, UIColor.secondaryLabelColor)];
             break;
     }
-    self.stage.accessibilityLabel = [@"Образец " stringByAppendingString:name];
+    self.stage.accessibilityLabel = [NSString stringWithFormat:LGL10n(@"Образец: %@"), name];
     self.caption.text = self.materialSection == LGMaterialSectionGlobal
-        ? @"Настройте материал и выберите элементы интерфейса."
-        : @"Ползунки меняют материал образца и выбранного раздела.";
+        ? LGL10n(@"Настройте материал и выберите элементы интерфейса.")
+        : LGL10n(@"Ползунки меняют материал образца и выбранного раздела.");
     NSMutableArray *constraints = [@[
         [content.leadingAnchor constraintEqualToAnchor:self.glass.leadingAnchor constant:horizontalPadding],
         [content.trailingAnchor constraintEqualToAnchor:self.glass.trailingAnchor constant:-horizontalPadding],
@@ -395,12 +410,12 @@ static UIView *LGPreviewIconRow(NSArray<NSString *> *symbols, NSArray<UIColor *>
     self.stage.backgroundColor = UIColor.secondarySystemGroupedBackgroundColor;
     self.gradient.hidden = reduced;
     self.caption.text = self.comparingStock
-        ? @"Стоковый материал. Отпустите, чтобы вернуть свой."
-        : @"Удерживайте образец, чтобы увидеть стоковый материал.";
-    self.stage.accessibilityValue = self.comparingStock ? @"Стоковый материал"
-        : [NSString stringWithFormat:@"Материал %.0f процентов, тонировка %.0f процентов", level * 100, settings.tint * 100];
+        ? LGL10n(@"Стоковый материал. Отпустите, чтобы вернуть свой.")
+        : LGL10n(@"Удерживайте образец, чтобы увидеть стоковый материал.");
+    self.stage.accessibilityValue = self.comparingStock ? LGL10n(@"Стоковый материал")
+        : [NSString stringWithFormat:LGL10n(@"Материал %.0f процентов, тонировка %.0f процентов"), level * 100, settings.tint * 100];
     self.stage.accessibilityCustomActions = @[[[UIAccessibilityCustomAction alloc]
-        initWithName:self.comparingStock ? @"Вернуть мой материал" : @"Показать стоковый материал"
+        initWithName:self.comparingStock ? LGL10n(@"Вернуть мой материал") : LGL10n(@"Показать стоковый материал")
         target:self selector:@selector(toggleAccessibleComparison:)]];
     [CATransaction commit];
     [self setNeedsLayout];
@@ -418,7 +433,7 @@ static UIView *LGPreviewIconRow(NSArray<NSString *> *symbols, NSArray<UIColor *>
     self.comparingStock = !self.comparingStock;
     [self refresh];
     UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification,
-        self.comparingStock ? @"Стоковый материал" : @"Ваш материал");
+        self.comparingStock ? LGL10n(@"Стоковый материал") : LGL10n(@"Ваш материал"));
     return YES;
 }
 - (void)endComparison {
@@ -471,26 +486,26 @@ static UIView *LGPreviewIconRow(NSArray<NSString *> *symbols, NSArray<UIColor *>
 @implementation AuraGlassAboutController
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"Об Aura Glass";
+    self.title = LGL10n(@"Об Aura Glass");
 }
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 2; }
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     return section == 0 ? 2 : 1;
 }
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    return section == 0 ? @"Стеклянное оформление для rootless iOS 16."
-        : @"Поддержка добровольная. Все функции Aura Glass доступны бесплатно.";
+    return section == 0 ? LGL10n(@"Стеклянное оформление для rootless iOS 15–18.")
+        : LGL10n(@"Поддержка добровольная. Все функции Aura Glass доступны бесплатно.");
 }
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
     UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:nil];
     cell.textLabel.adjustsFontForContentSizeCategory = YES;
     if (indexPath.section == 1) {
-        cell.textLabel.text = @"Поддержать разработчика";
+        cell.textLabel.text = LGL10n(@"Поддержать разработчика");
         cell.textLabel.textColor = UIColor.systemBlueColor;
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
     } else {
-        cell.textLabel.text = indexPath.row == 0 ? @"Разработчик" : @"Версия";
-        cell.detailTextLabel.text = indexPath.row == 0 ? @"RAtnik00" : @"0.1.1~beta1";
+        cell.textLabel.text = indexPath.row == 0 ? LGL10n(@"Разработчик") : LGL10n(@"Версия");
+        cell.detailTextLabel.text = indexPath.row == 0 ? @"RAtnik00" : @"0.1.1~beta2";
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
     }
     return cell;
@@ -506,8 +521,8 @@ static UIView *LGPreviewIconRow(NSArray<NSString *> *symbols, NSArray<UIColor *>
         [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil];
         return;
     }
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Поддержка разработчика"
-        message:@"Ссылка появится в следующей сборке." preferredStyle:UIAlertControllerStyleAlert];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:LGL10n(@"Поддержка разработчика")
+        message:LGL10n(@"Ссылка появится в следующей сборке.") preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:alert animated:YES completion:nil];
 }
@@ -527,6 +542,15 @@ static UIView *LGPreviewIconRow(NSArray<NSString *> *symbols, NSArray<UIColor *>
 @end
 
 @implementation LGSettingsController
+- (NSMutableArray *)localizedSpecifiersFromPlist:(NSString *)name {
+    NSMutableArray *specifiers = [self loadSpecifiersFromPlistName:name target:self];
+    for (PSSpecifier *specifier in specifiers) {
+        specifier.name = LGL10n(specifier.name);
+        NSString *footer = [specifier propertyForKey:@"footerText"];
+        if (footer.length) [specifier setProperty:LGL10n(footer) forKey:@"footerText"];
+    }
+    return specifiers;
+}
 - (UITableViewStyle)tableViewStyle { return UITableViewStyleInsetGrouped; }
 - (UITableView *)resolveSettingsTable {
     if (self.settingsTable) return self.settingsTable;
@@ -545,7 +569,7 @@ static UIView *LGPreviewIconRow(NSArray<NSString *> *symbols, NSArray<UIColor *>
     return nil;
 }
 - (NSMutableArray *)specifiers {
-    if (!_specifiers) _specifiers = [self loadSpecifiersFromPlistName:@"Root" target:self];
+    if (!_specifiers) _specifiers = [self localizedSpecifiersFromPlist:@"Root"];
     return _specifiers;
 }
 - (void)viewDidLoad {
@@ -587,11 +611,11 @@ static UIView *LGPreviewIconRow(NSArray<NSString *> *symbols, NSArray<UIColor *>
 }
 
 - (void)confirmSpringBoardRestart {
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Перезапустить SpringBoard?"
-        message:@"Экран на несколько секунд погаснет, затем появится экран блокировки."
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:LGL10n(@"Перезапустить SpringBoard?")
+        message:LGL10n(@"Экран на несколько секунд погаснет, затем появится экран блокировки.")
         preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Отмена" style:UIAlertActionStyleCancel handler:nil]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Перезапустить" style:UIAlertActionStyleDestructive
+    [alert addAction:[UIAlertAction actionWithTitle:LGL10n(@"Отмена") style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:LGL10n(@"Перезапустить") style:UIAlertActionStyleDestructive
         handler:^(__unused UIAlertAction *action) {
             CFPreferencesAppSynchronize(LGGlassPreferencesDomain());
             SBSRelaunchAction *restart = [SBSRelaunchAction actionWithReason:@"RestartRenderServer"
@@ -599,7 +623,7 @@ static UIView *LGPreviewIconRow(NSArray<NSString *> *symbols, NSArray<UIColor *>
             [[FBSSystemService sharedService] sendActions:[NSSet setWithObject:restart] withResult:^(NSError *error) {
                 if (!error) return;
                 dispatch_async(dispatch_get_main_queue(), ^{
-                    UIAlertController *failure = [UIAlertController alertControllerWithTitle:@"Перезапуск не выполнен"
+                    UIAlertController *failure = [UIAlertController alertControllerWithTitle:LGL10n(@"Перезапуск не выполнен")
                         message:error.localizedDescription preferredStyle:UIAlertControllerStyleAlert];
                     [failure addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
                     [self presentViewController:failure animated:YES completion:nil];
@@ -610,24 +634,24 @@ static UIView *LGPreviewIconRow(NSArray<NSString *> *symbols, NSArray<UIColor *>
 }
 
 - (void)confirmResetAppearance {
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Сбросить оформление?"
-        message:@"Материал вернётся к 100%, тонировка — к 35%. Эффекты будут включены, а все разделы снова станут использовать общие параметры."
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:LGL10n(@"Сбросить оформление?")
+        message:LGL10n(@"Материал вернётся к 100%, тонировка — к 35%. Эффекты будут включены, а все разделы снова станут использовать общие параметры.")
         preferredStyle:UIAlertControllerStyleAlert];
-    UIAlertAction *cancel = [UIAlertAction actionWithTitle:@"Отмена" style:UIAlertActionStyleCancel handler:nil];
+    UIAlertAction *cancel = [UIAlertAction actionWithTitle:LGL10n(@"Отмена") style:UIAlertActionStyleCancel handler:nil];
     [alert addAction:cancel];
     alert.preferredAction = cancel;
     __weak LGSettingsController *weakSelf = self;
-    [alert addAction:[UIAlertAction actionWithTitle:@"Сбросить" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
+    [alert addAction:[UIAlertAction actionWithTitle:LGL10n(@"Сбросить") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
         LGSettingsController *controller = weakSelf;
         if (!controller) return;
         if (LGResetGlassSettings()) {
             notify_post(LGGlassPreferencesChanged);
             [controller.materialPreview refresh];
             [controller reloadSpecifiers];
-            UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, @"Оформление сброшено");
+            UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, LGL10n(@"Оформление сброшено"));
         } else {
-            UIAlertController *error = [UIAlertController alertControllerWithTitle:@"Не удалось сохранить"
-                message:@"Настройки оформления сохранены в прежнем виде. Попробуйте ещё раз."
+            UIAlertController *error = [UIAlertController alertControllerWithTitle:LGL10n(@"Не удалось сохранить")
+                message:LGL10n(@"Настройки оформления сохранены в прежнем виде. Попробуйте ещё раз.")
                 preferredStyle:UIAlertControllerStyleAlert];
             [error addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
             [controller presentViewController:error animated:YES completion:nil];
@@ -687,13 +711,13 @@ static UIView *LGPreviewIconRow(NSArray<NSString *> *symbols, NSArray<UIColor *>
 
 @implementation LGMaterialPresetsController
 - (NSMutableArray *)specifiers {
-    if (!_specifiers) _specifiers = [self loadSpecifiersFromPlistName:@"Presets" target:self];
+    if (!_specifiers) _specifiers = [self localizedSpecifiersFromPlist:@"Presets"];
     return _specifiers;
 }
 - (void)viewDidLoad {
-    _specifiers = [self loadSpecifiersFromPlistName:@"Presets" target:self];
+    _specifiers = [self localizedSpecifiersFromPlist:@"Presets"];
     [super viewDidLoad];
-    self.title = @"Готовые стили";
+    self.title = LGL10n(@"Готовые стили");
 }
 - (int)selectedPreset {
     return LGMaterialPresetIndex(LGReadGlassPreference(CFSTR("GlassLevel")) * 100.0,
@@ -702,8 +726,8 @@ static UIView *LGPreviewIconRow(NSArray<NSString *> *symbols, NSArray<UIColor *>
 - (void)refreshPresetStatus {
     int selected = [self selectedPreset];
     NSString *status = selected < 0
-        ? @"Сейчас используется своё сочетание. Выбор стиля изменит материал и тонировку; остальные переключатели сохранятся."
-        : @"Стиль применён. Его можно изменить ползунками в основном меню.";
+        ? LGL10n(@"Сейчас используется своё сочетание. Выбор стиля изменит материал и тонировку; остальные переключатели сохранятся.")
+        : LGL10n(@"Стиль применён. Его можно изменить ползунками в основном меню.");
     [[self specifierForID:@"presetStatus"] setProperty:status forKey:@"footerText"];
     [self.materialPreview refresh];
     [self reloadSpecifiers];
@@ -729,7 +753,7 @@ static UIView *LGPreviewIconRow(NSArray<NSString *> *symbols, NSArray<UIColor *>
     CFPreferencesSetAppValue(CFSTR("GlassTint"), (__bridge CFNumberRef)@(preset.tintPercent), LGGlassPreferencesDomain());
     if (CFPreferencesAppSynchronize(LGGlassPreferencesDomain())) notify_post(LGGlassPreferencesChanged);
     [self refreshPresetStatus];
-    UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, @"Стиль применён");
+    UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, LGL10n(@"Стиль применён"));
 }
 - (void)applyClear { [self applyPreset:0]; }
 - (void)applySoft { [self applyPreset:1]; }
@@ -739,7 +763,7 @@ static UIView *LGPreviewIconRow(NSArray<NSString *> *symbols, NSArray<UIColor *>
 
 @implementation LGSectionSettingsController
 - (NSMutableArray *)specifiers {
-    if (!_specifiers) _specifiers = [self loadSpecifiersFromPlistName:@"Section" target:self];
+    if (!_specifiers) _specifiers = [self localizedSpecifiersFromPlist:@"Section"];
     BOOL custom = LGSectionUsesCustomMaterial(self.materialSection);
     for (PSSpecifier *specifier in _specifiers) {
         NSString *key = [specifier propertyForKey:@"key"];
@@ -749,9 +773,9 @@ static UIView *LGPreviewIconRow(NSArray<NSString *> *symbols, NSArray<UIColor *>
     return _specifiers;
 }
 - (void)viewDidLoad {
-    _specifiers = [self loadSpecifiersFromPlistName:@"Section" target:self];
+    _specifiers = [self localizedSpecifiersFromPlist:@"Section"];
     [super viewDidLoad];
-    self.title = @[@"Aura Glass", @"Dock", @"Папки", @"Уведомления", @"Пункт управления", @"Поиск", @"Системные диалоги"][self.materialSection];
+    self.title = @[@"Aura Glass", @"Dock", LGL10n(@"Папки"), LGL10n(@"Уведомления"), LGL10n(@"Пункт управления"), LGL10n(@"Поиск"), LGL10n(@"Системные диалоги")][self.materialSection];
     self.materialPreview.materialSection = self.materialSection;
     [self.materialPreview refresh];
 }
