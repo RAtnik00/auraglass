@@ -72,10 +72,17 @@ typedef struct {
     Boolean custom;
     double level;
     double tint;
+    Boolean darken;
 } LGSectionMaterialSettings;
 
 static inline CFStringRef LGSectionPreferenceKey(LGMaterialSection section, CFStringRef key) {
     if (!key || section < LGMaterialSectionGlobal || section >= LGMaterialSectionCount) return NULL;
+    if (CFEqual(key, CFSTR("DarkenGlass"))) {
+        static CFStringRef const keys[] = {CFSTR("DarkenGlass"), CFSTR("DockDarkenGlass"),
+            CFSTR("FoldersDarkenGlass"), CFSTR("NotificationsDarkenGlass"),
+            CFSTR("ControlCenterDarkenGlass"), CFSTR("SearchDarkenGlass"), CFSTR("AlertsDarkenGlass")};
+        return keys[section];
+    }
     Boolean slider = CFEqual(key, CFSTR("GlassLevel")) || CFEqual(key, CFSTR("GlassTint"));
     if (section == LGMaterialSectionGlobal) return slider ? key : NULL;
     if (!slider && !CFEqual(key, CFSTR("UseCustom"))) return NULL;
@@ -109,6 +116,8 @@ static inline double LGReadSectionSlider(LGMaterialSection section, CFStringRef 
 static inline LGSectionMaterialSettings LGReadSectionMaterial(LGMaterialSection section) {
     Boolean custom = LGSectionUsesCustomMaterial(section);
     LGMaterialSection source = custom ? section : LGMaterialSectionGlobal;
-    LGSectionMaterialSettings settings = {custom, LGReadSectionSlider(source, CFSTR("GlassLevel")), LGReadSectionSlider(source, CFSTR("GlassTint"))};
+    Boolean darken = LGReadGlassEnabled(CFSTR("DarkenGlass")) &&
+        (section == LGMaterialSectionGlobal || LGReadGlassEnabled(LGSectionPreferenceKey(section, CFSTR("DarkenGlass"))));
+    LGSectionMaterialSettings settings = {custom, LGReadSectionSlider(source, CFSTR("GlassLevel")), LGReadSectionSlider(source, CFSTR("GlassTint")), darken};
     return settings;
 }

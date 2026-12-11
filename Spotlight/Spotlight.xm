@@ -5,6 +5,7 @@
 #import "../GlassPreferences.h"
 #import "../LiveRenderer/Backdrop.h"
 
+static BOOL LGSpotlightDarkenGlass = YES;
 static CGFloat LGSpotlightGlassLevel = 1.0;
 static CGFloat LGSpotlightGlassTint = 0.35;
 static NSHashTable<UIView *> *LGSpotlightOwners;
@@ -55,6 +56,7 @@ static void LGSpotlightApplyGlass(UIView *owner, UIView *background, CGFloat rad
         state = nil;
     }
     if (!enabled) return;
+    state.glass.keepsLightGlass = !LGSpotlightDarkenGlass;
     if (state.configured && state.background == background && state.glass.superview == background.superview &&
         CGRectEqualToRect(state.bounds, background.bounds) && state.radius == radius &&
         state.level == LGSpotlightGlassLevel && state.tint == LGSpotlightGlassTint &&
@@ -73,6 +75,7 @@ static void LGSpotlightApplyGlass(UIView *owner, UIView *background, CGFloat rad
         objc_setAssociatedObject(owner, &LGSpotlightGlassKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     } else if (background.layer.opacity != state.appliedOpacity) state.originalOpacity = background.layer.opacity;
     LGGlassView *glass = state.glass;
+    glass.keepsLightGlass = !LGSpotlightDarkenGlass;
     UIView *parent = background.superview;
     if (glass.superview != parent) [parent insertSubview:glass aboveSubview:background];
     [CATransaction begin];
@@ -183,6 +186,7 @@ static void LGSpotlightReadRenderer(int token) {
         LGSectionMaterialSettings search = LGReadSectionMaterial(LGMaterialSectionSearch);
         LGSpotlightGlassLevel = search.level;
         LGSpotlightGlassTint = search.tint;
+        LGSpotlightDarkenGlass = search.darken;
         int rendererToken;
         if (notify_register_dispatch(LGRendererStatusNotification, &rendererToken, dispatch_get_main_queue(), ^(int token) {
             LGSpotlightReadRenderer(token);
@@ -193,6 +197,7 @@ static void LGSpotlightReadRenderer(int token) {
             LGSectionMaterialSettings search = LGReadSectionMaterial(LGMaterialSectionSearch);
             LGSpotlightGlassLevel = search.level;
             LGSpotlightGlassTint = search.tint;
+            LGSpotlightDarkenGlass = search.darken;
             for (UIView *owner in LGSpotlightOwners.allObjects) [owner setNeedsLayout];
         });
         [NSNotificationCenter.defaultCenter addObserverForName:UIAccessibilityReduceTransparencyStatusDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {

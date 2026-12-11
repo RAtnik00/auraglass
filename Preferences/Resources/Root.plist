@@ -10,6 +10,28 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>label</key>
+			<string>Тёмная тема</string>
+			<key>footerText</key>
+			<string>Сохраняет светлый оттенок стекла во всех разделах Aura Glass.</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>label</key>
+			<string>Не затемнять стекло нигде</string>
+			<key>key</key>
+			<string>DarkenGlass</string>
+			<key>get</key>
+			<string>readPreferenceValue:</string>
+			<key>set</key>
+			<string>setPreferenceValue:specifier:</string>
+			<key>default</key>
+			<false/>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
 			<string>Готовые стили</string>
 			<key>footerText</key>
 			<string>Выберите сочетание материала и тонировки или настройте их вручную ниже.</string>

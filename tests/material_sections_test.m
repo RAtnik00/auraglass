@@ -37,6 +37,19 @@ int main(void) {
             assert(!inherited.custom);
             near(inherited.level, .65); near(inherited.tint, .35);
         }
+        // A section can keep its light appearance while inheriting intensity and tint.
+        assert(LGReadSectionMaterial(LGMaterialSectionDock).darken);
+        settings[key(LGMaterialSectionDock, @"DarkenGlass")] = @NO;
+        assert(!LGReadSectionMaterial(LGMaterialSectionDock).darken);
+        assert(!LGReadSectionMaterial(LGMaterialSectionDock).custom);
+        assert(LGReadSectionMaterial(LGMaterialSectionFolders).darken);
+        settings[@"DarkenGlass"] = @NO;
+        for (LGMaterialSection section = LGMaterialSectionGlobal; section < LGMaterialSectionCount; ++section)
+            assert(!LGReadSectionMaterial(section).darken);
+        settings[@"DarkenGlass"] = @YES;
+        assert(LGReadSectionMaterial(LGMaterialSectionFolders).darken);
+        assert(!LGReadSectionMaterial(LGMaterialSectionDock).darken);
+
         settings[key(LGMaterialSectionDock, @"UseCustom")] = @YES;
         settings[key(LGMaterialSectionDock, @"GlassLevel")] = @0;
         settings[key(LGMaterialSectionDock, @"GlassTint")] = @80;

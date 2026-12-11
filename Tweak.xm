@@ -12,6 +12,7 @@
 #import "GlassPreferences.h"
 static CGFloat LGMaterialLevelForView(UIView *view);
 static CGFloat LGMaterialTintForView(UIView *view);
+static BOOL LGDarkenGlassForView(UIView *view);
 #import "GlassMaterial.h"
 #import "LiveRenderer/Backdrop.h"
 
@@ -22,7 +23,7 @@ static BOOL LGRefreshSectionMaterialCache(void) {
     for (unsigned i = 0; i < LGMaterialSectionCount; ++i) {
         LGSectionMaterialSettings next = LGReadSectionMaterial((LGMaterialSection)i);
         LGSectionMaterialSettings old = LGSectionMaterialCache[i];
-        changed |= next.custom != old.custom || next.level != old.level || next.tint != old.tint;
+        changed |= next.custom != old.custom || next.level != old.level || next.tint != old.tint || next.darken != old.darken;
         LGSectionMaterialCache[i] = next;
     }
     return changed;
@@ -39,6 +40,10 @@ static LGMaterialSection LGMaterialSectionForView(UIView *view) {
     }
     return LGMaterialSectionGlobal;
 }
+static BOOL LGDarkenGlassForView(UIView *view) {
+    return LGSectionMaterialCache[LGMaterialSectionForView(view)].darken;
+}
+
 static CGFloat LGMaterialLevelForSection(LGMaterialSection section) {
     return LGSectionMaterialCache[section].custom ? LGSectionMaterialCache[section].level : LGCurrentGlassLevel;
 }
@@ -754,6 +759,7 @@ static void LGHideNativeDockBackdrop(UIView *dock, CALayer *layer, CGFloat level
             [container insertSubview:glass aboveSubview:background];
         }
         glass.frame = [background convertRect:background.bounds toView:container];
+        glass.keepsLightGlass = !LGSectionMaterialCache[LGMaterialSectionDock].darken;
         glass.alpha = level;
         [glass updateCornerRadius:radius];
         [glass layoutIfNeeded];
@@ -1860,6 +1866,7 @@ static BOOL LGApplySharedFolderMaterial(UIView *panel, CGFloat radius, CGFloat l
         [material updateRimIntensity:LGFolderRimIntensity];
         objc_setAssociatedObject(panel, &SharedFolderMaterialKey, material, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
+    material.keepsLightGlass = !LGDarkenGlassForView(panel);
     UIView *previewContainer = (preview || besideNative) ? panel.superview : nil;
     material.frame = material.superview && material.superview == previewContainer
         ? [panel convertRect:panel.bounds toView:previewContainer] : panel.bounds;
@@ -2549,7 +2556,7 @@ static void LGStyleControlCenter(UIView *owner, UIView *background,
         edge.highlight.mask.borderWidth = 0.65;
     }
     CGFloat tintOpacity = level * (0.06 + (opticalRim ? 0.56 : 0.72) * tint);
-    [edge setMaterialTint:(activeFill || (folderPlate && opticalRim)) ? nil : [UIColor colorWithWhite:1.0 alpha:tintOpacity]];
+    [edge setMaterialTint:(activeFill || (folderPlate && opticalRim)) ? nil : LGGlassTintForAppearance(owner, tintOpacity, level)];
     [CATransaction commit];
 }
 
@@ -3258,6 +3265,7 @@ static void LGUpdateControlCenterSteppedModuleGlass(UIView *button) {
     // A module can briefly leave its window while Control Center reparents it.
     // didMoveToWindow performs delayed cleanup if it does not come back.
     if (!button.window) return;
+    [LGGlassViews addObject:button];
     BOOL expanded = NO;
     BOOL flashlight = NO;
     UIView *background = button.window ? LGControlCenterSteppedModuleMaterial(button, &expanded, &flashlight) : nil;
@@ -3273,7 +3281,6 @@ static void LGUpdateControlCenterSteppedModuleGlass(UIView *button) {
     if (background.hidden || background.alpha < 0.01 || CGRectIsEmpty(background.bounds)) {
         return;
     }
-    [LGGlassViews addObject:button];
 
     CGFloat shortSide = MIN(CGRectGetWidth(background.bounds), CGRectGetHeight(background.bounds));
     // The expanded radius can outlast the resize. Keep the glass on the tile's corner curve throughout.
@@ -3490,6 +3497,7 @@ static UIView *LGControlCenterModuleBackground(UIView *container) {
 }
 
 static void LGUpdateControlCenterModuleGlass(UIView *container) {
+    if (container.window) [LGGlassViews addObject:container];
     UIView *background = LGControlCenterModuleBackground(container);
     UIView *previous = objc_getAssociatedObject(container, &LGControlCenterModuleGlassKey);
     // This module callback is also available when MTMaterialView or the media
@@ -3530,8 +3538,6 @@ static void LGUpdateControlCenterModuleGlass(UIView *container) {
         return;
     }
 
-    // Include modules whose first attempt precedes renderer readiness.
-    [LGGlassViews addObject:container];
     CGFloat shortSide = MIN(size.width, size.height);
     CGFloat radius = background.layer.cornerRadius > 0.0
         ? MIN(shortSide * 0.5, background.layer.cornerRadius) : shortSide * LGControlCenterRoundedTileCornerRatio;
@@ -3541,6 +3547,7 @@ static void LGUpdateControlCenterModuleGlass(UIView *container) {
         LGSuppressSingleNativeMaterialFilter(background);
         LGReduceAppLibraryCardFill(background);
         LGGlassView *glass = objc_getAssociatedObject(background, &SharedFolderMaterialKey);
+        [glass refreshAppearanceTint];
         glass.suppressWallpaperRevealAnimation = YES;
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
@@ -3674,6 +3681,7 @@ static void LGUpdateNotificationGlass(UIView *owner, UIView *background, CGFloat
     const CGFloat LGGlassTintAmount = LGMaterialTintForView(owner);
     LGNotificationLayoutCache *cache = objc_getAssociatedObject(owner, &LGNotificationLayoutCacheKey);
     LGGlassView *existing = (background ? objc_getAssociatedObject(background, &SharedFolderMaterialKey) : nil);
+    existing.keepsLightGlass = !LGSectionMaterialCache[LGMaterialSectionNotifications].darken;
     LGFolderGlass *nativeState = (background ? objc_getAssociatedObject(background, &FolderGlassKey) : nil);
     BOOL rear = LGNotificationIsRearCard(owner);
     BOOL enabled = LGCurrentGlassLevel > 0.0 && !UIAccessibilityIsReduceTransparencyEnabled();
@@ -3699,6 +3707,7 @@ static void LGUpdateNotificationGlass(UIView *owner, UIView *background, CGFloat
     LGUpdateExpandedControlCenterGlass(owner, background, radius, YES, NO, NO);
     LGGlassView *glass = (background ? objc_getAssociatedObject(background, &SharedFolderMaterialKey) : nil);
     if (!glass.superview) return;
+    glass.keepsLightGlass = !LGSectionMaterialCache[LGMaterialSectionNotifications].darken;
     LGStopAppLibraryWallpaper(background);
     [glass updateRimIntensity:LGFolderRimIntensity];
     [glass updateBackdropLuma:0.50 tintStrength:LGGlassTintAmount];
@@ -3855,6 +3864,7 @@ static char LGHomeSearchGlassKey;
         [glass updateRimIntensity:LGFolderRimIntensity];
         objc_setAssociatedObject(self, &LGHomeSearchGlassKey, glass, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
+    glass.keepsLightGlass = !LGSectionMaterialCache[LGMaterialSectionSearch].darken;
     // Both the original and the native transition copy use this same surface.
     // UIKit fades their content containers, so the lens follows each label
     // exactly and the transition never swaps glass for the stock material.
@@ -4717,6 +4727,18 @@ static BOOL LGInstallRequestedButtonHooks(void) {
 - (void)_updatePresentationForTransitionState:(id)transitionState withCompletionHander:(id)completion {
     %orig;
     LGUpdateControlCenterShade(self, transitionState);
+    static char lastModuleAppearanceKey;
+    UIView *view = [self viewIfLoaded];
+    UIWindow *window = view.window;
+    if (!window) return;
+    NSNumber *appearance = @(window.screen.traitCollection.userInterfaceStyle);
+    if (![appearance isEqual:objc_getAssociatedObject(self, &lastModuleAppearanceKey)]) {
+        objc_setAssociatedObject(self, &lastModuleAppearanceKey, appearance, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        for (UIView *module in LGGlassViews.allObjects) {
+            if (module.window == window && [module isDescendantOfView:view]) [module setNeedsLayout];
+        }
+    }
+
 }
 
 %end

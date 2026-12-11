@@ -384,6 +384,7 @@ static UIView *LGPreviewIconRow(NSArray<NSString *> *symbols, NSArray<UIColor *>
             (__bridge id)[UIColor colorWithRed:0.28 green:0.23 blue:0.36 alpha:1].CGColor,
         ];
     }
+    self.glass.keepsLightGlass = !settings.darken;
     self.glass.hidden = reduced || level == 0;
     self.glass.alpha = level;
     self.nativeCard.alpha = reduced ? 1.0 : 1.0 - level;
@@ -652,13 +653,15 @@ static UIView *LGPreviewIconRow(NSArray<NSString *> *symbols, NSArray<UIColor *>
     NSString *key = [specifier propertyForKey:@"key"];
     if ([key isEqualToString:@"GlassLevel"] || [key isEqualToString:@"GlassTint"])
         return @(LGReadGlassPreference((__bridge CFStringRef)key) * 100.0);
-    return @(LGReadGlassEnabled((__bridge CFStringRef)key));
+    BOOL enabled = LGReadGlassEnabled((__bridge CFStringRef)key);
+    return @([key isEqualToString:@"DarkenGlass"] ? !enabled : enabled);
 }
 - (void)setPreferenceValue:(id)value specifier:(PSSpecifier *)specifier {
     NSString *key = [specifier propertyForKey:@"key"];
     if (![key isKindOfClass:NSString.class] || !key.length || ![value isKindOfClass:NSNumber.class]) return;
     if ([key isEqualToString:@"GlassLevel"] || [key isEqualToString:@"GlassTint"])
         value = @(LGNormalizeGlassPreference((__bridge CFStringRef)key, [value doubleValue]) * 100.0);
+    else if ([key isEqualToString:@"DarkenGlass"]) value = @(![value boolValue]);
     CFPreferencesSetAppValue((__bridge CFStringRef)key, (__bridge CFPropertyListRef)value, LGGlassPreferencesDomain());
     [self.materialPreview refresh];
     [self schedulePreferenceSave];
@@ -756,6 +759,7 @@ static UIView *LGPreviewIconRow(NSArray<NSString *> *symbols, NSArray<UIColor *>
     NSString *key = [specifier propertyForKey:@"key"];
     BOOL custom = LGSectionUsesCustomMaterial(self.materialSection);
     if ([key isEqualToString:@"UseCustom"]) return @(custom);
+    if ([key isEqualToString:@"DarkenGlass"]) return @(!LGReadGlassEnabled(LGSectionPreferenceKey(self.materialSection, CFSTR("DarkenGlass"))));
     LGMaterialSection section = custom ? self.materialSection : LGMaterialSectionGlobal;
     return @(LGReadSectionSlider(section, (__bridge CFStringRef)key) * 100.0);
 }
@@ -763,7 +767,7 @@ static UIView *LGPreviewIconRow(NSArray<NSString *> *symbols, NSArray<UIColor *>
     if (self.materialSection <= LGMaterialSectionGlobal || self.materialSection >= LGMaterialSectionCount) return;
     NSString *key = [specifier propertyForKey:@"key"];
     if (![key isKindOfClass:NSString.class] || !key.length || ![value isKindOfClass:NSNumber.class]) return;
-    if (![key isEqualToString:@"UseCustom"] && ![key isEqualToString:@"GlassLevel"] && ![key isEqualToString:@"GlassTint"]) return;
+    if (![key isEqualToString:@"UseCustom"] && ![key isEqualToString:@"GlassLevel"] && ![key isEqualToString:@"GlassTint"] && ![key isEqualToString:@"DarkenGlass"]) return;
     BOOL toggle = [key isEqualToString:@"UseCustom"];
     if (toggle && [value boolValue]) {
         for (NSString *slider in @[@"GlassLevel", @"GlassTint"]) {
@@ -776,7 +780,8 @@ static UIView *LGPreviewIconRow(NSArray<NSString *> *symbols, NSArray<UIColor *>
             }
         }
     }
-    if (!toggle) value = @(LGNormalizeGlassPreference((__bridge CFStringRef)key, [value doubleValue]) * 100.0);
+    if ([key isEqualToString:@"DarkenGlass"]) value = @(![value boolValue]);
+    else if (!toggle) value = @(LGNormalizeGlassPreference((__bridge CFStringRef)key, [value doubleValue]) * 100.0);
     CFPreferencesSetAppValue(LGSectionPreferenceKey(self.materialSection, (__bridge CFStringRef)key),
                             (__bridge CFPropertyListRef)value, LGGlassPreferencesDomain());
     [self.materialPreview refresh];

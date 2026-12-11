@@ -175,6 +175,8 @@
     if (width <= 0.0 || height <= 0.0) return;
     [self prepareSurface];
     CGFloat radius = MIN(39.0, width * 0.12);
+    self.glass.keepsLightGlass = !LGSectionMaterialCache[self.notifications
+        ? LGMaterialSectionNotifications : LGMaterialSectionControlCenter].darken;
     self.glass.hidden = NO;
     self.glass.frame = CGRectMake(0.0, self.notifications ? 0.0 : (progress - 1.0) * height, width, height);
     self.glass.alpha = LGCurrentGlassLevel * LGShadeEdgeVisibility(progress);

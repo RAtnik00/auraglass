@@ -60,6 +60,7 @@ static id LGConfiguredFilter(Class<LGMaterialFilterFactory> factory, NSString *t
 @property (nonatomic, strong) UIView *glassContent;
 @property (nonatomic, strong) CALayer *backdropLayer;
 @property (nonatomic, strong) CALayer *adaptiveTint;
+@property (nonatomic, strong) CALayer *appearanceTint;
 @property (nonatomic, strong) CALayer *wallpaperCore;
 @property (nonatomic, strong) CAGradientLayer *pressGlow;
 @property (nonatomic) BOOL pressed;
@@ -106,6 +107,9 @@ static id LGConfiguredFilter(Class<LGMaterialFilterFactory> factory, NSString *t
     }
     self.adaptiveTint = [CALayer layer];
     [self.glassContent.layer addSublayer:self.adaptiveTint];
+    self.appearanceTint = [CALayer layer];
+    self.appearanceTint.backgroundColor = [UIColor colorWithWhite:0.0 alpha:LGDarkGlassShadeOpacity].CGColor;
+    [self.glassContent.layer addSublayer:self.appearanceTint];
     self.pressGlow = [CAGradientLayer layer];
     self.pressGlow.type = kCAGradientLayerRadial;
     self.pressGlow.startPoint = CGPointMake(0.5, 0.5);
@@ -401,8 +405,37 @@ static id LGConfiguredFilter(Class<LGMaterialFilterFactory> factory, NSString *t
     [CATransaction commit];
 }
 
+- (void)setKeepsLightGlass:(BOOL)keepsLightGlass {
+    if (_keepsLightGlass == keepsLightGlass) return;
+    _keepsLightGlass = keepsLightGlass;
+    [self refreshAppearanceTint];
+}
+
+- (void)refreshAppearanceTint {
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    UIUserInterfaceStyle style = self.window.screen.traitCollection.userInterfaceStyle;
+    if (style == UIUserInterfaceStyleUnspecified) style = self.traitCollection.userInterfaceStyle;
+    BOOL hidden = self.keepsLightGlass || style != UIUserInterfaceStyleDark;
+    if (self.appearanceTint.hidden != hidden) self.appearanceTint.hidden = hidden;
+    [CATransaction commit];
+}
+
+- (void)didMoveToWindow {
+    [super didMoveToWindow];
+    [self refreshAppearanceTint];
+}
+
+- (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection {
+    [super traitCollectionDidChange:previousTraitCollection];
+    if (previousTraitCollection.userInterfaceStyle != self.traitCollection.userInterfaceStyle) {
+        [self refreshAppearanceTint];
+    }
+}
+
 - (void)layoutSubviews {
     [super layoutSubviews];
+    [self refreshAppearanceTint];
     CGRect bounds = self.bounds;
     if (CGRectIsEmpty(bounds) ||
         (CGRectEqualToRect(bounds, self.laidOutBounds) && self.requestedCornerRadius == self.laidOutCornerRadius)) {
@@ -420,6 +453,7 @@ static id LGConfiguredFilter(Class<LGMaterialFilterFactory> factory, NSString *t
     CGRect contentBounds = self.glassContent.bounds;
     self.backdropLayer.frame = contentBounds;
     self.adaptiveTint.frame = contentBounds;
+    self.appearanceTint.frame = contentBounds;
     self.wallpaperCore.frame = contentBounds;
     [self layoutWallpaperCoreMaskWithRadius:radius];
     self.topGlow.frame = CGRectMake(0.0, 0.0, CGRectGetWidth(contentBounds),

@@ -2,6 +2,7 @@
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 #import "GlassPreferences.h"
+#import "LGGlassView.h"
 
 static char LGMaterialLayerKey;
 static CGFloat LGGlassTintAmount = LGDefaultGlassTintPercent / 100.0;
@@ -11,9 +12,18 @@ static CGFloat LGGlassTintOpacity(CGFloat level, CGFloat tint = LGGlassTintAmoun
     return level * (0.025 + 0.42 * blend);
 }
 
+static UIColor *LGGlassTintForAppearance(UIView *view, CGFloat opacity, CGFloat level) {
+    UIUserInterfaceStyle style = view.window.screen.traitCollection.userInterfaceStyle;
+    if (style == UIUserInterfaceStyleUnspecified) style = view.traitCollection.userInterfaceStyle;
+    BOOL dark = style == UIUserInterfaceStyleDark && LGDarkenGlassForView(view);
+    CGFloat shade = dark ? LGDarkGlassShadeOpacity * level : 0.0;
+    CGFloat alpha = shade + opacity * (1.0 - shade);
+    CGFloat white = alpha > 0.0 ? opacity * (1.0 - shade) / alpha : 1.0;
+    return [UIColor colorWithWhite:white alpha:alpha];
+}
+
 static UIColor *LGGlassTintColor(UIView *view, CGFloat level) {
-    UIColor *color = [UIColor.systemBackgroundColor resolvedColorWithTraitCollection:view.traitCollection];
-    return [color colorWithAlphaComponent:LGGlassTintOpacity(level, LGMaterialTintForView(view))];
+    return LGGlassTintForAppearance(view, LGGlassTintOpacity(level, LGMaterialTintForView(view)), level);
 }
 
 @interface LGGlassEdge : CALayer
