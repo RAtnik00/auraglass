@@ -4626,6 +4626,16 @@ static BOOL LGInstallRequestedButtonHooks(void) {
 
 %end
 
+static BOOL LGUsesCustomNotificationShade(void) {
+    // The iOS 18 Cover Sheet owns the clipping and movement of its background.
+    static BOOL enabled;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        enabled = NSProcessInfo.processInfo.operatingSystemVersion.majorVersion < 18;
+    });
+    return enabled;
+}
+
 static BOOL LGInstallShadePresentationHooks(void) {
     static BOOL controlCenterInstalled, notificationsInstalled;
     BOOL changed = NO;
@@ -4636,7 +4646,7 @@ static BOOL LGInstallShadePresentationHooks(void) {
         %init(LGControlCenterShadeHooks);
         changed = YES;
     }
-    if (!notificationsInstalled && NSClassFromString(@"SBCoverSheetPanelBackgroundContainerView") &&
+    if (!notificationsInstalled && LGUsesCustomNotificationShade() && NSClassFromString(@"SBCoverSheetPanelBackgroundContainerView") &&
         NSClassFromString(@"CSCoverSheetView")) {
         notificationsInstalled = YES;
         %init(LGNotificationShadeHooks);
@@ -4658,7 +4668,7 @@ static void LGTrackControlCenterShadeFromView(UIView *view) {
 
 static void LGTrackNotificationShadeFromView(UIView *view) {
     LGInstallShadePresentationHooks();
-    LGRefreshNotificationShade(view);
+    if (LGUsesCustomNotificationShade()) LGRefreshNotificationShade(view);
 }
 
 static void LGReadLiveRendererStatus(int token) {

@@ -100,6 +100,8 @@ static void LGSpotlightApplyGlass(UIView *owner, UIView *background, CGFloat rad
     state.configured = YES;
 }
 
+%group LGSpotlightSearchField
+
 @interface SPUITextField : UITextField @end
 %hook SPUITextField
 - (void)layoutSubviews {
@@ -112,6 +114,8 @@ static void LGSpotlightApplyGlass(UIView *owner, UIView *background, CGFloat rad
     %orig;
     [self setNeedsLayout];
 }
+%end
+
 %end
 
 static void LGSpotlightStyleCard(UIView *cell) {
@@ -204,5 +208,9 @@ static void LGSpotlightReadRenderer(int token) {
             for (UIView *owner in LGSpotlightOwners.allObjects) [owner setNeedsLayout];
         }];
         %init;
+        // iOS 18 animates the text field alongside the keyboard with its own geometry.
+        if (NSProcessInfo.processInfo.operatingSystemVersion.majorVersion < 18) {
+            %init(LGSpotlightSearchField);
+        }
     }
 }
