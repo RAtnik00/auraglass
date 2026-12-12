@@ -1587,11 +1587,10 @@ static void LGApplyFolderGlass(UIView *owner, UIView *background, CGFloat radius
     [glass.edge updateForBounds:glass.surface.bounds radius:radius cornerCurve:glass.surface.cornerCurve
                          level:(surface == LGFolderSurfacePreview ? 0.72 : 1.0) * level];
     [glass.edge setMaterialTint:LGGlassTintColor(owner, level)];
-    if (!behindContent) {
+    if (surface == LGFolderSurfacePanel) {
         // Use the native folder background through the crossfade from preview to panel.
         LGUpdateFolderTint(glass, background, level);
-        enum LGHostIdentifier host = surface == LGFolderSurfacePreview ? LGHostIdentifierFolderIcon : LGHostIdentifierOpenFolder;
-        LGUpdateLiveBackdrop(glass.surface, glass.edge, owner.traitCollection, host, radius, glass.surface.cornerCurve, level);
+        LGUpdateLiveBackdrop(glass.surface, glass.edge, owner.traitCollection, LGHostIdentifierOpenFolder, radius, glass.surface.cornerCurve, level);
     }
     [CATransaction commit];
 }
@@ -1870,7 +1869,7 @@ static BOOL LGApplySharedFolderMaterial(UIView *panel, CGFloat radius, CGFloat l
     UIView *previewContainer = (preview || besideNative) ? panel.superview : nil;
     material.frame = material.superview && material.superview == previewContainer
         ? [panel convertRect:panel.bounds toView:previewContainer] : panel.bounds;
-    if (!preview || material.superview != previewContainer || !previewContainer) material.alpha = level;
+    material.alpha = level;
     [material updateCornerRadius:radius];
     [material updateBackdropLuma:0.50 tintStrength:LGGlassTintAmount];
     [material layoutIfNeeded];
@@ -1879,7 +1878,8 @@ static BOOL LGApplySharedFolderMaterial(UIView *panel, CGFloat radius, CGFloat l
     CALayer *host = overlay.superlayer;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    BOOL live = LGUpdateLiveBackdrop(host, overlay, panel.traitCollection,
+    // Closed icons retain the system blur and inherit the background view’s transition.
+    BOOL live = !preview && LGUpdateLiveBackdrop(host, overlay, panel.traitCollection,
                                      LGHostIdentifierOpenFolder, host.cornerRadius,
                                      kCACornerCurveContinuous, 1.0);
     if (!live && failure) *failure = @"live backdrop setup failed";
@@ -1912,7 +1912,7 @@ static BOOL LGApplySharedFolderMaterial(UIView *panel, CGFloat radius, CGFloat l
         } else {
             LGRestoreFolderBlur(state);
         }
-        if (capturesWallpaper) {
+        if (capturesWallpaper && !preview) {
             LGUpdateFolderWallpaper(panel, material, state, preview);
         }
     } else {
@@ -1934,123 +1934,6 @@ static void LGApplyFolderBackground(UIView *owner, UIView *background, CGFloat r
     LGApplyFolderGlass(owner, background, radius, surface);
 }
 
-static char LGClosedFolderNativeFiltersKey;
-
-static void LGSetClosedFolderNativeFilters(CALayer *layer, NSArray *filters) {
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    layer.filters = filters;
-    [CATransaction commit];
-}
-
-static void LGRestoreClosedFolderNativeFilters(UIView *background) {
-    if (!background) return;
-
-    NSArray *original = objc_getAssociatedObject(background, &LGClosedFolderNativeFiltersKey);
-    if (!original) return;
-    if (background.layer.filters.count == 0) {
-        LGSetClosedFolderNativeFilters(background.layer, original);
-    }
-    objc_setAssociatedObject(background, &LGClosedFolderNativeFiltersKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
-}
-
-static void LGUpdateClosedFolderNativeFilters(UIView *background) {
-    LGGlassView *material = objc_getAssociatedObject(background, &SharedFolderMaterialKey);
-    CALayer *host = material.opticalOverlayAnchor.superlayer;
-    CALayer *backdrop = host ? objc_getAssociatedObject(host, &LGBackdropLayerKey) : nil;
-    CALayer *native = background.layer;
-    if (!material.superview || material.superview != background.superview || !backdrop ||
-        ![native isKindOfClass:NSClassFromString(@"MTMaterialLayer")]) {
-        LGRestoreClosedFolderNativeFilters(background);
-        return;
-    }
-
-    NSArray *filters = native.filters;
-    if (filters.count != 4) {
-        if (filters.count != 0) LGRestoreClosedFolderNativeFilters(background);
-        return;
-    }
-
-    objc_setAssociatedObject(background, &LGClosedFolderNativeFiltersKey, filters, OBJC_ASSOCIATION_COPY_NONATOMIC);
-    LGSetClosedFolderNativeFilters(native, nil);
-}
-
-@interface LGClosedFolderHandoff : NSObject
-@property (nonatomic, strong) NSHashTable<UIView *> *backgrounds;
-@property (nonatomic, strong) CADisplayLink *displayLink;
-- (void)update:(CADisplayLink *)link;
-@end
-
-static const CGFloat LGClosedFolderFadeEnd = 0.04;
-static const CGFloat LGClosedFolderFadeStart = 0.72;
-
-static void LGUpdateClosedFolderGlassOpacity(UIView *background, LGGlassView *material) {
-    CALayer *visible = background.layer.presentationLayer ?: background.layer;
-    CGFloat progress = (visible.opacity - LGClosedFolderFadeEnd) / (LGClosedFolderFadeStart - LGClosedFolderFadeEnd);
-    progress = MIN(1.0, MAX(0.0, progress));
-    CGFloat alpha = visible.hidden ? 0.0 : LGCurrentGlassLevel * progress * progress * (3.0 - 2.0 * progress);
-    if (fabs(material.alpha - alpha) < 0.001 && (alpha != 0.0 || material.alpha == 0.0)) return;
-
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    material.alpha = alpha;
-    [CATransaction commit];
-}
-
-@implementation LGClosedFolderHandoff
-- (void)update:(CADisplayLink *)link {
-    for (UIView *background in self.backgrounds.allObjects) {
-        LGGlassView *material = objc_getAssociatedObject(background, &SharedFolderMaterialKey);
-        if (!background.window || !material.superview || material.superview != background.superview) {
-            [self.backgrounds removeObject:background];
-            continue;
-        }
-        LGUpdateClosedFolderGlassOpacity(background, material);
-    }
-    if (self.backgrounds.count == 0) {
-        [link invalidate];
-        self.displayLink = nil;
-    }
-}
-@end
-
-static char LGClosedFolderHandoffWindowKey;
-static char LGClosedFolderHandoffOwnerKey;
-
-static void LGStopClosedFolderHandoff(UIView *background) {
-    if (!background) return;
-    LGClosedFolderHandoff *handoff = objc_getAssociatedObject(background, &LGClosedFolderHandoffOwnerKey);
-    if (!handoff) return;
-    [handoff.backgrounds removeObject:background];
-    objc_setAssociatedObject(background, &LGClosedFolderHandoffOwnerKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-}
-
-static void LGTrackClosedFolderHandoff(UIView *background) {
-    LGGlassView *material = objc_getAssociatedObject(background, &SharedFolderMaterialKey);
-    UIWindow *window = background.window;
-    if (!window || !material.superview || material.superview != background.superview) {
-        LGStopClosedFolderHandoff(background);
-        return;
-    }
-
-    LGClosedFolderHandoff *handoff = objc_getAssociatedObject(window, &LGClosedFolderHandoffWindowKey);
-    if (!handoff) {
-        handoff = [LGClosedFolderHandoff new];
-        handoff.backgrounds = [NSHashTable weakObjectsHashTable];
-        objc_setAssociatedObject(window, &LGClosedFolderHandoffWindowKey, handoff, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    if (objc_getAssociatedObject(background, &LGClosedFolderHandoffOwnerKey) != handoff) {
-        LGStopClosedFolderHandoff(background);
-        objc_setAssociatedObject(background, &LGClosedFolderHandoffOwnerKey, handoff, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    [handoff.backgrounds addObject:background];
-    LGUpdateClosedFolderGlassOpacity(background, material);
-    if (!handoff.displayLink) {
-        handoff.displayLink = [CADisplayLink displayLinkWithTarget:handoff selector:@selector(update:)];
-        [handoff.displayLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
-    }
-}
-
 %hook SBFolderIconImageView
 
 - (void)layoutSubviews {
@@ -2058,8 +1941,6 @@ static void LGTrackClosedFolderHandoff(UIView *background) {
     UIView *background = LGViewFromIvar(self, "_backgroundView");
     if (!background.window || background.hidden || CGRectIsEmpty(background.bounds) ||
         ![background isDescendantOfView:self] || !LGIsHomeFolderView(self, NO)) {
-        LGStopClosedFolderHandoff(background);
-        LGRestoreClosedFolderNativeFilters(background);
         LGDetachSharedFolderMaterial(background);
         LGRemoveFolderGlass(background);
         return;
@@ -2070,8 +1951,6 @@ static void LGTrackClosedFolderHandoff(UIView *background) {
         radius = MIN(CGRectGetWidth(background.bounds), CGRectGetHeight(background.bounds)) * LGClosedFolderFallbackCornerRatio;
     }
     LGApplyFolderBackground(self, background, radius, LGFolderSurfacePreview);
-    LGUpdateClosedFolderNativeFilters(background);
-    LGTrackClosedFolderHandoff(background);
 }
 
 - (void)didMoveToWindow {
@@ -2080,40 +1959,10 @@ static void LGTrackClosedFolderHandoff(UIView *background) {
         [self setNeedsLayout];
     } else {
         UIView *background = LGViewFromIvar(self, "_backgroundView");
-        LGStopClosedFolderHandoff(background);
-        LGRestoreClosedFolderNativeFilters(background);
         LGDetachSharedFolderMaterial(background);
         LGRemoveFolderGlass(background);
     }
 }
-
-%end
-
-%group ClosedFolderHighlight
-
-%hook SBIconView
-
-- (void)setHighlighted:(BOOL)highlighted {
-    UIView *icon = (UIView *)self;
-    if (highlighted && icon.window && LGCurrentGlassLevel > 0.0 && !UIAccessibilityIsReduceTransparencyEnabled()) {
-        LGClosedFolderHandoff *handoff = objc_getAssociatedObject(icon.window, &LGClosedFolderHandoffWindowKey);
-        for (UIView *background in handoff.backgrounds.allObjects) {
-            if (![background isDescendantOfView:icon] || background.hidden) continue;
-
-            LGGlassView *glass = objc_getAssociatedObject(background, &SharedFolderMaterialKey);
-            CALayer *host = glass.opticalOverlayAnchor.superlayer;
-            if (glass.superview && glass.superview == background.superview &&
-                glass.alpha > 0.01 && host && objc_getAssociatedObject(host, &LGBackdropLayerKey)) {
-                %orig(NO);
-                return;
-            }
-        }
-    }
-
-    %orig;
-}
-
-%end
 
 %end
 
@@ -4886,16 +4735,6 @@ static void LGReadLiveRendererStatus(int token) {
         }];
         %init;
         LGInstallControlCenterSliderHooks();
-        Class iconClass = NSClassFromString(@"SBIconView");
-        Method iconHighlight = iconClass ? class_getInstanceMethod(iconClass, @selector(setHighlighted:)) : NULL;
-        if (iconHighlight && method_getNumberOfArguments(iconHighlight) == 3) {
-            char argType[8] = {}, returnType[8] = {};
-            method_getArgumentType(iconHighlight, 2, argType, sizeof(argType));
-            method_getReturnType(iconHighlight, returnType, sizeof(returnType));
-            if (strcmp(argType, @encode(BOOL)) == 0 && strcmp(returnType, @encode(void)) == 0) {
-                %init(ClosedFolderHighlight);
-            }
-        }
         Class displayClass = NSClassFromString(@"CSProminentDisplayView");
         if (displayClass && class_getInstanceMethod(displayClass, @selector(setDisplayDate:))) {
             %init(ClockDisplayDate);
