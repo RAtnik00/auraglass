@@ -1761,6 +1761,8 @@ static void tweakInit(void) {
     }
     notify_set_state(g_rendererStatusToken, 0);
     notify_post(LGRendererStatusNotification);
+    // Isolate the iOS 17 watchdog hang with the renderer unavailable.
+    if (osv.majorVersion == 17) return;
     g_legacyRenderABI = osv.majorVersion <= 14;
     lglog("===== AuraGlass (backboardd) on iOS %ld.%ld.%ld =====",
           (long)osv.majorVersion, (long)osv.minorVersion, (long)osv.patchVersion);

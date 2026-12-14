@@ -50,7 +50,19 @@ static CGFloat LGMaterialLevelForSection(LGMaterialSection section) {
 static CGFloat LGMaterialTintForSection(LGMaterialSection section) {
     return LGSectionMaterialCache[section].custom ? LGSectionMaterialCache[section].tint : LGGlassTintAmount;
 }
+static BOOL LGAllowsLockScreenGlass(void) {
+    static BOOL enabled;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        enabled = NSProcessInfo.processInfo.operatingSystemVersion.majorVersion != 17;
+    });
+    return enabled;
+}
+
+static BOOL LGMaterialIsOnCoverSheet(UIView *view);
+
 static CGFloat LGMaterialLevelForView(UIView *view) {
+    if (!LGAllowsLockScreenGlass() && LGMaterialIsOnCoverSheet(view)) return 0.0;
     LGMaterialSection section = LGMaterialSectionForView(view);
     return LGSectionMaterialCache[section].custom ? LGSectionMaterialCache[section].level : LGCurrentGlassLevel;
 }
@@ -191,16 +203,21 @@ static UIImage *LGCaptureWallpaper(UIView *wallpaper, CGRect bounds, BOOL usePre
         }
     }
 
+    static BOOL capturing;
+    if (capturing) return nil;
+
     UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat defaultFormat];
     format.scale = 1.0;
     format.opaque = NO;
     format.preferredRange = UIGraphicsImageRendererFormatRangeStandard;
     UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:bounds.size format:format];
     __block BOOL drewWallpaper = NO;
+    capturing = YES;
     UIImage *image = [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
         drewWallpaper = [wallpaper drawViewHierarchyInRect:(CGRect){CGPointZero, bounds.size}
                                        afterScreenUpdates:!usePresentedFrame];
     }];
+    capturing = NO;
     if (!drewWallpaper || !image.CGImage) {
         return nil;
     }
@@ -309,7 +326,7 @@ static UIImage *LGRenderWallpaperView(UIView *wallpaper, UIView *target,
 
 static UIImage *LGRenderWallpaper(UIView *target, NSString *surface, CGFloat layerCropScale,
                                   LGWallpaperRenderer render, BOOL reuseFrame = NO, BOOL preferHomeWallpaper = YES,
-                                  BOOL preferPresentedFrame = YES) {
+                                  BOOL preferPresentedFrame = YES, BOOL allowScreenUpdates = YES) {
     Class<LGWallpaperController> controllerClass =
         (Class<LGWallpaperController>)NSClassFromString(@"SBWallpaperController");
     if (!class_getClassMethod(controllerClass, @selector(sharedInstance))) {
@@ -338,6 +355,7 @@ static UIImage *LGRenderWallpaper(UIView *target, NSString *surface, CGFloat lay
     const BOOL captureModes[] = {preferPresentedFrame, !preferPresentedFrame};
 
     for (BOOL usePresentedFrame : captureModes) {
+        if (!usePresentedFrame && !allowScreenUpdates) continue;
         for (NSUInteger index = 0; index < sizeof(sources) / sizeof(sources[0]); ++index) {
             UIView *wallpaper = sources[index];
             if (![wallpaper isKindOfClass:UIView.class]) {
@@ -989,11 +1007,11 @@ static void LGQueueClockRefraction(UILabel *label, UIVisualEffectView *glass, UI
             return;
         }
 
-        // After a respring the presented wallpaper can still be incomplete on Cover Sheet.
+        // Use the presented frame so Cover Sheet never waits for a screen update here.
         UIImage *image = LGRenderWallpaper(target, @"Clock", 1.0,
             ^CGImageRef(CGImageRef source, CGRect crop, CGFloat cropScale) {
                 return LGCreateRefractedClockImage(source, crop, request.glyphs.CGImage, request.glyphs.scale, request.level);
-            }, NO, NO, NO);
+            }, NO, NO, YES, NO);
         if (objc_getAssociatedObject(imageView, &ClockRefractionRequestKey) != request) {
             return;
         }
@@ -1141,7 +1159,7 @@ static BOOL LGPlaceClockFill(UIImageView *fill, UILabel *label, CGFloat opacity,
 }
 
 static void LGApplyClockGlass(CSProminentTimeView *clock) {
-    if (!LGClockGlassEnabled) {
+    if (!LGClockGlassEnabled || !LGAllowsLockScreenGlass() || !clock.window) {
         LGClockGlass *clockGlass = objc_getAssociatedObject(clock, &ClockGlassKey);
         if (clockGlass) {
             LGDetachClockGlass(clockGlass);
@@ -1279,7 +1297,7 @@ static void LGApplyClockGlass(CSProminentTimeView *clock) {
 
 - (void)layoutSubviews {
     %orig;
-    if (LGCurrentGlassLevel < 1.0 && [self respondsToSelector:@selector(timeView)]) {
+    if (LGAllowsLockScreenGlass() && LGCurrentGlassLevel < 1.0 && [self respondsToSelector:@selector(timeView)]) {
         [self.timeView setNeedsLayout];
     }
 }
@@ -1292,7 +1310,7 @@ static void LGApplyClockGlass(CSProminentTimeView *clock) {
 
 - (void)setDisplayDate:(NSDate *)date {
     %orig;
-    if ([self respondsToSelector:@selector(timeView)]) {
+    if (LGAllowsLockScreenGlass() && [self respondsToSelector:@selector(timeView)]) {
         [self.timeView setNeedsLayout];
     }
 }
@@ -2231,7 +2249,7 @@ static void LGStyleWallpaperMaterial(UIView *owner, UIView *background, CGFloat 
 
 static BOOL LGMaterialIsOnCoverSheet(UIView *view) {
     Class coverSheet = NSClassFromString(@"CSCoverSheetView");
-    for (UIView *ancestor = view.superview; ancestor; ancestor = ancestor.superview) {
+    for (UIView *ancestor = view; ancestor; ancestor = ancestor.superview) {
         if ([ancestor isKindOfClass:coverSheet]) {
             return YES;
         }
@@ -2909,7 +2927,7 @@ static void LGUpdateLockScreenQuickActionGlass(UIView *button);
 
 - (void)layoutSubviews {
     %orig;
-    LGUpdateLockScreenQuickActionGlass(self);
+    if (LGAllowsLockScreenGlass()) LGUpdateLockScreenQuickActionGlass(self);
 }
 
 %end
@@ -2939,6 +2957,16 @@ static BOOL LGNotificationIsRearCard(UIView *view) {
 @implementation LGNotificationStackMask
 @end
 static char LGNotificationStackMaskKey;
+
+static BOOL LGUsesLegacyNotificationEffects(void) {
+    // Keep out-of-bounds notification effects on the layouts they were tested with.
+    static BOOL enabled;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        enabled = NSProcessInfo.processInfo.operatingSystemVersion.majorVersion < 18;
+    });
+    return enabled;
+}
 
 static BOOL LGNotificationHasCollapsedGroup(UIView *view) {
     Class listClass = NSClassFromString(@"NCNotificationListView");
@@ -2972,7 +3000,7 @@ static void LGUpdateNotificationStackMask(UIView *view) {
         if (view.layer.opacity == 0.0) view.layer.opacity = state.originalOpacity;
         state.suppressed = NO;
     }
-    BOOL trail = enabled && !rear && LGNotificationHasCollapsedGroup(view);
+    BOOL trail = enabled && !rear && LGUsesLegacyNotificationEffects() && LGNotificationHasCollapsedGroup(view);
     if (trail) {
         if (!state.trail) {
             state.trail = [CAShapeLayer layer];
@@ -3040,27 +3068,17 @@ static void LGRefreshNotificationStackMasks(UIView *root, NSUInteger depth) {
 
 static char LGControlCenterSteppedModuleBackgroundKey;
 
-static BOOL LGControlCenterSteppedSliderIsFlashlight(UIView *slider) {
-    Class flashlightClass = NSClassFromString(@"CCUIFlashlightModuleViewController");
-    for (UIResponder *responder = slider; responder; responder = responder.nextResponder) {
-        if ([responder isKindOfClass:flashlightClass]) return YES;
+static UIView *LGControlCenterSteppedSlider(UIView *button) {
+    Class sliderClass = NSClassFromString(@"CCUISteppedSliderView");
+    for (UIView *child in button.superview.subviews) {
+        if ([child isKindOfClass:sliderClass]) return child;
     }
-    return NO;
+    return nil;
 }
 
-static UIView *LGControlCenterSteppedModuleMaterial(UIView *button, BOOL *expanded, BOOL *flashlight) {
-    // The device hierarchy places the button and the stepped level slider side by side.
-    UIView *content = button.superview;
-    Class steppedSliderClass = NSClassFromString(@"CCUISteppedSliderView");
-    UIView *steppedSlider = nil;
-    for (UIView *child in content.subviews) {
-        if ([child isKindOfClass:steppedSliderClass]) {
-            steppedSlider = child;
-            break;
-        }
-    }
+static UIView *LGControlCenterSteppedModuleMaterial(UIView *button, UIView *steppedSlider, BOOL *expanded) {
     if (!steppedSlider) return nil;
-
+    UIView *content = button.superview;
     UIView *container = content.superview;
     if (![container isKindOfClass:NSClassFromString(@"CCUIContentModuleContentContainerView")]) return nil;
     UIView *background = LGViewFromIvar(container, "_moduleMaterialView");
@@ -3082,7 +3100,6 @@ static UIView *LGControlCenterSteppedModuleMaterial(UIView *button, BOOL *expand
         containerSize.width <= compactLimit && containerSize.height <= compactLimit &&
         fabs(size.width - size.height) <= 2.0 && (steppedSlider.hidden || steppedSlider.alpha <= 0.01);
     *expanded = !compact;
-    *flashlight = LGControlCenterSteppedSliderIsFlashlight(steppedSlider);
     return background;
 }
 
@@ -3100,14 +3117,14 @@ static void LGDetachControlCenterSteppedModuleGlass(UIView *button) {
     objc_setAssociatedObject(button, &LGControlCenterSteppedModuleBackgroundKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
-static void LGApplyControlCenterStartupRim(UIView *background, CGFloat radius) {
+static void LGApplyControlCenterStartupRim(UIView *background, CGFloat radius, BOOL outsideBackground = NO) {
     const CGFloat LGCurrentGlassLevel = LGMaterialLevelForView(background);
     if (LGCurrentGlassLevel <= 0.0 || UIAccessibilityIsReduceTransparencyEnabled()) {
         LGRemoveMaterial(background);
         return;
     }
     // Keep the native backdrop and add the glass edge while the live renderer is unavailable.
-    LGApplyMaterial(background, background, radius, LGCurrentGlassLevel, YES);
+    LGApplyMaterial(background, background, radius, LGCurrentGlassLevel, YES, NO, outsideBackground);
 }
 
 static void LGUpdateControlCenterSteppedModuleGlass(UIView *button) {
@@ -3116,8 +3133,23 @@ static void LGUpdateControlCenterSteppedModuleGlass(UIView *button) {
     if (!button.window) return;
     [LGGlassViews addObject:button];
     BOOL expanded = NO;
-    BOOL flashlight = NO;
-    UIView *background = button.window ? LGControlCenterSteppedModuleMaterial(button, &expanded, &flashlight) : nil;
+    UIView *slider = LGControlCenterSteppedSlider(button);
+    if (slider && LGLiveRendererVersion < LGRendererDockAndFoldersVersion &&
+        NSProcessInfo.processInfo.operatingSystemVersion.majorVersion == 17 &&
+        LGMaterialIsInControlCenter(button)) {
+        LGDetachControlCenterSteppedModuleGlass(button);
+        BOOL showsTrack = !slider.hidden && slider.alpha > 0.01 &&
+            CGRectGetHeight(slider.bounds) > CGRectGetWidth(slider.bounds) * 1.3;
+        UIView *visible = showsTrack ? slider : button;
+        LGRemoveMaterial(showsTrack ? button : slider);
+        CGFloat side = MIN(CGRectGetWidth(visible.bounds), CGRectGetHeight(visible.bounds));
+        CGFloat radius = visible.layer.cornerRadius ?: side * LGControlCenterRoundedTileCornerRatio;
+        LGApplyControlCenterStartupRim(visible, radius);
+        return;
+    }
+    LGRemoveMaterial(button);
+    if (slider) LGRemoveMaterial(slider);
+    UIView *background = LGControlCenterSteppedModuleMaterial(button, slider, &expanded);
     if (objc_getAssociatedObject(button, &LGControlCenterSteppedModuleBackgroundKey) != background) {
         LGDetachControlCenterSteppedModuleGlass(button);
     }
@@ -3137,7 +3169,8 @@ static void LGUpdateControlCenterSteppedModuleGlass(UIView *button) {
     CGFloat radius = background.layer.cornerRadius > 0.0 ? MIN(maximumRadius, background.layer.cornerRadius) : maximumRadius;
     if (!LGApplySharedFolderMaterial(background, radius, LGCurrentGlassLevel, LGFolderSurfacePanel, NO)) {
         LGDetachControlCenterSteppedModuleGlass(button);
-        LGApplyControlCenterStartupRim(background, radius);
+        // Compact stepped modules can cover an edge drawn inside their native plate.
+        LGApplyControlCenterStartupRim(background, radius, !expanded);
         objc_setAssociatedObject(button, &LGControlCenterSteppedModuleBackgroundKey, background, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         return;
     }
@@ -3181,6 +3214,9 @@ static void LGUpdateControlCenterSteppedModuleGlass(UIView *button) {
                        dispatch_get_main_queue(), ^{
             UIView *button = weakButton;
             if (button && !button.window) {
+                LGRemoveMaterial(button);
+                UIView *slider = LGControlCenterSteppedSlider(button);
+                if (slider && !slider.window) LGRemoveMaterial(slider);
                 LGDetachControlCenterSteppedModuleGlass(button);
             }
         });
@@ -3617,11 +3653,12 @@ static void LGUpdateNotificationGlass(UIView *owner, UIView *background, CGFloat
     CGRect rect = CGRectIntegral([background convertRect:background.bounds toView:background.window]);
     BOOL changed = wallpaper.window != background.window || !CGSizeEqualToSize(rect.size, wallpaper.sampledRect.size);
     if ((!wallpaper.image || changed) && (!wallpaper.capturedAt || CACurrentMediaTime() - wallpaper.capturedAt > 1.0)) {
+        // A snapshot can reenter layout. Mark the attempt before asking UIKit to draw.
+        wallpaper.capturedAt = CACurrentMediaTime();
         UIImage *image = LGRenderWallpaper(background, @"Notification glass", 1.0,
             ^CGImageRef(CGImageRef source, CGRect crop, CGFloat cropScale) {
                 return LGCreateBlurredWallpaperCore(source, crop, cropScale);
-            }, YES, NO);
-        wallpaper.capturedAt = CACurrentMediaTime();
+            }, YES, NO, YES, NO);
         if (image) {
             wallpaper.image = image;
             wallpaper.window = background.window;
@@ -4500,7 +4537,8 @@ static BOOL LGInstallRequestedButtonHooks(void) {
 
 - (void)layoutSubviews {
     %orig;
-    LGStyleSystemChrome(self, LGViewFromIvar(self, "_backdropView"), 0.0, LGHostIdentifierPasscode);
+    if (LGAllowsLockScreenGlass())
+        LGStyleSystemChrome(self, LGViewFromIvar(self, "_backdropView"), 0.0, LGHostIdentifierPasscode);
 }
 
 %end
@@ -4626,16 +4664,6 @@ static BOOL LGInstallRequestedButtonHooks(void) {
 
 %end
 
-static BOOL LGUsesCustomNotificationShade(void) {
-    // The iOS 18 Cover Sheet owns the clipping and movement of its background.
-    static BOOL enabled;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        enabled = NSProcessInfo.processInfo.operatingSystemVersion.majorVersion < 18;
-    });
-    return enabled;
-}
-
 static BOOL LGInstallShadePresentationHooks(void) {
     static BOOL controlCenterInstalled, notificationsInstalled;
     BOOL changed = NO;
@@ -4646,7 +4674,7 @@ static BOOL LGInstallShadePresentationHooks(void) {
         %init(LGControlCenterShadeHooks);
         changed = YES;
     }
-    if (!notificationsInstalled && LGUsesCustomNotificationShade() && NSClassFromString(@"SBCoverSheetPanelBackgroundContainerView") &&
+    if (!notificationsInstalled && LGAllowsLockScreenGlass() && LGUsesLegacyNotificationEffects() && NSClassFromString(@"SBCoverSheetPanelBackgroundContainerView") &&
         NSClassFromString(@"CSCoverSheetView")) {
         notificationsInstalled = YES;
         %init(LGNotificationShadeHooks);
@@ -4668,7 +4696,7 @@ static void LGTrackControlCenterShadeFromView(UIView *view) {
 
 static void LGTrackNotificationShadeFromView(UIView *view) {
     LGInstallShadePresentationHooks();
-    if (LGUsesCustomNotificationShade()) LGRefreshNotificationShade(view);
+    if (LGAllowsLockScreenGlass() && LGUsesLegacyNotificationEffects()) LGRefreshNotificationShade(view);
 }
 
 static void LGReadLiveRendererStatus(int token) {

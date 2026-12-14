@@ -148,7 +148,7 @@ static void LGRemoveMaterial(UIView *owner) {
 }
 
 static void LGApplyMaterial(UIView *owner, UIView *background, CGFloat radius, CGFloat level,
-                            BOOL outlineOnly = NO, BOOL aboveNativeFill = NO) {
+                            BOOL outlineOnly = NO, BOOL aboveNativeFill = NO, BOOL outsideBackground = NO) {
     level = LGMaterialLevelForView(background ?: owner);
     if (level <= 0.0 || !background || !owner.window || owner.hidden || background.hidden || CGRectIsEmpty(background.bounds) ||
         (background != owner && ![background isDescendantOfView:owner])) {
@@ -158,6 +158,9 @@ static void LGApplyMaterial(UIView *owner, UIView *background, CGFloat radius, C
 
     UIView *host = [background isKindOfClass:UIVisualEffectView.class]
         ? ((UIVisualEffectView *)background).contentView : background;
+    UIView *parent = outsideBackground ? background.superview : nil;
+    CALayer *hostLayer = parent ? parent.layer : host.layer;
+    CGRect frame = parent ? [background convertRect:background.bounds toView:parent] : host.bounds;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
 
@@ -172,11 +175,11 @@ static void LGApplyMaterial(UIView *owner, UIView *background, CGFloat radius, C
         objc_setAssociatedObject(owner, &LGMaterialLayerKey, surface, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 
-    if (surface.superlayer != host.layer) {
-        [host.layer insertSublayer:surface atIndex:0];
+    if (surface.superlayer != hostLayer) {
+        [hostLayer insertSublayer:surface atIndex:0];
     }
-    surface.frame = host.bounds;
-    surface.cornerRadius = MIN(radius, MIN(CGRectGetWidth(host.bounds), CGRectGetHeight(host.bounds)) * 0.5);
+    surface.frame = frame;
+    surface.cornerRadius = MIN(radius, MIN(CGRectGetWidth(frame), CGRectGetHeight(frame)) * 0.5);
     surface.cornerCurve = kCACornerCurveContinuous;
     surface.zPosition = outlineOnly || aboveNativeFill ? 1.0 : 0.0;
     surface.backgroundColor = nil;
